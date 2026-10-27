@@ -307,11 +307,12 @@ Points de santé : `GET /health` (processus vivant) et `GET /ready` (base de don
 | Mettre à jour | `./deploy/scripts/update.sh` | `git pull` puis `docker compose up -d --build` |
 
 - Les sauvegardes (format `pg_dump` personnalisé) vont dans `backups/`, ignoré par Git. Elles contiennent l'historique domestique : conservez-les en lieu sûr.
+- **Rotation** : après chaque sauvegarde réussie, seules les **14 plus récentes** sont conservées. Réglable par le second argument (`./deploy/scripts/backup.sh backups 30`), `-Keep 30` sous Windows, ou la variable `BACKUP_KEEP` ; `0` conserve tout. Seuls les fichiers `smarthome-AAAA-MM-JJ_HHMMSS.dump` créés par le script sont supprimés : renommez une sauvegarde pour la garder indéfiniment. Une sauvegarde interrompue n'est jamais conservée ni comptée.
 - Une restauration nécessite la **même `APP_SECRET_KEY`** pour relire les secrets chiffrés (mots de passe MQTT/RTSP saisis dans l'interface). Conservez cette clé avec vos sauvegardes, séparément.
 - La mise à jour sauvegarde d'abord, reconstruit les images et redémarre. Le volume `postgres-data` est conservé et les migrations s'appliquent automatiquement.
 - Les vidéos enregistrées sont dans le volume `recordings` (supprimées automatiquement après la durée de conservation réglée). Elles ne font pas partie des sauvegardes de la base.
 
-Exemple de sauvegarde quotidienne (crontab) : `0 3 * * * cd /opt/smart-home-dashboard && ./deploy/scripts/backup.sh`.
+Exemple de sauvegarde quotidienne conservant un mois d'historique (crontab) : `0 3 * * * cd /opt/smart-home-dashboard && ./deploy/scripts/backup.sh backups 30`.
 
 ---
 
