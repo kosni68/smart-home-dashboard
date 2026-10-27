@@ -1,0 +1,106 @@
+# Smart Home Dashboard — déploiement Docker Compose.
+# Le broker MQTT et les caméras restent EXTERNES (réseau local) : aucun broker
+# supplémentaire n'est installé et le mode réseau hôte n'est pas utilisé.
+#
+# Ports publiés sur l'hôte :
+#   - HTTP_PORT (8080/tcp)   interface web + API + flux vidéo relayés
+#   - WEBRTC_PORT (8189/udp et 8189/tcp)  transport média WebRTC
+
+name: smart-home-dashboard
+
+x-restart: &restart
+  restart: unless-stopped
+
+services:
+  postgres:
+    <<: *restart
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-smarthome}
+      POSTGRES_USER: ${POSTGRES_USER:-smarthome}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?définissez POSTGRES_PASSWORD dans .env}
+      TZ: ${TZ:-Europe/Paris}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    networks: [internal]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    shm_size: 128mb
+
+  backend:
+    <<: *restart
+    build: ./backend
+    image: smart-home-dashboard/backend:${APP_VERSION:-latest}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-smarthome}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-smarthome}
+      APP_SECRET_KEY: ${APP_SECRET_KEY:?définissez APP_SECRET_KEY dans .env (openssl rand -hex 32)}
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
+      ADMIN_INITIAL_PASSWORD: ${ADMIN_INITIAL_PASSWORD:-}
+      MQTT_HOST: ${MQTT_HOST:-}
+      MQTT_PORT: ${MQTT_PORT:-1883}
+      MQTT_USERNAME: ${MQTT_USERNAME:-}
+      MQTT_PASSWORD: ${MQTT_PASSWORD:-}
+      MQTT_CLIENT_ID: ${MQTT_CLIENT_ID:-smart-home-dashboard}
+      MEDIAMTX_API_URL: http://mediamtx:9997
+      MEDIAMTX_API_USER: ${MEDIAMTX_API_USER:?définissez MEDIAMTX_API_USER dans .env}
+      MEDIAMTX_API_PASSWORD: ${MEDIAMTX_API_PASSWORD:?définissez MEDIAMTX_API_PASSWORD dans .env}
+      ALLOWED_NETWORKS: ${ALLOWED_NETWORKS:-192.168.0.0/16,10.0.0.0/8}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      SESSION_TTL_HOURS: ${SESSION_TTL_HOURS:-720}
+      LOG_FORMAT: ${LOG_FORMAT:-json}
+      RUST_LOG: ${RUST_LOG:-info,sqlx=warn,rumqttc=warn}
+      TZ: ${TZ:-Europe/Paris}
+    # « internal » : base de données ; « lan » : accès sortant au broker MQTT
+    # du réseau local et au fournisseur météo.
+    networks: [internal, lan]
+    stop_grace_period: 20s
+
+  mediamtx:
+    <<: *restart
+    image: bluenviron/mediamtx:1.21.3-ffmpeg
+    volumes:
+      - ./deploy/mediamtx/mediamtx.yml:/mediamtx.yml:ro
+    environment:
+      MTX_AUTHINTERNALUSERS_2_USER: ${MEDIAMTX_API_USER}
+      MTX_AUTHINTERNALUSERS_2_PASS: ${MEDIAMTX_API_PASSWORD}
+      MTX_WEBRTCADDITIONALHOSTS: ${WEBRTC_PUBLIC_HOST:-}
+      TZ: ${TZ:-Europe/Paris}
+    ports:
+      - "${WEBRTC_PORT:-8189}:8189/udp"
+      - "${WEBRTC_PORT:-8189}:8189/tcp"
+    # « lan » : accès aux caméras RTSP du réseau local.
+    networks: [internal, lan]
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 9997 && nc -z 127.0.0.1 8889"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  frontend:
+    <<: *restart
+    build: ./frontend
+    image: smart-home-dashboard/frontend:${APP_VERSION:-latest}
+    depends_on:
+      backend:
+        condition: service_healthy
+      mediamtx:
+        condition: service_started
+    ports:
+      - "${HTTP_BIND:-0.0.0.0}:${HTTP_PORT:-8080}:8080"
+    networks: [internal, lan]
+
+networks:
+  # Réseau sans accès extérieur : PostgreSQL n'est joignable que des conteneurs.
+  internal:
+    internal: true
+  lan:
+    driver: bridge
+
+volumes:
+  postgres-data:
