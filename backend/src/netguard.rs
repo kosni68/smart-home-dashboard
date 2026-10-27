@@ -53,9 +53,25 @@ impl NetworkPolicy {
         }
     }
 
+    /// Destination sur Internet uniquement (services Web Push) : adresse
+    /// publique, quels que soient les réseaux autorisés.
+    pub fn check_public_ip(&self, ip: IpAddr) -> Result<(), String> {
+        let ip = reject_dangerous(ip)?;
+        if is_public(ip) {
+            Ok(())
+        } else {
+            Err(format!("l'adresse {ip} n'est pas une adresse publique"))
+        }
+    }
+
     /// Résout un nom d'hôte (ou une IP littérale) et vérifie chaque adresse.
     pub async fn resolve_and_check(&self, host: &str, port: u16) -> Result<Vec<SocketAddr>, String> {
         self.resolve_with(host, port, Self::check_ip).await
+    }
+
+    /// Comme [`Self::resolve_and_check`], selon [`Self::check_public_ip`].
+    pub async fn resolve_public(&self, host: &str, port: u16) -> Result<Vec<SocketAddr>, String> {
+        self.resolve_with(host, port, Self::check_public_ip).await
     }
 
     /// Comme [`Self::resolve_and_check`], selon [`Self::check_outbound_ip`].

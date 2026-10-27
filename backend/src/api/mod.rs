@@ -8,6 +8,7 @@
 mod auth_routes;
 mod config_routes;
 mod data_routes;
+mod web_push_routes;
 mod ws;
 
 use std::time::Duration;
@@ -18,7 +19,7 @@ use axum::{
     http::{HeaderName, HeaderValue, Method, StatusCode, header},
     middleware,
     response::{IntoResponse, Response},
-    routing::{get, post, put},
+    routing::{delete, get, post, put},
 };
 use serde_json::json;
 use tower_http::{
@@ -118,6 +119,16 @@ pub fn router(state: AppState) -> Router {
             put(config_routes::set_push_token).delete(config_routes::clear_push_token),
         )
         .route("/notifications/test", post(config_routes::test_push))
+        .route("/notifications/web-push", get(web_push_routes::info))
+        .route(
+            "/notifications/web-push/subscriptions",
+            post(web_push_routes::subscribe),
+        )
+        .route(
+            "/notifications/web-push/subscriptions/{id}",
+            delete(web_push_routes::unsubscribe),
+        )
+        .route("/notifications/web-push/test", post(web_push_routes::test))
         .route("/settings", get(config_routes::get_settings))
         .route("/settings/{section}", put(config_routes::put_settings))
         .route("/mqtt/status", get(config_routes::mqtt_status))

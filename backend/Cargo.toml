@@ -15,6 +15,7 @@ name = "smart-home-backend"
 path = "src/main.rs"
 
 [dependencies]
+aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
 anyhow = "1"
 argon2 = "0.5"
 axum = { version = "0.8", features = ["ws", "macros"] }
@@ -22,8 +23,10 @@ chacha20poly1305 = "0.10"
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
 chrono-tz = "0.10"
 futures-util = { version = "0.3", default-features = false, features = ["std", "sink"] }
+hkdf = "0.12"
 ipnet = "2"
 md-5 = "0.10"
+p256 = { version = "0.13", default-features = false, features = ["ecdh", "ecdsa", "std"] }
 percent-encoding = "2"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 rumqttc = { version = "0.24", default-features = false }

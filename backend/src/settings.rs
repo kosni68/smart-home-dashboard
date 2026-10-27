@@ -233,6 +233,27 @@ impl Default for PushSettings {
     }
 }
 
+/// Notifications Web Push : envoyées aux seuls appareils abonnés depuis
+/// l'interface ([`crate::webpush`]).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct WebPushSettings {
+    pub enabled: bool,
+    pub min_severity: Severity,
+    /// Prévenir aussi lorsqu'une alerte est résolue.
+    pub send_resolved: bool,
+}
+
+impl Default for WebPushSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            min_severity: Severity::Warning,
+            send_resolved: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct NotificationSettings {
@@ -241,6 +262,7 @@ pub struct NotificationSettings {
     /// Réservé à un futur adaptateur e-mail (non disponible dans cette version).
     pub email_enabled: bool,
     pub push: PushSettings,
+    pub web_push: WebPushSettings,
 }
 
 impl Default for NotificationSettings {
@@ -250,6 +272,7 @@ impl Default for NotificationSettings {
             ui_min_severity: Severity::Warning,
             email_enabled: false,
             push: PushSettings::default(),
+            web_push: WebPushSettings::default(),
         }
     }
 }

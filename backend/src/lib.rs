@@ -28,6 +28,7 @@ pub mod settings;
 pub mod state;
 pub mod storage;
 pub mod weather;
+pub mod webpush;
 
 /// Version de l'application, injectée à la compilation.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

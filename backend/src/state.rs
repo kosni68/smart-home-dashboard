@@ -24,6 +24,7 @@ use crate::{
     settings::SettingsStore,
     storage::persister::{MeasurementRow, Persister},
     weather::{OpenMeteo, WeatherProvider, WeatherService},
+    webpush::{WebPushNotifier, WebPushService},
 };
 
 pub struct AppStateInner {
@@ -43,6 +44,7 @@ pub struct AppStateInner {
     pub automation: AutomationHandle,
     pub weather: WeatherService,
     pub push: Arc<PushService>,
+    pub web_push: Arc<WebPushService>,
     pub notifiers: Vec<Box<dyn Notifier>>,
     pub login_limiter: LoginLimiter,
     pub started_at: DateTime<Utc>,
@@ -66,6 +68,7 @@ pub struct Receivers {
     pub measurements: mpsc::Receiver<MeasurementRow>,
     pub automation: mpsc::Receiver<Signal>,
     pub push: mpsc::Receiver<Notification>,
+    pub web_push: mpsc::Receiver<Notification>,
 }
 
 /// Dépendances remplaçables (doubles de test).
@@ -86,6 +89,8 @@ impl AppState {
         let (automation, automation_rx) = AutomationHandle::new();
         let (push, push_rx) = PushService::new();
         let push = Arc::new(push);
+        let (web_push, web_push_rx) = WebPushService::new();
+        let web_push = Arc::new(web_push);
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(10))
             .user_agent(concat!("smart-home-dashboard/", env!("CARGO_PKG_VERSION")))
@@ -102,8 +107,13 @@ impl AppState {
         let inner = AppStateInner {
             crypto: SecretBox::new(config.secret_key.expose()),
             network: NetworkPolicy::new(config.allowed_networks.clone()),
-            notifiers: vec![Box::new(UiNotifier(hub.clone())), Box::new(PushNotifier(push.clone()))],
+            notifiers: vec![
+                Box::new(UiNotifier(hub.clone())),
+                Box::new(PushNotifier(push.clone())),
+                Box::new(WebPushNotifier(web_push.clone())),
+            ],
             push,
+            web_push,
             hub,
             events,
             settings,
@@ -133,6 +143,7 @@ impl AppState {
                 measurements: measurements_rx,
                 automation: automation_rx,
                 push: push_rx,
+                web_push: web_push_rx,
             },
         ))
     }

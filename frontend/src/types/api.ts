@@ -905,11 +905,36 @@ export interface PushStatus {
   last_error_at: IsoDate | null;
 }
 
+export interface WebPushSettings {
+  enabled: boolean;
+  min_severity: Severity;
+  send_resolved: boolean;
+}
+
 export interface NotificationSettings {
   ui_enabled: boolean;
   ui_min_severity: Severity;
   email_enabled: boolean;
   push: PushSettings;
+  web_push: WebPushSettings;
+}
+
+/** Abonnement Web Push d'un appareil (navigateur ou application installée). */
+export interface WebPushSubscription {
+  id: Uuid;
+  endpoint: string;
+  user_agent: string | null;
+  created_at: IsoDate;
+  last_success_at: IsoDate | null;
+  last_error: string | null;
+  last_error_at: IsoDate | null;
+}
+
+export interface WebPushInfo {
+  /** Clé publique VAPID (base64url), `applicationServerKey` des abonnements. */
+  public_key: string;
+  enabled: boolean;
+  subscriptions: WebPushSubscription[];
 }
 
 export interface AutomationSettings {
@@ -938,6 +963,7 @@ export interface SettingsResponse extends Partial<Settings> {
     gateway_enabled?: boolean;
     push_token_set?: boolean;
     push_status?: PushStatus;
+    web_push_status?: PushStatus;
   };
 }
 

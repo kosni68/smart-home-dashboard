@@ -130,7 +130,7 @@ export function handleRealtimeMessage(
         devices: [keys.devices, keys.sensors, keys.shutters],
         bindings: [keys.bindings, keys.sensors],
         cameras: [keys.cameras],
-        settings: [keys.settings, keys.weather, keys.energy, keys.emergency, keys.comfort],
+        settings: [keys.settings, keys.weather, keys.energy, keys.emergency, keys.comfort, keys.webPush],
         alert_rules: [keys.alertRules],
         automations: [keys.automations],
       };

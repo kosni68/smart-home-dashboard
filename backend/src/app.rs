@@ -18,7 +18,7 @@ use crate::{
     sensors::{SensorHealth, processor},
     state::{AppState, Receivers, StateOptions},
     storage::{self, persister, retention},
-    weather,
+    weather, webpush,
 };
 
 pub fn init_tracing(config: &AppConfig) {
@@ -98,6 +98,7 @@ pub fn spawn_background(state: &AppState, rx: Receivers, tracker: &TaskTracker) 
     tracker.spawn(cameras::recording::run_recording_watch(state.clone(), token.clone()));
     tracker.spawn(cameras::detection::run_detection(state.clone(), token.clone()));
     tracker.spawn(push::run_push_sender(state.clone(), rx.push, token.clone()));
+    tracker.spawn(webpush::run_web_push_sender(state.clone(), rx.web_push, token.clone()));
     tracker.spawn(alerts::run_alert_evaluator(state.clone(), token.clone()));
     tracker.spawn(automation::run_engine(state.clone(), rx.automation, token.clone()));
     tracker.spawn(weather::run_weather(state.clone(), token.clone()));

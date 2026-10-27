@@ -49,7 +49,8 @@ Documentation complémentaire : [référence de l'API](docs/api.md) · [guide de
 | Configuration | Caméras, MQTT (hôte, port, identifiants, test de connexion, filtres de découverte), pièces, équipements, liaisons topic → équipement, météo, énergie, rétention, notifications, sécurité, comptes |
 | Météo | Open-Meteo : conditions actuelles, ressenti, humidité, vent, rafales, précipitations, prévisions horaires et sur 7 jours, cache serveur |
 | Alertes | Règles configurables (capteur muet, température basse/haute, seuil sur n'importe quelle mesure — batterie faible, humidité, CO₂…, caméra indisponible, perte MQTT, erreur de stockage, anomalie de service), hystérésis, temporisation, déduplication, rappel optionnel, acquittement, historique |
-| Notifications | Interface web et **notifications push** sur le téléphone via ntfy (ntfy.sh ou auto-hébergé), Gotify ou un bot Telegram : gravité minimale, résolutions, envoi de test, jeton chiffré |
+| Notifications | Interface web, **notifications Web Push** sur chaque appareil abonné (navigateur ou application installée, chiffrées de bout en bout, sans service tiers à configurer) et **notifications push** via ntfy (ntfy.sh ou auto-hébergé), Gotify ou un bot Telegram : gravité minimale, résolutions, envoi de test, jeton chiffré |
+| Application installable | Icône sur l'écran d'accueil du téléphone, de la tablette ou de l'ordinateur, ouverture en plein écran, raccourcis Caméras / Alertes / Kiosque (HTTPS requis) |
 | Énergie | Coût de l'électricité (base ou heures pleines/creuses, revente du surplus) et prévision de production photovoltaïque d'après l'irradiance prévue sur le plan des panneaux |
 | Journal | Événements filtrables (catégorie, gravité, équipement, période, texte), paginés, rétention configurable |
 | Scénarios | Déclencheurs (seuil de mesure, horaire, intervalle, alerte, **événement caméra** : mouvement, personne, caméra hors ligne ou de retour), conditions (mesure, plage horaire, météo, activité caméra récente ou absente), actions (notification avec photo optionnelle et nom de la caméra `{camera}`, journal, délai, commande de volet, enregistrement vidéo), validation avant activation, anti-boucle, plafond d'exécutions, **arrêt d'urgence** |
@@ -277,7 +278,17 @@ Les navigateurs réservent certaines fonctions aux connexions HTTPS : **maintien
    - **macOS** : Trousseau d'accès › Système, puis « Toujours approuver ».
    - **Firefox** (magasin propre) : Paramètres › Vie privée et sécurité › Certificats › Importer.
 
-L'interface HTTP (`8080`) reste disponible. Les cookies de session reçoivent l'attribut `Secure` automatiquement sur les connexions HTTPS. L'autorité est conservée dans le volume `caddy-data` : le supprimer impose d'approuver une nouvelle autorité sur chaque appareil. Seule cette autorité locale peut émettre les certificats : la clé privée ne quitte pas le volume.
+L'interface HTTP (`8080`) reste disponible, sans ces trois fonctions. Les cookies de session reçoivent l'attribut `Secure` automatiquement sur les connexions HTTPS. L'autorité est conservée dans le volume `caddy-data` : le supprimer impose d'approuver une nouvelle autorité sur chaque appareil. Seule cette autorité locale peut émettre les certificats : la clé privée ne quitte pas le volume.
+
+### Application installable et notifications Web Push
+
+Une fois le HTTPS en place et l'autorité approuvée sur l'appareil :
+
+- **Installer** : Configuration › « Cet appareil » › « Installer l'application » (Chrome, Edge, Android), ou menu du navigateur › « Installer l'application ». Sur iPhone / iPad : bouton Partager › « Sur l'écran d'accueil ».
+- **Recevoir les alertes** : Configuration › « Cet appareil » › « Recevoir les alertes sur cet appareil », puis accepter l'autorisation du navigateur. Chaque compte (administrateur ou lecteur) abonne ses propres appareils, les retrouve dans la liste « Mes appareils abonnés » et peut leur envoyer un test. Sur iPhone / iPad (iOS 16.4 ou plus récent), ouvrir d'abord l'application installée.
+- **Réglages** (administrateurs) : Configuration › Notifications › « Notifications Web Push » : activation, gravité minimale, résolutions.
+
+Le message est chiffré de bout en bout (RFC 8291) : le service du navigateur qui le relaie (Google, Mozilla, Apple, Microsoft) ne peut pas le lire. Le backend doit pouvoir joindre ce service sur Internet (HTTPS sortant). La clé d'identification du serveur (VAPID) est générée au premier usage et chiffrée en base ; un abonnement expiré ou révoqué par le navigateur est supprimé automatiquement. Les photos jointes aux notifications restent réservées à ntfy et Telegram.
 
 ---
 
@@ -355,7 +366,7 @@ Développement sans Rust installé, voir [docs/developpement.md](docs/developpem
 | Comptes de l'interface | Configuration › Utilisateurs / Mon compte (les autres sessions sont révoquées). |
 | `MEDIAMTX_API_PASSWORD` | Modifier `.env` puis `docker compose up -d mediamtx backend`. |
 | `POSTGRES_PASSWORD` | `docker compose exec postgres psql -U smarthome -c "ALTER USER smarthome PASSWORD '...'"`, puis modifier `.env` et `docker compose up -d backend`. |
-| `APP_SECRET_KEY` | Les secrets chiffrés deviennent illisibles : ressaisir ensuite les mots de passe MQTT/RTSP enregistrés dans l'interface. Les sessions ne sont pas affectées. |
+| `APP_SECRET_KEY` | Les secrets chiffrés deviennent illisibles : ressaisir ensuite les mots de passe MQTT/RTSP enregistrés dans l'interface. Une nouvelle clé Web Push est générée : réactiver les notifications sur chaque appareil. Les sessions ne sont pas affectées. |
 | Identifiants RTSP | Configuration › Caméras › Modifier (ou « Supprimer les identifiants enregistrés »). |
 
 ---
@@ -386,7 +397,7 @@ Développement sans Rust installé, voir [docs/developpement.md](docs/developpem
 - **Lecture H.265 dans le navigateur** : selon le navigateur ; transcodage H.264 disponible et vérifié (lecture WebRTC de bout en bout constatée avec le transcodage activé).
 - **Volets roulants** : topics, payloads et retours d'état inconnus, donc rien n'est présumé. Les commandes ne sont considérées exécutées qu'après un retour d'état cohérent.
 - **Photovoltaïque** : aucune source identifiée ; adaptateur MQTT opérationnel via les rôles d'énergie. Les API fabricants restent à développer selon le matériel choisi.
-- **Notifications** : interface web et push (ntfy, Gotify, Telegram) ; l'adaptateur e-mail est prévu mais non implémenté. Les services push publics (ntfy.sh, Telegram) reçoivent le texte des alertes : utilisez un serveur ntfy/Gotify local pour que rien ne quitte le domicile.
+- **Notifications** : interface web, Web Push (HTTPS requis, sans photo) et push (ntfy, Gotify, Telegram) ; l'adaptateur e-mail est prévu mais non implémenté. Les services push publics (ntfy.sh, Telegram) reçoivent le texte des alertes : utilisez un serveur ntfy/Gotify local pour que rien ne quitte le domicile.
 - **Enregistrement vidéo** : pas de pré-enregistrement (la vidéo commence au déclenchement, après la connexion à la caméra) ; même codec que le flux en direct (H.265 lisible selon le navigateur, sinon téléchargement ou transcodage H.264). Déclenchement par les scénarios (dont la détection de mouvement de la caméra).
 - **Coût de l'électricité** : estimation TTC hors abonnement, répartition heures pleines / creuses à l'heure près ; Tempo non pris en charge.
 - **Audio** : le G.711 de la caméra est transmis en WebRTC sans transcodage. En HLS, il n'est disponible qu'avec le transcodage (Opus).

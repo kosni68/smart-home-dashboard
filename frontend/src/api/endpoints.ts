@@ -41,6 +41,8 @@ import type {
   SystemHealth,
   UserRow,
   WeatherResponse,
+  WebPushInfo,
+  WebPushSubscription,
 } from '@/types/api';
 
 /** Clés de cache React Query, centralisées pour l'invalidation temps réel. */
@@ -66,6 +68,7 @@ export const keys = {
   bindings: ['bindings'] as const,
   cameras: ['cameras'] as const,
   settings: ['settings'] as const,
+  webPush: ['web-push'] as const,
   mqttStatus: ['mqtt-status'] as const,
   diagnostics: (topic: string) => ['mqtt-diagnostics', topic] as const,
   diagnosticsAll: ['mqtt-diagnostics'] as const,
@@ -155,6 +158,10 @@ export const api = {
   setPushToken: (token: string) => http.put<void>('/notifications/push-token', { token }),
   clearPushToken: () => http.del('/notifications/push-token'),
   testPush: (push?: PushSettings) => http.post<{ ok: boolean; message: string }>('/notifications/test', { push }),
+  webPush: () => http.get<WebPushInfo>('/notifications/web-push'),
+  subscribeWebPush: (subscription: PushSubscriptionJSON) => http.post<WebPushSubscription>('/notifications/web-push/subscriptions', subscription),
+  deleteWebPushSubscription: (id: string) => http.del(`/notifications/web-push/subscriptions/${id}`),
+  testWebPush: () => http.post<{ ok: boolean; message: string }>('/notifications/web-push/test'),
   mqttStatus: () => http.get<MqttStatus>('/mqtt/status'),
   setMqttPassword: (password: string) => http.put<void>('/mqtt/password', { password }),
   clearMqttPassword: () => http.del('/mqtt/password'),

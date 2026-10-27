@@ -1433,3 +1433,135 @@ async fn comfort_and_energy_cost_reports(pool: PgPool) {
     );
     assert!(summary["pv_forecast"].is_null(), "pas de météo dans les tests");
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn web_push_subscriptions_belong_to_their_account(pool: PgPool) {
+    let app = setup(pool).await;
+    let (s, _, _) = app.call(Method::GET, "/api/notifications/web-push", None, None).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    let viewer = app.viewer().await;
+    let admin = app.admin().await;
+
+    let (s, info, _) = app
+        .call(Method::GET, "/api/notifications/web-push", Some(&viewer), None)
+        .await;
+    assert_eq!(s, StatusCode::OK, "{info}");
+    let key = info["public_key"].as_str().unwrap().to_string();
+    assert_eq!(key.len(), 87, "point P-256 non compressé en base64url");
+    assert_eq!(info["enabled"], true);
+    assert_eq!(info["subscriptions"], json!([]));
+    let (_, again, _) = app
+        .call(Method::GET, "/api/notifications/web-push", Some(&admin), None)
+        .await;
+    assert_eq!(again["public_key"], key, "clé VAPID unique et conservée");
+
+    // Toute clé publique P-256 valide convient : on réutilise la clé VAPID.
+    let subscription =
+        |endpoint: &str| json!({"endpoint": endpoint, "keys": {"p256dh": key, "auth": "AAAAAAAAAAAAAAAAAAAAAA"}});
+    let (s, created, _) = app
+        .call(
+            Method::POST,
+            "/api/notifications/web-push/subscriptions",
+            Some(&viewer),
+            Some(subscription("https://fcm.googleapis.com/fcm/send/lecteur")),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{created}");
+    let viewer_sub = created["id"].as_str().unwrap().to_string();
+
+    let (s, body, _) = app
+        .call(
+            Method::POST,
+            "/api/notifications/web-push/subscriptions",
+            Some(&viewer),
+            Some(json!({"endpoint": "https://192.168.1.10/push", "keys": {"p256dh": "AAAA", "auth": "x"}})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+    let fields: Vec<&str> = body["error"]["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["field"].as_str().unwrap())
+        .collect();
+    assert_eq!(fields, ["endpoint", "keys.p256dh", "keys.auth"]);
+
+    let (_, info, _) = app
+        .call(Method::GET, "/api/notifications/web-push", Some(&admin), None)
+        .await;
+    assert_eq!(
+        info["subscriptions"],
+        json!([]),
+        "chaque compte ne voit que ses appareils"
+    );
+    let (_, body, _) = app
+        .call(Method::POST, "/api/notifications/web-push/test", Some(&admin), None)
+        .await;
+    assert_eq!(body["ok"], false);
+    assert!(body["message"].as_str().unwrap().contains("Aucun appareil"), "{body}");
+
+    let (s, created, _) = app
+        .call(
+            Method::POST,
+            "/api/notifications/web-push/subscriptions",
+            Some(&admin),
+            Some(subscription("https://updates.push.services.mozilla.com/wpush/v2/admin")),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED);
+    let admin_sub = created["id"].as_str().unwrap().to_string();
+    let (s, _, _) = app
+        .call(
+            Method::DELETE,
+            &format!("/api/notifications/web-push/subscriptions/{admin_sub}"),
+            Some(&viewer),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "pas de suppression chez un autre compte");
+
+    // Le même navigateur connecté à un autre compte : l'abonnement le suit.
+    let (s, _, _) = app
+        .call(
+            Method::POST,
+            "/api/notifications/web-push/subscriptions",
+            Some(&admin),
+            Some(subscription("https://fcm.googleapis.com/fcm/send/lecteur")),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED);
+    let (_, info, _) = app
+        .call(Method::GET, "/api/notifications/web-push", Some(&viewer), None)
+        .await;
+    assert_eq!(info["subscriptions"], json!([]));
+    let (s, _, _) = app
+        .call(
+            Method::DELETE,
+            &format!("/api/notifications/web-push/subscriptions/{viewer_sub}"),
+            Some(&admin),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (_, info, _) = app
+        .call(Method::GET, "/api/notifications/web-push", Some(&admin), None)
+        .await;
+    assert_eq!(info["subscriptions"].as_array().unwrap().len(), 1);
+
+    let (s, settings, _) = app.call(Method::GET, "/api/settings", Some(&admin), None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(settings["notifications"]["web_push"]["min_severity"], "warning");
+    assert_eq!(settings["meta"]["web_push_status"]["sent"], 0);
+    let mut notifications = settings["notifications"].clone();
+    notifications["web_push"] = json!({"enabled": false, "min_severity": "critical", "send_resolved": false});
+    let (s, body, _) = app
+        .call(
+            Method::PUT,
+            "/api/settings/notifications",
+            Some(&admin),
+            Some(notifications),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    assert_eq!(body["web_push"]["min_severity"], "critical");
+}

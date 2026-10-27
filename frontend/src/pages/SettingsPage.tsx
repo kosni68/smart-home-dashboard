@@ -15,6 +15,7 @@ import { Field, FormError, Input, Select } from '@/components/ui/form';
 import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { CameraSettings } from '@/features/settings/CameraSettings';
+import { ThisDeviceCard } from '@/features/notifications/ThisDeviceCard';
 import { MqttSettings } from '@/features/settings/MqttSettings';
 import { SectionCard } from '@/features/settings/SectionCard';
 import { useSection } from '@/features/settings/useSection';
@@ -23,7 +24,7 @@ import { themeStyles, useTheme } from '@/hooks/useTheme';
 import { useToast } from '@/hooks/useToast';
 import { cn } from '@/lib/cn';
 import { kindLabel } from '@/lib/format';
-import type { EnergyRole, GeoResult, MetricRef, PushProvider, PushSettings, Severity, TariffMode } from '@/types/api';
+import type { EnergyRole, GeoResult, MetricRef, PushProvider, PushSettings, PushStatus, Severity, TariffMode, WebPushSettings } from '@/types/api';
 
 const adminTabs = [
   ['general', 'Général'],
@@ -52,6 +53,7 @@ export function SettingsPage() {
           <AdminNotice />
           <ThemeCard />
           {user && <AccountCard />}
+          {user && <ThisDeviceCard />}
         </div>
       </>
     );
@@ -551,13 +553,55 @@ function NotificationSettings() {
               <Switch checked={d.ui_enabled} onCheckedChange={(ui_enabled) => s.update({ ui_enabled })} label="Notifications dans l'interface" />
               <Field label="Gravité minimale (interface)">{(p) => <SeveritySelect {...p} value={d.ui_min_severity} onChange={(ui_min_severity) => s.update({ ui_min_severity })} />}</Field>
             </div>
+            <WebPushFields s={s} />
             <PushFields s={s} />
             <Switch checked={false} onCheckedChange={() => undefined} disabled label="Notifications par e-mail" description="Adaptateur prévu, non disponible dans cette version." />
           </>
         )}
       </SectionCard>
+      <ThisDeviceCard />
       <PushTokenCard draft={d?.push} />
     </div>
+  );
+}
+
+function SendStatus({ status }: { status: PushStatus | undefined }) {
+  if (!status || (!status.last_error && !status.last_success_at)) return null;
+  return (
+    <p className={status.last_error ? 'text-sm text-critical' : 'text-sm text-ink-2'}>
+      {status.last_error ? (
+        <>
+          Dernier échec <TimeAgo iso={status.last_error_at} /> : {status.last_error}
+        </>
+      ) : (
+        <>
+          Dernier envoi réussi <TimeAgo iso={status.last_success_at} /> ({status.sent} envoyée{status.sent > 1 ? 's' : ''})
+        </>
+      )}
+    </p>
+  );
+}
+
+function WebPushFields({ s }: { s: ReturnType<typeof useSection<'notifications'>> }) {
+  const w = s.draft!.web_push;
+  const set = (patch: Partial<WebPushSettings>) => s.update({ web_push: { ...w, ...patch } });
+  return (
+    <fieldset className="flex flex-col gap-3 rounded-xl border border-line p-3">
+      <legend className="px-1 text-sm font-medium text-ink">Notifications Web Push (navigateur, application installée)</legend>
+      <Switch
+        checked={w.enabled}
+        onCheckedChange={(enabled) => set({ enabled })}
+        label="Envoyer les alertes aux appareils abonnés"
+        description="Chaque utilisateur abonne ses appareils dans « Cet appareil » (connexion HTTPS requise). Aucun service tiers à configurer."
+      />
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <Field label="Gravité minimale (Web Push)" error={s.fieldError('web_push.min_severity')}>
+          {(fp) => <SeveritySelect {...fp} value={w.min_severity} onChange={(min_severity) => set({ min_severity })} />}
+        </Field>
+      </div>
+      <Switch checked={w.send_resolved} onCheckedChange={(send_resolved) => set({ send_resolved })} label="Prévenir aussi quand une alerte est résolue" />
+      <SendStatus status={s.meta?.web_push_status} />
+    </fieldset>
   );
 }
 
@@ -565,10 +609,9 @@ function PushFields({ s }: { s: ReturnType<typeof useSection<'notifications'>> }
   const d = s.draft!;
   const p = d.push;
   const set = (patch: Partial<PushSettings>) => s.update({ push: { ...p, ...patch } });
-  const status = s.meta?.push_status;
   return (
     <fieldset className="flex flex-col gap-3 rounded-xl border border-line p-3">
-      <legend className="px-1 text-sm font-medium text-ink">Notifications push (téléphone)</legend>
+      <legend className="px-1 text-sm font-medium text-ink">Notifications push par un service (ntfy, Gotify, Telegram)</legend>
       <Switch
         checked={p.enabled}
         onCheckedChange={(enabled) => set({ enabled })}
@@ -607,19 +650,7 @@ function PushFields({ s }: { s: ReturnType<typeof useSection<'notifications'>> }
         )}
       </div>
       <Switch checked={p.send_resolved} onCheckedChange={(send_resolved) => set({ send_resolved })} label="Prévenir aussi quand une alerte est résolue" />
-      {status && (status.last_error || status.last_success_at) && (
-        <p className={status.last_error ? 'text-sm text-critical' : 'text-sm text-ink-2'}>
-          {status.last_error ? (
-            <>
-              Dernier échec <TimeAgo iso={status.last_error_at} /> : {status.last_error}
-            </>
-          ) : (
-            <>
-              Dernier envoi réussi <TimeAgo iso={status.last_success_at} /> ({status.sent} envoyée{status.sent > 1 ? 's' : ''})
-            </>
-          )}
-        </p>
-      )}
+      <SendStatus status={s.meta?.push_status} />
     </fieldset>
   );
 }

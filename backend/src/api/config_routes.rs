@@ -436,6 +436,7 @@ pub async fn get_settings(
                 "gateway_enabled": state.config.mediamtx.enabled,
                 "push_token_set": crypto::secret_exists(&state.db, push::TOKEN_SECRET_KEY).await?,
                 "push_status": state.push.status(),
+                "web_push_status": state.web_push.status(),
             }),
         }))
     } else {

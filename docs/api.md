@@ -89,6 +89,10 @@ Base : `/api` (servie par le backend, relayée par nginx). Réponses JSON, dates
 | PUT | `/settings/{section}` | 🛠 | `general, weather, retention, cameras, mqtt, security, notifications, automation, energy, comfort` |
 | PUT / DELETE | `/notifications/push-token` | 🛠 | `{token}` : jeton ntfy, Gotify ou bot Telegram (chiffré, jamais renvoyé) / suppression |
 | POST | `/notifications/test` | 🛠 | `{push?}` (brouillon de `notifications.push`, sinon paramètres enregistrés) → `{ok, message}` |
+| GET | `/notifications/web-push` | 🔑 | `{public_key, enabled, subscriptions}` : clé VAPID (base64url, `applicationServerKey`) et appareils abonnés du compte |
+| POST | `/notifications/web-push/subscriptions` | 🔑 | `PushSubscription.toJSON()` (`{endpoint, keys: {p256dh, auth}}`, adresse HTTPS) → 201 ; un abonnement existant (même adresse) est rattaché au compte ; 20 appareils par compte |
+| DELETE | `/notifications/web-push/subscriptions/{id}` | 🔑 | Désabonne un appareil du compte (tout appareil pour un administrateur) |
+| POST | `/notifications/web-push/test` | 🔑 | Notification de test aux appareils du compte → `{ok, message}` |
 | GET | `/mqtt/status` | 👁 | État de connexion |
 | PUT / DELETE | `/mqtt/password` | 🛠 | `{password}` (chiffré) / retour à `MQTT_PASSWORD` |
 | POST | `/mqtt/test` | 🛠 | `{host?, port?, username?, password?}` → `{ok, message}` (réseaux autorisés uniquement) |

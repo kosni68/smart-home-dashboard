@@ -48,6 +48,28 @@ pub struct PushStatus {
     pub last_error_at: Option<DateTime<Utc>>,
 }
 
+impl PushStatus {
+    /// Met à jour l'état ; renvoie l'état précédent (en échec ou non).
+    pub fn record(&mut self, result: &Result<(), String>) -> bool {
+        let was_failing = self.last_error.is_some();
+        let now = Utc::now();
+        match result {
+            Ok(()) => {
+                self.sent += 1;
+                self.last_success_at = Some(now);
+                self.last_error = None;
+                self.last_error_at = None;
+            }
+            Err(e) => {
+                self.failed += 1;
+                self.last_error = Some(e.clone());
+                self.last_error_at = Some(now);
+            }
+        }
+        was_failing
+    }
+}
+
 pub struct PushService {
     tx: mpsc::Sender<Notification>,
     status: RwLock<PushStatus>,
@@ -71,23 +93,7 @@ impl PushService {
 
     /// Met à jour l'état ; renvoie l'état précédent (succès ou échec).
     fn record(&self, result: &Result<(), String>) -> bool {
-        let mut s = self.status.write().expect("verrou push");
-        let was_failing = s.last_error.is_some();
-        let now = Utc::now();
-        match result {
-            Ok(()) => {
-                s.sent += 1;
-                s.last_success_at = Some(now);
-                s.last_error = None;
-                s.last_error_at = None;
-            }
-            Err(e) => {
-                s.failed += 1;
-                s.last_error = Some(e.clone());
-                s.last_error_at = Some(now);
-            }
-        }
-        was_failing
+        self.status.write().expect("verrou push").record(result)
     }
 }
 
