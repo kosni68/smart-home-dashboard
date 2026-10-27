@@ -1,0 +1,141 @@
+//! État partagé de l'application (services, files, configuration).
+
+use std::{ops::Deref, sync::Arc, time::Duration};
+
+use chrono::{DateTime, Utc};
+use sqlx::PgPool;
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+
+use crate::{
+    alerts::{Notifier, UiNotifier},
+    auth::LoginLimiter,
+    automation::{AutomationHandle, Signal},
+    cameras::{CameraService, mediamtx::MediaMtxClient},
+    config::AppConfig,
+    crypto::SecretBox,
+    devices::{CommandPublisher, DeviceService, MqttCommandPublisher},
+    events::{EventSink, NewEvent},
+    hub::Hub,
+    mqtt::{MqttControl, MqttHandle, diagnostics::Diagnostics},
+    netguard::NetworkPolicy,
+    sensors::SensorRegistry,
+    settings::SettingsStore,
+    storage::persister::{MeasurementRow, Persister},
+    weather::{OpenMeteo, WeatherProvider, WeatherService},
+};
+
+pub struct AppStateInner {
+    pub config: AppConfig,
+    pub db: PgPool,
+    pub crypto: SecretBox,
+    pub network: NetworkPolicy,
+    pub hub: Hub,
+    pub events: EventSink,
+    pub settings: SettingsStore,
+    pub mqtt: MqttHandle,
+    pub sensors: SensorRegistry,
+    pub diagnostics: Diagnostics,
+    pub persister: Persister,
+    pub cameras: CameraService,
+    pub devices: DeviceService,
+    pub automation: AutomationHandle,
+    pub weather: WeatherService,
+    pub notifiers: Vec<Box<dyn Notifier>>,
+    pub login_limiter: LoginLimiter,
+    pub started_at: DateTime<Utc>,
+    pub shutdown: CancellationToken,
+}
+
+#[derive(Clone)]
+pub struct AppState(Arc<AppStateInner>);
+
+impl Deref for AppState {
+    type Target = AppStateInner;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+/// Extrémités de réception des files internes, consommées par les tâches de fond.
+pub struct Receivers {
+    pub events: mpsc::Receiver<NewEvent>,
+    pub mqtt_control: mpsc::Receiver<MqttControl>,
+    pub measurements: mpsc::Receiver<MeasurementRow>,
+    pub automation: mpsc::Receiver<Signal>,
+}
+
+/// Dépendances remplaçables (doubles de test).
+#[derive(Default)]
+pub struct StateOptions {
+    pub publisher: Option<Arc<dyn CommandPublisher>>,
+    pub weather_provider: Option<Arc<dyn WeatherProvider>>,
+    pub disable_gateway: bool,
+}
+
+impl AppState {
+    pub async fn build(config: AppConfig, db: PgPool, options: StateOptions) -> anyhow::Result<(Self, Receivers)> {
+        let hub = Hub::new(1024);
+        let (events, events_rx) = EventSink::new(hub.clone(), 2_000);
+        let settings = SettingsStore::load(&db, &config).await?;
+        let (mqtt, mqtt_rx) = MqttHandle::new();
+        let (persister, measurements_rx) = Persister::new();
+        let (automation, automation_rx) = AutomationHandle::new();
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(10))
+            .user_agent(concat!("smart-home-dashboard/", env!("CARGO_PKG_VERSION")))
+            .build()?;
+        let publisher = options
+            .publisher
+            .unwrap_or_else(|| Arc::new(MqttCommandPublisher(mqtt.clone())));
+        let weather_provider = options
+            .weather_provider
+            .unwrap_or_else(|| Arc::new(OpenMeteo::new(http.clone(), &config.weather_api_base)));
+        let gateway =
+            (config.mediamtx.enabled && !options.disable_gateway).then(|| MediaMtxClient::new(&config.mediamtx));
+
+        let inner = AppStateInner {
+            crypto: SecretBox::new(config.secret_key.expose()),
+            network: NetworkPolicy::new(config.allowed_networks.clone()),
+            notifiers: vec![Box::new(UiNotifier(hub.clone()))],
+            hub,
+            events,
+            settings,
+            mqtt,
+            sensors: SensorRegistry::new(),
+            diagnostics: Diagnostics::default(),
+            persister,
+            cameras: CameraService::new(gateway),
+            devices: DeviceService::new(publisher),
+            automation,
+            weather: WeatherService::new(weather_provider, http, &config.geocoding_api_base),
+            login_limiter: LoginLimiter::default(),
+            started_at: Utc::now(),
+            shutdown: CancellationToken::new(),
+            db,
+            config,
+        };
+        let state = Self(Arc::new(inner));
+        state.reload_registries().await?;
+        state.sensors.load_last_readings(&state.db).await?;
+        state.weather.load_cache(&state.db).await;
+        Ok((
+            state,
+            Receivers {
+                events: events_rx,
+                mqtt_control: mqtt_rx,
+                measurements: measurements_rx,
+                automation: automation_rx,
+            },
+        ))
+    }
+
+    /// Recharge les liaisons et équipements après une modification de
+    /// configuration, puis met à jour les abonnements MQTT.
+    pub async fn reload_registries(&self) -> Result<(), sqlx::Error> {
+        self.sensors.reload(&self.db).await?;
+        self.devices.reload(&self.db).await?;
+        self.mqtt.request_resubscribe();
+        Ok(())
+    }
+}

@@ -1,0 +1,30 @@
+# --- Secrets et configuration locale (ne jamais versionner) ---
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.crt
+secrets/
+
+# --- Données domestiques, sauvegardes et exports ---
+backups/
+*.sql.gz
+*.dump
+exports/
+
+# --- Rust ---
+backend/target/
+
+# --- Node / frontend ---
+node_modules/
+frontend/dist/
+frontend/coverage/
+*.tsbuildinfo
+
+# --- Divers ---
+*.log
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

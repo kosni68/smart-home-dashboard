@@ -1,0 +1,209 @@
+//! API HTTP (REST + WebSocket).
+//!
+//! Conventions : toutes les routes métier sont sous `/api`, les réponses sont
+//! en JSON, les erreurs suivent le format décrit dans [`crate::error`].
+//! Lecture : rôle `viewer` (ou invité en mode kiosque) ; modification et
+//! commandes : rôle `admin`.
+
+mod auth_routes;
+mod config_routes;
+mod data_routes;
+mod ws;
+
+use std::time::Duration;
+
+use axum::{
+    Json, Router,
+    extract::State,
+    http::{HeaderName, HeaderValue, Method, StatusCode, header},
+    middleware,
+    response::{IntoResponse, Response},
+    routing::{get, post, put},
+};
+use serde_json::json;
+use tower_http::{
+    cors::{AllowOrigin, CorsLayer},
+    limit::RequestBodyLimitLayer,
+    set_header::SetResponseHeaderLayer,
+    timeout::TimeoutLayer,
+    trace::TraceLayer,
+};
+
+use crate::{auth, error::AppError, state::AppState};
+
+/// Taille maximale des corps de requête.
+pub const MAX_BODY_BYTES: usize = 64 * 1024;
+
+pub fn router(state: AppState) -> Router {
+    let api = Router::new()
+        // Authentification et comptes
+        .route("/auth/login", post(auth_routes::login))
+        .route("/auth/logout", post(auth_routes::logout))
+        .route("/auth/me", get(auth_routes::me))
+        .route("/auth/media", get(auth_routes::media_check))
+        .route("/auth/password", post(auth_routes::change_password))
+        .route("/users", get(auth_routes::list_users).post(auth_routes::create_user))
+        .route(
+            "/users/{id}",
+            put(auth_routes::update_user).delete(auth_routes::delete_user),
+        )
+        .route("/users/{id}/revoke-sessions", post(auth_routes::revoke_sessions))
+        // Données
+        .route("/system/info", get(data_routes::system_info))
+        .route("/system/health", get(data_routes::system_health))
+        .route("/overview", get(data_routes::overview))
+        .route("/sensors", get(data_routes::sensors))
+        .route("/measurements/kinds", get(data_routes::kinds))
+        .route("/measurements/history", get(data_routes::history))
+        .route("/events", get(data_routes::events))
+        .route("/alerts", get(data_routes::alerts))
+        .route("/alerts/{id}/ack", post(data_routes::ack_alert))
+        .route("/weather", get(data_routes::weather))
+        .route("/weather/refresh", post(data_routes::weather_refresh))
+        .route("/weather/geocode", get(data_routes::geocode))
+        .route("/energy/summary", get(data_routes::energy_summary))
+        .route("/energy/history", get(data_routes::energy_history))
+        .route("/shutters", get(data_routes::shutters))
+        .route(
+            "/devices/{id}/commands",
+            get(data_routes::device_commands).post(data_routes::send_command),
+        )
+        // Configuration
+        .route(
+            "/rooms",
+            get(config_routes::list_rooms).post(config_routes::create_room),
+        )
+        .route(
+            "/rooms/{id}",
+            put(config_routes::update_room).delete(config_routes::delete_room),
+        )
+        .route(
+            "/devices",
+            get(config_routes::list_devices).post(config_routes::create_device),
+        )
+        .route(
+            "/devices/{id}",
+            get(config_routes::get_device)
+                .put(config_routes::update_device)
+                .delete(config_routes::delete_device),
+        )
+        .route(
+            "/devices/{id}/bindings",
+            get(config_routes::list_bindings).post(config_routes::create_binding),
+        )
+        .route("/bindings", get(config_routes::all_bindings))
+        .route("/bindings/preview", post(config_routes::preview_decoder))
+        .route(
+            "/bindings/{id}",
+            put(config_routes::update_binding).delete(config_routes::delete_binding),
+        )
+        .route(
+            "/cameras",
+            get(config_routes::list_cameras).post(config_routes::create_camera),
+        )
+        .route(
+            "/cameras/{id}",
+            put(config_routes::update_camera).delete(config_routes::delete_camera),
+        )
+        .route("/cameras/{id}/test", post(config_routes::test_camera))
+        .route("/settings", get(config_routes::get_settings))
+        .route("/settings/{section}", put(config_routes::put_settings))
+        .route("/mqtt/status", get(config_routes::mqtt_status))
+        .route(
+            "/mqtt/password",
+            put(config_routes::set_mqtt_password).delete(config_routes::clear_mqtt_password),
+        )
+        .route("/mqtt/test", post(config_routes::test_mqtt))
+        .route(
+            "/mqtt/diagnostics",
+            get(config_routes::mqtt_diagnostics).delete(config_routes::clear_mqtt_diagnostics),
+        )
+        .route(
+            "/alert-rules",
+            get(config_routes::list_alert_rules).post(config_routes::create_alert_rule),
+        )
+        .route(
+            "/alert-rules/{id}",
+            put(config_routes::update_alert_rule).delete(config_routes::delete_alert_rule),
+        )
+        .route(
+            "/automations",
+            get(config_routes::list_automations).post(config_routes::create_automation),
+        )
+        .route("/automations/validate", post(config_routes::validate_automation))
+        .route("/automations/runs", get(config_routes::automation_runs))
+        .route(
+            "/automations/emergency-stop",
+            get(config_routes::get_emergency_stop).put(config_routes::set_emergency_stop),
+        )
+        .route(
+            "/automations/{id}",
+            put(config_routes::update_automation).delete(config_routes::delete_automation),
+        )
+        .route("/automations/{id}/enabled", put(config_routes::set_automation_enabled))
+        .fallback(api_not_found)
+        .layer(TimeoutLayer::with_status_code(
+            StatusCode::REQUEST_TIMEOUT,
+            Duration::from_secs(30),
+        ));
+
+    let mut app = Router::new()
+        .route("/health", get(health))
+        .route("/ready", get(ready))
+        .route("/ws", get(ws::handler))
+        .nest("/api", api)
+        .layer(middleware::from_fn_with_state(state.clone(), auth::origin_guard))
+        .layer(RequestBodyLimitLayer::new(MAX_BODY_BYTES))
+        .layer(SetResponseHeaderLayer::overriding(
+            header::X_CONTENT_TYPE_OPTIONS,
+            HeaderValue::from_static("nosniff"),
+        ))
+        .layer(SetResponseHeaderLayer::overriding(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("no-store"),
+        ))
+        .layer(SetResponseHeaderLayer::overriding(
+            HeaderName::from_static("referrer-policy"),
+            HeaderValue::from_static("same-origin"),
+        ))
+        .layer(TraceLayer::new_for_http());
+
+    // CORS désactivé par défaut (frontend servi sur la même origine).
+    let origins: Vec<HeaderValue> = state
+        .config
+        .cors_allowed_origins
+        .iter()
+        .filter_map(|o| o.parse().ok())
+        .collect();
+    if !origins.is_empty() {
+        app = app.layer(
+            CorsLayer::new()
+                .allow_origin(AllowOrigin::list(origins))
+                .allow_credentials(true)
+                .allow_methods([Method::GET, Method::POST, Method::PUT, Method::DELETE])
+                .allow_headers([header::CONTENT_TYPE]),
+        );
+    }
+    app.with_state(state)
+}
+
+/// Processus vivant (healthcheck Docker) : aucune information sensible.
+async fn health() -> impl IntoResponse {
+    Json(json!({ "status": "ok" }))
+}
+
+/// Dépendances indispensables disponibles (base de données).
+async fn ready(State(state): State<AppState>) -> Response {
+    match crate::storage::ping(&state.db).await {
+        Ok(_) => Json(json!({ "status": "ready", "checks": { "database": "ok" } })).into_response(),
+        Err(_) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "status": "not_ready", "checks": { "database": "error" } })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_not_found() -> AppError {
+    AppError::NotFound("route inconnue".into())
+}

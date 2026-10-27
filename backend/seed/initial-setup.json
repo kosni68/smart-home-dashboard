@@ -1,0 +1,72 @@
+{
+  "rooms": [
+    { "name": "Salon", "icon": "sofa" },
+    { "name": "Chambre des jumeaux", "icon": "bed" },
+    { "name": "Extérieur", "icon": "trees" }
+  ],
+  "sensors": [
+    {
+      "name": "Capteur salon",
+      "room": "Salon",
+      "topic": "ShellyHTG3/salon",
+      "include_subtopics": true,
+      "decoder": { "format": "auto" },
+      "stale_after_seconds": 7200,
+      "offline_after_seconds": 21600
+    },
+    {
+      "name": "Capteur chambre des jumeaux",
+      "room": "Chambre des jumeaux",
+      "topic": "ShellyHTG3/chambre/jumeaux",
+      "include_subtopics": true,
+      "decoder": { "format": "auto" },
+      "stale_after_seconds": 7200,
+      "offline_after_seconds": 21600
+    },
+    {
+      "name": "Capteur extérieur",
+      "room": "Extérieur",
+      "topic": "ShellyHTG3/extérieur",
+      "include_subtopics": true,
+      "decoder": { "format": "auto" },
+      "stale_after_seconds": 7200,
+      "offline_after_seconds": 21600
+    }
+  ],
+  "cameras": [
+    {
+      "name": "Caméra IP",
+      "location": "Emplacement à préciser",
+      "stream_url": "rtsp://192.168.1.196:554/stream1",
+      "substream_url": "rtsp://192.168.1.196:554/stream2",
+      "protocol": "auto",
+      "transcode": "none"
+    }
+  ],
+  "alert_rules": [
+    { "name": "Perte de connexion MQTT", "kind": "mqtt_down", "delay_seconds": 60, "severity": "error" },
+    { "name": "Capteur sans données récentes", "kind": "sensor_stale", "severity": "warning" },
+    { "name": "Caméra indisponible", "kind": "camera_down", "delay_seconds": 120, "severity": "warning" },
+    { "name": "Erreur persistante de stockage", "kind": "storage_error", "delay_seconds": 60, "severity": "error" },
+    { "name": "Anomalie de service", "kind": "service_anomaly", "delay_seconds": 60, "severity": "warning" },
+    {
+      "name": "Chambre des jumeaux trop froide",
+      "kind": "temperature_low",
+      "enabled": false,
+      "sensor": "Capteur chambre des jumeaux",
+      "threshold": 17,
+      "delay_seconds": 600,
+      "severity": "warning"
+    },
+    {
+      "name": "Chambre des jumeaux trop chaude",
+      "kind": "temperature_high",
+      "enabled": false,
+      "sensor": "Capteur chambre des jumeaux",
+      "threshold": 26,
+      "delay_seconds": 600,
+      "severity": "warning"
+    }
+  ],
+  "mqtt_discovery_filters": ["ShellyHTG3/#"]
+}

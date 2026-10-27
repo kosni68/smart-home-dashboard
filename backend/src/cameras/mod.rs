@@ -1,0 +1,758 @@
+//! Caméras IP : configuration, synchronisation avec MediaMTX et surveillance.
+//!
+//! Les URL RTSP sont stockées sans identifiants ; ceux-ci sont chiffrés
+//! (table `secrets`, clé `camera:<id>`) et ne sont transmis qu'à la passerelle
+//! vidéo, jamais au navigateur ni aux journaux.
+
+pub mod mediamtx;
+pub mod probe;
+
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::RwLock,
+    time::Duration,
+};
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sqlx::{FromRow, PgPool};
+use tokio::sync::Notify;
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+use self::mediamtx::{MediaMtxClient, PathState, Transcode, build_path_specs, conf_matches};
+use crate::{
+    crypto,
+    error::{AppError, AppResult, Validator},
+    events::{Category, NewEvent, Severity},
+    netguard::{NetworkPolicy, parse_stream_url, with_credentials},
+    state::AppState,
+};
+
+pub const PROTOCOLS: [&str; 3] = ["auto", "webrtc", "hls"];
+pub const TRANSCODES: [&str; 3] = ["none", "h264_720p", "h264_1080p"];
+
+#[derive(Debug, Clone, FromRow)]
+pub struct CameraRow {
+    pub id: Uuid,
+    pub name: String,
+    pub location: Option<String>,
+    pub room_id: Option<Uuid>,
+    pub stream_url: String,
+    pub substream_url: Option<String>,
+    pub enabled: bool,
+    pub protocol: String,
+    pub transcode: String,
+    pub always_on: bool,
+    pub sort_order: i32,
+    pub path_name: String,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CameraState {
+    Unknown,
+    Online,
+    Unreachable,
+    Disabled,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CameraStatus {
+    pub state: CameraState,
+    pub reachable: Option<bool>,
+    pub last_check_at: Option<DateTime<Utc>>,
+    pub last_reachable_at: Option<DateTime<Utc>>,
+    /// Flux actif dans la passerelle (faux en veille « à la demande »).
+    pub gateway_ready: bool,
+    pub tracks: Vec<String>,
+    pub readers: usize,
+    pub message: Option<String>,
+}
+
+impl Default for CameraStatus {
+    fn default() -> Self {
+        Self {
+            state: CameraState::Unknown,
+            reachable: None,
+            last_check_at: None,
+            last_reachable_at: None,
+            gateway_ready: false,
+            tracks: Vec::new(),
+            readers: 0,
+            message: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct GatewayStatus {
+    pub enabled: bool,
+    pub reachable: bool,
+    pub version: Option<String>,
+    pub last_check_at: Option<DateTime<Utc>>,
+    pub last_error: Option<String>,
+    pub last_sync_at: Option<DateTime<Utc>>,
+    pub managed_paths: usize,
+}
+
+/// Vue renvoyée par l'API. Les URL ne sont incluses que pour les administrateurs.
+#[derive(Debug, Clone, Serialize)]
+pub struct CameraView {
+    pub id: Uuid,
+    pub name: String,
+    pub location: Option<String>,
+    pub room_id: Option<Uuid>,
+    pub enabled: bool,
+    pub protocol: String,
+    pub transcode: String,
+    pub always_on: bool,
+    pub sort_order: i32,
+    pub path_name: String,
+    pub sub_path_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stream_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub substream_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub has_credentials: Option<bool>,
+    pub status: CameraStatus,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CameraInput {
+    pub name: String,
+    #[serde(default)]
+    pub location: Option<String>,
+    #[serde(default)]
+    pub room_id: Option<Uuid>,
+    pub stream_url: String,
+    #[serde(default)]
+    pub substream_url: Option<String>,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_protocol")]
+    pub protocol: String,
+    #[serde(default = "default_transcode")]
+    pub transcode: String,
+    #[serde(default)]
+    pub always_on: bool,
+    #[serde(default)]
+    pub sort_order: Option<i32>,
+    /// Identifiants explicites (prioritaires sur ceux contenus dans l'URL).
+    #[serde(default)]
+    pub username: Option<String>,
+    #[serde(default)]
+    pub password: Option<String>,
+    #[serde(default)]
+    pub clear_credentials: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+fn default_protocol() -> String {
+    "auto".into()
+}
+fn default_transcode() -> String {
+    "none".into()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct Credentials {
+    username: String,
+    password: Option<String>,
+}
+
+pub fn secret_key(camera_id: Uuid) -> String {
+    format!("camera:{camera_id}")
+}
+
+pub fn path_name_for(id: Uuid) -> String {
+    format!("cam-{}", &id.simple().to_string()[..12])
+}
+
+/// Entrée validée et normalisée (URL sans identifiants).
+pub struct ValidatedCamera {
+    pub input: CameraInput,
+    pub stream_url: String,
+    pub substream_url: Option<String>,
+    pub credentials: Option<(String, Option<String>)>,
+}
+
+pub async fn validate_input(input: CameraInput, network: &NetworkPolicy) -> AppResult<ValidatedCamera> {
+    let mut v = Validator::new();
+    v.name("name", &input.name, 80);
+    if let Some(loc) = &input.location {
+        v.check(loc.chars().count() <= 120, "location", "120 caractères maximum");
+    }
+    v.check(
+        PROTOCOLS.contains(&input.protocol.as_str()),
+        "protocol",
+        "mode de diffusion inconnu (auto, webrtc, hls)",
+    );
+    v.check(
+        TRANSCODES.contains(&input.transcode.as_str()),
+        "transcode",
+        "transcodage inconnu",
+    );
+    if let Some(user) = &input.username {
+        v.check(user.chars().count() <= 128, "username", "128 caractères maximum");
+    }
+    if let Some(pass) = &input.password {
+        v.check(pass.chars().count() <= 256, "password", "256 caractères maximum");
+    }
+
+    let main = match parse_stream_url(&input.stream_url) {
+        Ok(p) => Some(p),
+        Err(e) => {
+            v.add("stream_url", e);
+            None
+        }
+    };
+    let sub = match input.substream_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        None => None,
+        Some(url) => match parse_stream_url(url) {
+            Ok(p) => Some(p),
+            Err(e) => {
+                v.add("substream_url", e);
+                None
+            }
+        },
+    };
+    v.finish()?;
+    let main = main.expect("validé");
+    network
+        .resolve_and_check(&main.host, main.port)
+        .await
+        .map_err(|e| AppError::field("stream_url", e))?;
+    if let Some(sub) = &sub {
+        network
+            .resolve_and_check(&sub.host, sub.port)
+            .await
+            .map_err(|e| AppError::field("substream_url", e))?;
+    }
+
+    let credentials = match input.username.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
+        Some(user) => Some((user.to_string(), input.password.clone().filter(|p| !p.is_empty()))),
+        None => main.username.clone().map(|u| (u, main.password.clone())),
+    };
+    Ok(ValidatedCamera {
+        stream_url: main.sanitized,
+        substream_url: sub.map(|s| s.sanitized),
+        credentials,
+        input,
+    })
+}
+
+const SELECT_CAMERA: &str =
+    "SELECT id, name, location, room_id, stream_url, substream_url, enabled, protocol, transcode,
+    always_on, sort_order, path_name, created_at, updated_at FROM cameras";
+
+pub async fn list_cameras(db: &PgPool) -> Result<Vec<CameraRow>, sqlx::Error> {
+    sqlx::query_as(&format!("{SELECT_CAMERA} ORDER BY sort_order, name"))
+        .fetch_all(db)
+        .await
+}
+
+pub async fn get_camera(db: &PgPool, id: Uuid) -> Result<Option<CameraRow>, sqlx::Error> {
+    sqlx::query_as(&format!("{SELECT_CAMERA} WHERE id = $1"))
+        .bind(id)
+        .fetch_optional(db)
+        .await
+}
+
+pub async fn create_camera(app: &AppState, input: CameraInput) -> AppResult<CameraRow> {
+    let valid = validate_input(input, &app.network).await?;
+    let id = Uuid::new_v4();
+    let i = &valid.input;
+    let sort_order = match i.sort_order {
+        Some(s) => s,
+        None => {
+            sqlx::query_scalar::<_, i32>("SELECT COALESCE(max(sort_order), 0) + 1 FROM cameras")
+                .fetch_one(&app.db)
+                .await?
+        }
+    };
+    let mut tx = app.db.begin().await?;
+    sqlx::query(
+        "INSERT INTO cameras (id, name, location, room_id, stream_url, substream_url, enabled, protocol, transcode, always_on, sort_order, path_name)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+    )
+    .bind(id)
+    .bind(i.name.trim())
+    .bind(i.location.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+    .bind(i.room_id)
+    .bind(&valid.stream_url)
+    .bind(&valid.substream_url)
+    .bind(i.enabled)
+    .bind(&i.protocol)
+    .bind(&i.transcode)
+    .bind(i.always_on)
+    .bind(sort_order)
+    .bind(path_name_for(id))
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    if let Some((username, password)) = valid.credentials {
+        store_credentials(app, id, Credentials { username, password }).await?;
+    }
+    get_camera(&app.db, id)
+        .await?
+        .ok_or_else(|| AppError::not_found("caméra"))
+}
+
+pub async fn update_camera(app: &AppState, id: Uuid, input: CameraInput) -> AppResult<CameraRow> {
+    get_camera(&app.db, id)
+        .await?
+        .ok_or_else(|| AppError::not_found("caméra"))?;
+    let clear = input.clear_credentials;
+    let explicit_user = input
+        .username
+        .as_deref()
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
+        .map(str::to_string);
+    let explicit_password = input.password.clone().filter(|p| !p.is_empty());
+    let valid = validate_input(input, &app.network).await?;
+    let i = &valid.input;
+    sqlx::query(
+        "UPDATE cameras SET name = $2, location = $3, room_id = $4, stream_url = $5, substream_url = $6, enabled = $7,
+            protocol = $8, transcode = $9, always_on = $10, sort_order = COALESCE($11, sort_order), updated_at = now()
+         WHERE id = $1",
+    )
+    .bind(id)
+    .bind(i.name.trim())
+    .bind(i.location.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+    .bind(i.room_id)
+    .bind(&valid.stream_url)
+    .bind(&valid.substream_url)
+    .bind(i.enabled)
+    .bind(&i.protocol)
+    .bind(&i.transcode)
+    .bind(i.always_on)
+    .bind(i.sort_order)
+    .execute(&app.db)
+    .await?;
+
+    if clear {
+        crypto::delete_secret(&app.db, &secret_key(id)).await?;
+    } else if let Some(user) = explicit_user {
+        // Mot de passe conservé si seul l'identifiant est renvoyé.
+        let previous = load_credentials(app, id).await?;
+        let password = explicit_password.or_else(|| previous.filter(|c| c.username == user).and_then(|c| c.password));
+        store_credentials(
+            app,
+            id,
+            Credentials {
+                username: user,
+                password,
+            },
+        )
+        .await?;
+    } else if let Some((username, password)) = valid.credentials {
+        store_credentials(app, id, Credentials { username, password }).await?;
+    }
+    get_camera(&app.db, id)
+        .await?
+        .ok_or_else(|| AppError::not_found("caméra"))
+}
+
+pub async fn delete_camera(app: &AppState, id: Uuid) -> AppResult<()> {
+    let result = sqlx::query("DELETE FROM cameras WHERE id = $1")
+        .bind(id)
+        .execute(&app.db)
+        .await?;
+    if result.rows_affected() == 0 {
+        return Err(AppError::not_found("caméra"));
+    }
+    crypto::delete_secret(&app.db, &secret_key(id)).await?;
+    app.cameras.remove_status(id);
+    Ok(())
+}
+
+async fn store_credentials(app: &AppState, id: Uuid, creds: Credentials) -> AppResult<()> {
+    let json = serde_json::to_string(&creds).map_err(anyhow::Error::from)?;
+    crypto::put_secret(&app.db, &app.crypto, &secret_key(id), &json).await?;
+    Ok(())
+}
+
+async fn load_credentials(app: &AppState, id: Uuid) -> AppResult<Option<Credentials>> {
+    let raw = crypto::get_secret(&app.db, &app.crypto, &secret_key(id)).await?;
+    Ok(raw.and_then(|r| serde_json::from_str(&r).ok()))
+}
+
+pub async fn has_credentials(db: &PgPool, id: Uuid) -> bool {
+    crypto::secret_exists(db, &secret_key(id)).await.unwrap_or(false)
+}
+
+/// URL avec identifiants (usage interne : passerelle vidéo uniquement).
+async fn source_urls(app: &AppState, cam: &CameraRow) -> Result<(String, Option<String>), String> {
+    let creds = load_credentials(app, cam.id)
+        .await
+        .map_err(|_| "identifiants illisibles".to_string())?;
+    let apply = |url: &str| match &creds {
+        Some(c) => with_credentials(url, &c.username, c.password.as_deref()),
+        None => Ok(url.to_string()),
+    };
+    Ok((
+        apply(&cam.stream_url)?,
+        cam.substream_url.as_deref().map(apply).transpose()?,
+    ))
+}
+
+pub fn to_view(cam: &CameraRow, status: CameraStatus, admin: bool, has_credentials: bool) -> CameraView {
+    CameraView {
+        id: cam.id,
+        name: cam.name.clone(),
+        location: cam.location.clone(),
+        room_id: cam.room_id,
+        enabled: cam.enabled,
+        protocol: cam.protocol.clone(),
+        transcode: cam.transcode.clone(),
+        always_on: cam.always_on,
+        sort_order: cam.sort_order,
+        path_name: cam.path_name.clone(),
+        sub_path_name: cam.substream_url.as_ref().map(|_| format!("{}-sub", cam.path_name)),
+        stream_url: admin.then(|| cam.stream_url.clone()),
+        substream_url: if admin { cam.substream_url.clone() } else { None },
+        has_credentials: admin.then_some(has_credentials),
+        status,
+        created_at: cam.created_at,
+        updated_at: cam.updated_at,
+    }
+}
+
+pub struct CameraService {
+    client: Option<MediaMtxClient>,
+    statuses: RwLock<HashMap<Uuid, CameraStatus>>,
+    gateway: RwLock<GatewayStatus>,
+    sync_requested: Notify,
+}
+
+impl CameraService {
+    pub fn new(client: Option<MediaMtxClient>) -> Self {
+        let gateway = GatewayStatus {
+            enabled: client.is_some(),
+            ..GatewayStatus::default()
+        };
+        Self {
+            client,
+            statuses: RwLock::new(HashMap::new()),
+            gateway: RwLock::new(gateway),
+            sync_requested: Notify::new(),
+        }
+    }
+
+    pub fn request_sync(&self) {
+        self.sync_requested.notify_one();
+    }
+
+    pub fn status(&self, id: Uuid) -> CameraStatus {
+        self.statuses
+            .read()
+            .expect("verrou caméras")
+            .get(&id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub fn statuses(&self) -> HashMap<Uuid, CameraStatus> {
+        self.statuses.read().expect("verrou caméras").clone()
+    }
+
+    pub fn gateway(&self) -> GatewayStatus {
+        self.gateway.read().expect("verrou passerelle").clone()
+    }
+
+    fn remove_status(&self, id: Uuid) {
+        self.statuses.write().expect("verrou caméras").remove(&id);
+    }
+}
+
+/// Aligne la configuration MediaMTX sur les caméras enregistrées.
+pub async fn reconcile(app: &AppState, client: &MediaMtxClient) -> Result<usize, String> {
+    let cameras = list_cameras(&app.db)
+        .await
+        .map_err(|e| crate::storage::describe_db_error(&e))?;
+    let mut desired: BTreeMap<String, Value> = BTreeMap::new();
+    for cam in cameras.iter().filter(|c| c.enabled) {
+        let transcode = Transcode::parse(&cam.transcode).unwrap_or(Transcode::None);
+        match source_urls(app, cam).await {
+            Ok((main, sub)) => {
+                for spec in build_path_specs(&cam.path_name, &main, sub.as_deref(), transcode, cam.always_on) {
+                    desired.insert(spec.name, spec.conf);
+                }
+            }
+            Err(e) => tracing::warn!(camera = %cam.name, erreur = %e, "caméra ignorée lors de la synchronisation"),
+        }
+    }
+    let existing = client.list_config_paths().await?;
+    let existing: BTreeMap<String, Value> = existing
+        .into_iter()
+        .filter_map(|item| {
+            let name = item.get("name").and_then(Value::as_str)?.to_string();
+            name.starts_with("cam-").then_some((name, item))
+        })
+        .collect();
+    for name in existing.keys().filter(|n| !desired.contains_key(*n)) {
+        client.delete_path(name).await?;
+        tracing::info!(chemin = %name, "chemin vidéo supprimé");
+    }
+    for (name, conf) in &desired {
+        let up_to_date = existing.get(name).is_some_and(|e| conf_matches(e, conf));
+        if !up_to_date {
+            client.replace_path(name, conf).await?;
+            tracing::info!(chemin = %name, "chemin vidéo configuré");
+        }
+    }
+    Ok(desired.len())
+}
+
+pub async fn run_camera_monitor(app: AppState, shutdown: CancellationToken) {
+    let mut needs_sync = true;
+    loop {
+        if let Some(client) = app.cameras.client.clone() {
+            check_gateway(&app, &client, &mut needs_sync).await;
+        }
+        let path_states: HashMap<String, PathState> = match &app.cameras.client {
+            Some(client) if app.cameras.gateway().reachable => client
+                .list_paths()
+                .await
+                .map(|v| v.into_iter().map(|p| (p.name.clone(), p)).collect())
+                .unwrap_or_default(),
+            _ => HashMap::new(),
+        };
+        check_cameras(&app, &path_states).await;
+
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_secs(20)) => {}
+            _ = app.cameras.sync_requested.notified() => { needs_sync = true; }
+            _ = shutdown.cancelled() => return,
+        }
+    }
+}
+
+async fn check_gateway(app: &AppState, client: &MediaMtxClient, needs_sync: &mut bool) {
+    let now = Utc::now();
+    let was_reachable = app.cameras.gateway().reachable;
+    match client.info().await {
+        Ok(info) => {
+            let version = info.get("version").and_then(Value::as_str).map(str::to_string);
+            if !was_reachable {
+                *needs_sync = true;
+                app.events
+                    .info(Category::Camera, "mediamtx", "Passerelle vidéo MediaMTX joignable");
+            }
+            // Re-synchronise régulièrement : la configuration dynamique de
+            // MediaMTX est perdue à chaque redémarrage du conteneur.
+            let result = reconcile(app, client).await;
+            let mut gw = app.cameras.gateway.write().expect("verrou passerelle");
+            gw.reachable = true;
+            gw.version = version;
+            gw.last_check_at = Some(now);
+            match result {
+                Ok(count) => {
+                    gw.managed_paths = count;
+                    gw.last_sync_at = Some(now);
+                    gw.last_error = None;
+                    *needs_sync = false;
+                }
+                Err(e) => gw.last_error = Some(e),
+            }
+        }
+        Err(e) => {
+            if was_reachable || app.cameras.gateway().last_check_at.is_none() {
+                app.events.emit(NewEvent::new(
+                    Category::Camera,
+                    Severity::Error,
+                    "mediamtx",
+                    format!("Passerelle vidéo indisponible : {e}"),
+                ));
+            }
+            let mut gw = app.cameras.gateway.write().expect("verrou passerelle");
+            gw.reachable = false;
+            gw.last_check_at = Some(now);
+            gw.last_error = Some(e);
+        }
+    }
+}
+
+async fn check_cameras(app: &AppState, paths: &HashMap<String, PathState>) {
+    let cameras = match list_cameras(&app.db).await {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::warn!(erreur = %crate::storage::describe_db_error(&e), "lecture des caméras impossible");
+            return;
+        }
+    };
+    let now = Utc::now();
+    for cam in cameras {
+        let previous = app.cameras.status(cam.id);
+        let mut status = CameraStatus {
+            last_reachable_at: previous.last_reachable_at,
+            ..CameraStatus::default()
+        };
+        status.last_check_at = Some(now);
+        if !cam.enabled {
+            status.state = CameraState::Disabled;
+        } else {
+            let target = parse_stream_url(&cam.stream_url).ok();
+            let reachable = match &target {
+                Some(t) => probe::tcp_reachable(&t.host, t.port, Duration::from_secs(3)).await,
+                None => false,
+            };
+            status.reachable = Some(reachable);
+            if reachable {
+                status.last_reachable_at = Some(now);
+            }
+            if let Some(p) = paths.get(&cam.path_name) {
+                status.gateway_ready = p.ready;
+                status.tracks = p.tracks.clone();
+                status.readers = p.readers;
+            }
+            if let Some(src) = paths.get(&format!("{}-src", cam.path_name)) {
+                if status.tracks.is_empty() {
+                    status.tracks = src.tracks.clone();
+                }
+            }
+            status.state = if reachable {
+                CameraState::Online
+            } else {
+                CameraState::Unreachable
+            };
+            status.message = match (&target, reachable) {
+                (None, _) => Some("URL invalide".into()),
+                (Some(t), false) => Some(format!("caméra injoignable ({}:{})", t.host, t.port)),
+                (Some(_), true) if !status.gateway_ready && !cam.always_on => {
+                    Some("en veille : flux démarré à la demande".into())
+                }
+                _ => None,
+            };
+        }
+        if previous.state != status.state && previous.state != CameraState::Unknown {
+            match status.state {
+                CameraState::Unreachable => app.events.emit(
+                    NewEvent::new(
+                        Category::Camera,
+                        Severity::Warning,
+                        "camera",
+                        format!("Caméra « {} » injoignable", cam.name),
+                    )
+                    .camera(cam.id),
+                ),
+                CameraState::Online => app.events.emit(
+                    NewEvent::new(
+                        Category::Camera,
+                        Severity::Info,
+                        "camera",
+                        format!("Caméra « {} » de nouveau joignable", cam.name),
+                    )
+                    .camera(cam.id),
+                ),
+                _ => {}
+            }
+        }
+        let changed = previous.state != status.state
+            || previous.gateway_ready != status.gateway_ready
+            || previous.tracks != status.tracks;
+        app.cameras
+            .statuses
+            .write()
+            .expect("verrou caméras")
+            .insert(cam.id, status.clone());
+        if changed {
+            app.hub.publish(
+                "camera_status",
+                &serde_json::json!({ "camera_id": cam.id, "status": status }),
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn input(url: &str) -> CameraInput {
+        CameraInput {
+            name: "Entrée".into(),
+            location: Some("Porte d'entrée".into()),
+            room_id: None,
+            stream_url: url.into(),
+            substream_url: None,
+            enabled: true,
+            protocol: "auto".into(),
+            transcode: "none".into(),
+            always_on: false,
+            sort_order: None,
+            username: None,
+            password: None,
+            clear_credentials: false,
+        }
+    }
+
+    fn lan() -> NetworkPolicy {
+        NetworkPolicy::new(vec!["192.168.1.0/24".parse().unwrap()])
+    }
+
+    #[tokio::test]
+    async fn credentials_are_extracted_from_url() {
+        let v = validate_input(input("rtsp://admin:secret@192.168.1.196:554/stream1"), &lan())
+            .await
+            .unwrap();
+        assert_eq!(v.stream_url, "rtsp://192.168.1.196:554/stream1");
+        assert_eq!(v.credentials, Some(("admin".into(), Some("secret".into()))));
+    }
+
+    #[tokio::test]
+    async fn explicit_credentials_take_precedence() {
+        let mut i = input("rtsp://a:b@192.168.1.196/stream1");
+        i.username = Some("other".into());
+        i.password = Some("pwd".into());
+        let v = validate_input(i, &lan()).await.unwrap();
+        assert_eq!(v.credentials, Some(("other".into(), Some("pwd".into()))));
+    }
+
+    #[tokio::test]
+    async fn ssrf_targets_are_rejected() {
+        for url in [
+            "rtsp://127.0.0.1/x",
+            "rtsp://169.254.169.254/latest",
+            "rtsp://10.0.0.5/x",
+            "http://192.168.1.10/x",
+        ] {
+            let err = validate_input(input(url), &lan()).await;
+            assert!(
+                matches!(err, Err(AppError::Validation(_))),
+                "{url} aurait dû être refusée"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn invalid_options_are_reported_per_field() {
+        let mut i = input("rtsp://192.168.1.196/stream1");
+        i.protocol = "flash".into();
+        i.transcode = "mpeg2".into();
+        i.name = "  ".into();
+        match validate_input(i, &lan()).await {
+            Err(AppError::Validation(fields)) => {
+                let names: Vec<&str> = fields.iter().map(|f| f.field.as_str()).collect();
+                assert!(names.contains(&"protocol") && names.contains(&"transcode") && names.contains(&"name"));
+            }
+            other => panic!("validation attendue, obtenu {other:?}", other = other.is_ok()),
+        }
+    }
+
+    #[test]
+    fn path_names_are_stable_and_short() {
+        let id = Uuid::parse_str("0f8fad5b-d9cb-469f-a165-70867728950e").unwrap();
+        assert_eq!(path_name_for(id), "cam-0f8fad5bd9cb");
+    }
+}

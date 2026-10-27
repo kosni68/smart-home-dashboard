@@ -1,0 +1,508 @@
+use std::collections::BTreeSet;
+
+use axum::{Json, extract::State, http::StatusCode};
+use chrono::{DateTime, Duration, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use crate::{
+    alerts::{self, AlertRecord},
+    auth::{Admin, Authenticated, Viewer},
+    cameras::{self, CameraView, GatewayStatus},
+    devices::{
+        self, CommandRecord, DeviceStateView,
+        shutter::{ShutterCapabilities, ShutterCommand, ShutterConfig},
+    },
+    energy,
+    error::{ApiJson, ApiPath, ApiQuery, AppError, AppResult},
+    events::{self, EventFilter, EventRecord, Page},
+    mqtt::MqttStatus,
+    sensors::{
+        SensorView,
+        kinds::{KNOWN_KINDS, KindInfo, validate_kind_name},
+    },
+    state::AppState,
+    storage::{self, history, persister::PersistStatsView},
+    weather::{WeatherSnapshot, WeatherStatus},
+};
+
+pub async fn system_info() -> Json<Value> {
+    Json(json!({ "name": "Smart Home Dashboard", "version": crate::VERSION }))
+}
+
+pub async fn sensors(State(state): State<AppState>, Viewer(_): Viewer) -> Json<Vec<SensorView>> {
+    Json(state.sensors.views(Utc::now()))
+}
+
+pub async fn kinds(Viewer(_): Viewer) -> Json<&'static [KindInfo]> {
+    Json(KNOWN_KINDS)
+}
+
+#[derive(Debug, Deserialize)]
+pub struct HistoryQuery {
+    pub kind: String,
+    #[serde(default)]
+    pub range: Option<String>,
+    #[serde(default)]
+    pub from: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub to: Option<DateTime<Utc>>,
+    /// Identifiants séparés par des virgules (par défaut : tous les capteurs).
+    #[serde(default)]
+    pub device_ids: Option<String>,
+}
+
+pub fn resolve_range(
+    range: Option<&str>,
+    from: Option<DateTime<Utc>>,
+    to: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> AppResult<(DateTime<Utc>, DateTime<Utc>)> {
+    let to = to.unwrap_or(now);
+    let from = match (range, from) {
+        (_, Some(f)) => f,
+        (Some("24h") | None, None) => to - Duration::hours(24),
+        (Some("7d"), None) => to - Duration::days(7),
+        (Some("30d"), None) => to - Duration::days(30),
+        (Some("365d"), None) => to - Duration::days(365),
+        (Some(other), None) => {
+            return Err(AppError::field(
+                "range",
+                format!("période « {other} » inconnue (24h, 7d, 30d, 365d)"),
+            ));
+        }
+    };
+    if from >= to {
+        return Err(AppError::field("from", "la date de début doit précéder la date de fin"));
+    }
+    if to - from > Duration::days(3 * 366) {
+        return Err(AppError::field("from", "période limitée à 3 ans"));
+    }
+    Ok((from, to))
+}
+
+pub async fn history(
+    State(state): State<AppState>,
+    Viewer(_): Viewer,
+    ApiQuery(q): ApiQuery<HistoryQuery>,
+) -> AppResult<Json<history::HistoryResponse>> {
+    validate_kind_name(&q.kind).map_err(|e| AppError::field("kind", e))?;
+    let (from, to) = resolve_range(q.range.as_deref(), q.from, q.to, Utc::now())?;
+    let ids: Vec<Uuid> = match q.device_ids.as_deref().filter(|s| !s.is_empty()) {
+        Some(list) => list
+            .split(',')
+            .map(|s| s.trim().parse::<Uuid>())
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| AppError::field("device_ids", "identifiants invalides"))?,
+        None => state
+            .sensors
+            .views(Utc::now())
+            .into_iter()
+            .map(|v| v.device_id)
+            .collect(),
+    };
+    if ids.len() > 20 {
+        return Err(AppError::field("device_ids", "20 séries maximum"));
+    }
+    let raw_days = state.settings.get().retention.raw_measurements_days;
+    Ok(Json(
+        history::query_history(&state.db, &ids, &q.kind, from, to, raw_days).await?,
+    ))
+}
+
+pub async fn events(
+    State(state): State<AppState>,
+    Viewer(_): Viewer,
+    ApiQuery(filter): ApiQuery<EventFilter>,
+) -> AppResult<Json<Page<EventRecord>>> {
+    if let Some(c) = &filter.category {
+        c.parse::<events::Category>()
+            .map_err(|e| AppError::field("category", e))?;
+    }
+    Ok(Json(events::list_events(&state.db, &filter).await?))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AlertsQuery {
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub limit: Option<i64>,
+    #[serde(default)]
+    pub offset: Option<i64>,
+}
+
+pub async fn alerts(
+    State(state): State<AppState>,
+    Viewer(_): Viewer,
+    ApiQuery(q): ApiQuery<AlertsQuery>,
+) -> AppResult<Json<Page<AlertRecord>>> {
+    let status = q.status.as_deref().unwrap_or("all");
+    if !["active", "resolved", "all"].contains(&status) {
+        return Err(AppError::field("status", "valeurs possibles : active, resolved, all"));
+    }
+    Ok(Json(
+        alerts::list_alerts(&state.db, status, q.limit.unwrap_or(50), q.offset.unwrap_or(0)).await?,
+    ))
+}
+
+pub async fn ack_alert(
+    State(state): State<AppState>,
+    Authenticated(user): Authenticated,
+    ApiPath(id): ApiPath<Uuid>,
+) -> AppResult<Json<AlertRecord>> {
+    Ok(Json(alerts::acknowledge(&state, id, &user.username).await?))
+}
+
+#[derive(Debug, Serialize)]
+pub struct WeatherResponse {
+    pub enabled: bool,
+    pub configured: bool,
+    pub location_name: Option<String>,
+    pub refresh_minutes: u32,
+    pub snapshot: Option<WeatherSnapshot>,
+    pub status: WeatherStatus,
+    /// Données plus anciennes que deux intervalles d'actualisation.
+    pub stale: bool,
+}
+
+fn weather_response(state: &AppState) -> WeatherResponse {
+    let s = state.settings.get().weather;
+    let snapshot = state.weather.snapshot();
+    let stale = snapshot
+        .as_ref()
+        .is_some_and(|snap| (Utc::now() - snap.fetched_at).num_minutes() > i64::from(s.refresh_minutes) * 2 + 5);
+    WeatherResponse {
+        enabled: s.enabled,
+        configured: s.latitude.is_some() && s.longitude.is_some(),
+        location_name: s.location_name,
+        refresh_minutes: s.refresh_minutes,
+        snapshot,
+        status: state.weather.status(),
+        stale,
+    }
+}
+
+pub async fn weather(State(state): State<AppState>, Viewer(_): Viewer) -> Json<WeatherResponse> {
+    Json(weather_response(&state))
+}
+
+pub async fn weather_refresh(State(state): State<AppState>, Admin(_): Admin) -> AppResult<StatusCode> {
+    let s = state.settings.get().weather;
+    if !s.enabled || s.latitude.is_none() {
+        return Err(AppError::Conflict("module météo non configuré".into()));
+    }
+    state.weather.request_refresh().map_err(AppError::TooManyRequests)?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+#[derive(Debug, Deserialize)]
+pub struct GeocodeQuery {
+    pub q: String,
+}
+
+pub async fn geocode(
+    State(state): State<AppState>,
+    Admin(_): Admin,
+    ApiQuery(q): ApiQuery<GeocodeQuery>,
+) -> AppResult<Json<Value>> {
+    let query = q.q.trim();
+    if !(2..=100).contains(&query.chars().count()) {
+        return Err(AppError::field("q", "2 à 100 caractères"));
+    }
+    let results = state.weather.geocode(query).await.map_err(AppError::Unavailable)?;
+    Ok(Json(json!({ "results": results })))
+}
+
+pub async fn energy_summary(State(state): State<AppState>, Viewer(_): Viewer) -> Json<energy::EnergySummary> {
+    let settings = state.settings.get();
+    Json(
+        energy::summary(
+            &state.db,
+            &state.sensors,
+            &settings.energy.roles,
+            &settings.general.timezone,
+        )
+        .await,
+    )
+}
+
+#[derive(Debug, Deserialize)]
+pub struct EnergyHistoryQuery {
+    pub role: String,
+    #[serde(default)]
+    pub period: Option<String>,
+}
+
+pub async fn energy_history(
+    State(state): State<AppState>,
+    Viewer(_): Viewer,
+    ApiQuery(q): ApiQuery<EnergyHistoryQuery>,
+) -> AppResult<Json<Value>> {
+    let settings = state.settings.get();
+    let metric = settings
+        .energy
+        .roles
+        .entries()
+        .into_iter()
+        .find(|(role, _)| *role == q.role && role.ends_with("_total"))
+        .ok_or_else(|| AppError::field("role", "rôle de compteur inconnu"))?
+        .1
+        .clone()
+        .ok_or_else(|| AppError::Conflict("ce compteur n'est pas encore configuré".into()))?;
+    let period = q.period.as_deref().unwrap_or("day");
+    let from = match period {
+        "day" => Utc::now() - Duration::days(32),
+        "month" => Utc::now() - Duration::days(400),
+        "year" => Utc::now() - Duration::days(6 * 366),
+        _ => return Err(AppError::field("period", "valeurs possibles : day, month, year")),
+    };
+    let series = energy::energy_by_period(&state.db, &metric, period, from, &settings.general.timezone).await?;
+    Ok(Json(
+        json!({ "role": q.role, "period": period, "unit": "Wh", "series": series }),
+    ))
+}
+
+#[derive(Debug, Serialize)]
+pub struct ShutterView {
+    pub id: Uuid,
+    pub name: String,
+    pub room_id: Option<Uuid>,
+    pub enabled: bool,
+    pub capabilities: ShutterCapabilities,
+    pub configured: bool,
+    pub has_feedback: bool,
+    pub missing: Vec<String>,
+    pub state: Option<DeviceStateView>,
+    pub last_command: Option<CommandRecord>,
+    pub pending_command: Option<Uuid>,
+}
+
+pub async fn shutters(State(state): State<AppState>, Viewer(_): Viewer) -> AppResult<Json<Vec<ShutterView>>> {
+    let rows = devices::list_devices(&state.db, None, Some("shutter")).await?;
+    let mut out = Vec::new();
+    for d in rows {
+        let caps: ShutterCapabilities = serde_json::from_value(d.capabilities.clone()).unwrap_or_default();
+        let cfg: ShutterConfig = serde_json::from_value(d.config.clone()).unwrap_or_default();
+        let mut missing = Vec::new();
+        if cfg.command_topic.as_deref().is_none_or(str::is_empty) {
+            missing.push("topic de commande".to_string());
+        }
+        if !(caps.open || caps.close || caps.stop || caps.position) {
+            missing.push("capacités".to_string());
+        }
+        for (enabled, payload, label) in [
+            (caps.open, &cfg.payloads.open, "payload d'ouverture"),
+            (caps.close, &cfg.payloads.close, "payload de fermeture"),
+            (caps.stop, &cfg.payloads.stop, "payload d'arrêt"),
+            (caps.position, &cfg.payloads.position, "modèle de position"),
+        ] {
+            if enabled && payload.as_deref().is_none_or(str::is_empty) {
+                missing.push(label.to_string());
+            }
+        }
+        let has_feedback = cfg.state_topic.as_deref().is_some_and(|t| !t.is_empty());
+        if !has_feedback {
+            missing.push("topic de retour d'état (confirmation)".to_string());
+        }
+        out.push(ShutterView {
+            id: d.id,
+            name: d.name,
+            room_id: d.room_id,
+            enabled: d.enabled,
+            configured: missing.iter().all(|m| m.starts_with("topic de retour")),
+            capabilities: caps,
+            has_feedback,
+            missing,
+            state: state.devices.state_of(d.id),
+            last_command: devices::last_command(&state.db, d.id).await?,
+            pending_command: state.devices.pending_command(d.id),
+        });
+    }
+    Ok(Json(out))
+}
+
+pub async fn device_commands(
+    State(state): State<AppState>,
+    Viewer(_): Viewer,
+    ApiPath(id): ApiPath<Uuid>,
+) -> AppResult<Json<Vec<CommandRecord>>> {
+    Ok(Json(devices::list_commands(&state.db, id, 50).await?))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CommandInput {
+    pub command: ShutterCommand,
+    #[serde(default)]
+    pub value: Option<f64>,
+}
+
+pub async fn send_command(
+    State(state): State<AppState>,
+    Admin(user): Admin,
+    ApiPath(id): ApiPath<Uuid>,
+    ApiJson(input): ApiJson<CommandInput>,
+) -> AppResult<(StatusCode, Json<CommandRecord>)> {
+    let record = state
+        .devices
+        .send_command(
+            &state,
+            id,
+            input.command,
+            input.value,
+            &format!("user:{}", user.username),
+        )
+        .await?;
+    Ok((StatusCode::ACCEPTED, Json(record)))
+}
+
+#[derive(Debug, Serialize)]
+pub struct Overview {
+    pub server_time: DateTime<Utc>,
+    pub sensors: Vec<SensorView>,
+    pub mqtt: MqttStatus,
+    pub cameras: Vec<CameraView>,
+    pub weather: WeatherResponse,
+    pub energy_configured: bool,
+    pub active_alerts: Vec<AlertRecord>,
+    pub active_alert_count: usize,
+    pub recent_events: Vec<EventRecord>,
+    pub gateway: GatewayStatus,
+}
+
+pub async fn overview(State(state): State<AppState>, Viewer(_): Viewer) -> AppResult<Json<Overview>> {
+    let now = Utc::now();
+    let active = alerts::list_alerts(&state.db, "active", 200, 0).await?;
+    let recent = events::list_events(
+        &state.db,
+        &EventFilter {
+            min_severity: Some("info".into()),
+            limit: Some(10),
+            ..EventFilter::default()
+        },
+    )
+    .await?;
+    let cameras = cameras::list_cameras(&state.db)
+        .await?
+        .iter()
+        .map(|c| cameras::to_view(c, state.cameras.status(c.id), false, false))
+        .collect();
+    let mut active_alerts = active.items;
+    let active_alert_count = active_alerts.len();
+    active_alerts.truncate(8);
+    Ok(Json(Overview {
+        server_time: now,
+        sensors: state.sensors.views(now),
+        mqtt: state.mqtt.status(),
+        cameras,
+        weather: weather_response(&state),
+        energy_configured: state.settings.get().energy.roles.is_configured(),
+        active_alerts,
+        active_alert_count,
+        recent_events: recent.items,
+        gateway: state.cameras.gateway(),
+    }))
+}
+
+#[derive(Debug, Serialize)]
+pub struct SystemHealth {
+    pub version: &'static str,
+    pub server_time: DateTime<Utc>,
+    pub started_at: DateTime<Utc>,
+    pub uptime_seconds: i64,
+    pub database: Value,
+    pub mqtt: MqttStatus,
+    pub persistence: PersistStatsView,
+    pub events_dropped: u64,
+    pub gateway: GatewayStatus,
+    pub cameras: Vec<Value>,
+    pub sensors: Vec<Value>,
+    pub weather: Value,
+    pub recent_errors: Vec<EventRecord>,
+    pub websocket_clients: usize,
+    pub subscriptions: Vec<String>,
+}
+
+pub async fn system_health(State(state): State<AppState>, Viewer(_): Viewer) -> AppResult<Json<SystemHealth>> {
+    let now = Utc::now();
+    let database = match storage::ping(&state.db).await {
+        Ok(latency) => {
+            json!({ "status": "ok", "latency_ms": latency.as_secs_f64() * 1000.0, "pool_size": state.db.size(), "idle": state.db.num_idle() })
+        }
+        Err(e) => json!({ "status": "error", "error": e }),
+    };
+    let recent_errors = events::list_events(
+        &state.db,
+        &EventFilter {
+            min_severity: Some("error".into()),
+            limit: Some(15),
+            ..EventFilter::default()
+        },
+    )
+    .await
+    .map(|p| p.items)
+    .unwrap_or_default();
+    let cameras = cameras::list_cameras(&state.db)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|c| json!({ "id": c.id, "name": c.name, "enabled": c.enabled, "path": c.path_name, "status": state.cameras.status(c.id) }))
+        .collect();
+    let sensors = state
+        .sensors
+        .views(now)
+        .into_iter()
+        .map(|s| {
+            json!({
+                "device_id": s.device_id, "name": s.name, "room_name": s.room_name, "health": s.health,
+                "last_update": s.last_update, "age_seconds": s.age_seconds,
+                "bindings": s.bindings.iter().map(|b| json!({
+                    "topic": b.filter, "last_message_at": b.stats.last_message_at, "message_count": b.stats.message_count,
+                    "error_count": b.stats.error_count, "last_error": b.stats.last_error
+                })).collect::<Vec<_>>()
+            })
+        })
+        .collect();
+    let w = state.settings.get().weather;
+    let mqtt = state.mqtt.status();
+    let subscriptions: BTreeSet<String> = mqtt.subscriptions.iter().cloned().collect();
+    Ok(Json(SystemHealth {
+        version: crate::VERSION,
+        server_time: now,
+        started_at: state.started_at,
+        uptime_seconds: (now - state.started_at).num_seconds(),
+        database,
+        mqtt,
+        persistence: state.persister.stats(),
+        events_dropped: state.events.dropped(),
+        gateway: state.cameras.gateway(),
+        cameras,
+        sensors,
+        weather: json!({
+            "enabled": w.enabled,
+            "configured": w.latitude.is_some(),
+            "fetched_at": state.weather.snapshot().map(|s| s.fetched_at),
+            "status": state.weather.status(),
+        }),
+        recent_errors,
+        websocket_clients: state.hub.subscriber_count(),
+        subscriptions: subscriptions.into_iter().collect(),
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ranges() {
+        let now = Utc::now();
+        let (from, to) = resolve_range(Some("7d"), None, None, now).unwrap();
+        assert_eq!(to, now);
+        assert_eq!((to - from).num_days(), 7);
+        assert!(resolve_range(Some("2w"), None, None, now).is_err());
+        assert!(resolve_range(None, Some(now), Some(now - Duration::hours(1)), now).is_err());
+        assert!(resolve_range(None, Some(now - Duration::days(4000)), None, now).is_err());
+    }
+}

@@ -1,0 +1,754 @@
+use std::time::Duration;
+
+use axum::{Json, extract::State, http::StatusCode};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use crate::{
+    alerts::{self, AlertRule, AlertRuleInput},
+    auth::{Admin, Viewer},
+    automation::{self, RuleInput, RuleRow, RunRow},
+    cameras::{self, CameraInput, CameraView, probe},
+    config::Secret,
+    crypto,
+    devices::{self, BindingInput, BindingRow, DeviceInput, DeviceRow},
+    energy,
+    error::{ApiJson, ApiPath, ApiQuery, AppError, AppResult},
+    events::{Category, NewEvent, Severity},
+    mqtt::{self, MqttStatus, PASSWORD_SECRET_KEY, PasswordSource, diagnostics::DiagnosticsSnapshot},
+    netguard::parse_stream_url,
+    rooms::{self, Room, RoomInput},
+    sensors::decoder::{self, DecodeOutcome, DecoderConfig, FieldSuggestion, PayloadKind},
+    settings::{Section, Settings},
+    state::AppState,
+};
+
+fn changed(state: &AppState, entity: &str) {
+    state.hub.publish("config_changed", &json!({ "entity": entity }));
+}
+
+fn audit(state: &AppState, who: &str, message: String) {
+    state.events.emit(NewEvent::new(
+        Category::Config,
+        Severity::Info,
+        format!("user:{who}"),
+        message,
+    ));
+}
+
+// ---------------------------------------------------------------------------
+// Pièces
+// ---------------------------------------------------------------------------
+
+pub async fn list_rooms(State(state): State<AppState>, Viewer(_): Viewer) -> AppResult<Json<Vec<Room>>> {
+    Ok(Json(rooms::list(&state.db).await?))
+}
+
+pub async fn create_room(
+    State(state): State<AppState>,
+    Admin(user): Admin,
+    ApiJson(input): ApiJson<RoomInput>,
+) -> AppResult<(StatusCode, Json<Room>)> {
+    let room = rooms::create(&state.db, input).await?;
+    state.reload_registries().await?;
+    audit(&state, &user.username, format!("Pièce « {} » ajoutée", room.name));
+    changed(&state, "rooms");
+    Ok((StatusCode::CREATED, Json(room)))
+}
+
+pub async fn update_room(
+    State(state): State<AppState>,
+    Admin(user): Admin,
+    ApiPath(id): ApiPath<Uuid>,
+    ApiJson(input): ApiJson<RoomInput>,
+) -> AppResult<Json<Room>> {
+    let room = rooms::update(&state.db, id, input).await?;
+    state.reload_registries().await?;
+    audit(&state, &user.username, format!("Pièce « {} » modifiée", room.name));
+    changed(&state, "rooms");
+    Ok(Json(room))
+}
+
+pub async fn delete_room(
+    State(state): State<AppState>,
+    Admin(user): Admin,
+    ApiPath(id): ApiPath<Uuid>,
+) -> AppResult<StatusCode> {
+    rooms::delete(&state.db, id).await?;
+    state.reload_registries().await?;
+    audit(
+        &state,
+        &user.username,
+        "Pièce supprimée (équipements conservés sans pièce)".into(),
+    );
+    changed(&state, "rooms");
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// ---------------------------------------------------------------------------
+// Équipements et liaisons MQTT
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Deserialize)]
+pub struct DeviceQuery {
+    pub room_id: Option<Uuid>,
+    pub kind: Option<String>,
+}
+
+pub async fn list_devices(
+    State(state): State<AppState>,
+    Viewer(_): Viewer,
+    ApiQuery(q): ApiQuery<DeviceQuery>,
+) -> AppResult<Json<Vec<DeviceRow>>> {
+    Ok(Json(
+        devices::list_devices(&state.db, q.room_id, q.kind.as_deref()).await?,
+    ))
+}
+
+pub async fn get_device(
+    State(state): State<AppState>,
+    Viewer(_): Viewer,
+    ApiPath(id): ApiPath<Uuid>,
+) -> AppResult<Json<DeviceRow>> {
+    devices::get_device(&state.db, id)
+        .await?
+        .map(Json)
+        .ok_or_else(|| AppError::not_found("équipement"))
+}
+
+pub async fn create_device(
+    State(state): State<AppState>,
+    Admin(user): Admin,
+    ApiJson(input): ApiJson<DeviceInput>,
+) -> AppResult<(StatusCode, Json<DeviceRow>)> {
+    let device = devices::create_device(&state.db, input).await?;
+    state.reload_registries().await?;
+    audit(
+        &state,
+        &user.username,
+        format!("Équipement « {} » ({}) ajouté", device.name, device.kind),
+    );
+    changed(&state, "devices");
+    Ok((StatusCode::CREATED, Json(device)))
+}
+
+pub async fn update_device(
+    State(state): State<AppState>,
+    Admin(user): Admin,
+    ApiPath(id): ApiPath<Uuid>,
+    ApiJson(input): ApiJson<DeviceInput>,
+) -> AppResult<Json<DeviceRow>> {
+    let device = devices::update_device(&state.db, id, input).await?;
+    state.reload_registries().await?;
+    state.automation.request_reload();
+    audit(
+        &state,
+        &user.username,
+        format!("Équipement « {} » modifié", device.name),
+    );
+    changed(&state, "devices");
+    Ok(Json(device))
+}
+
+pub async fn delete_device(
+    State(state): State<AppState>,
+    Admin(user): Admin,
+    ApiPath(id): ApiPath<Uuid>,
+) -> AppResult<StatusCode> {
+    let name = devices::get_device(&state.db, id)
+        .await?
+        .map(|d| d.name)
+        .unwrap_or_default();
+    devices::delete_device(&state.db, id).await?;
+    state.reload_registries().await?;
+    state.automation.request_reload();
+    audit(
+        &state,
+        &user.username,
+        format!("Équipement « {name} » supprimé avec son historique"),
+    );
+    changed(&state, "devices");
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn list_bindings(
+    State(state): State<AppState>,
+    Viewer(_): Viewer,
+    ApiPath(id): ApiPath<Uuid>,
+) -> AppResult<Json<Vec<BindingRow>>> {
+    Ok(Json(devices::list_bindings(&state.db, Some(id)).await?))
+}
+
+pub async fn all_bindings(State(state): State<AppState>, Viewer(_): Viewer) -> AppResult<Json<Vec<BindingRow>>> {
+    Ok(Json(devices::list_bindings(&state.db, None).await?))
+}
+
+pub async fn create_binding(
+    State(state): State<AppState>,
+    Admin(user): Admin,
+    ApiPath(device_id): ApiPath<Uuid>,
+    ApiJson(input): ApiJson<BindingInput>,
+) -> AppResult<(StatusCode, Json<BindingRow>)> {
+    let binding = devices::create_binding(&state.db, device_id, input).await?;
+    state.reload_registries().await?;
+    audit(
+        &state,
+        &user.username,
+        format!("Topic MQTT « {} » associé à un équipement", binding.topic),
+    );
+    changed(&state, "bindings");
+    Ok((StatusCode::CREATED, Json(binding)))
+}
+
+pub async fn update_binding(
+    State(state): State<AppState>,
+    Admin(user): Admin,
+    ApiPath(id): ApiPath<Uuid>,
+    ApiJson(input): ApiJson<BindingInput>,
+) -> AppResult<Json<BindingRow>> {
+    let binding = devices::update_binding(&state.db, id, input).await?;
+    state.reload_registries().await?;
+    audit(
+        &state,
+        &user.username,
+        format!("Liaison MQTT « {} » modifiée", binding.topic),
+    );
+    changed(&state, "bindings");
+    Ok(Json(binding))
+}
+
+pub async fn delete_binding(
+    State(state): State<AppState>,
+    Admin(user): Admin,
+    ApiPath(id): ApiPath<Uuid>,
+) -> AppResult<StatusCode> {
+    devices::delete_binding(&state.db, id).await?;
+    state.reload_registries().await?;
+    audit(&state, &user.username, "Liaison MQTT supprimée".into());
+    changed(&state, "bindings");
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PreviewInput {
+    pub decoder: DecoderConfig,
+    pub payload: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PreviewResult {
+    pub payload_kind: PayloadKind,
+    pub config_errors: Vec<crate::error::FieldError>,
+    pub outcome: Option<DecodeOutcome>,
+    pub error: Option<String>,
+    pub suggestions: Vec<FieldSuggestion>,
+}
+
+/// Teste un décodeur sur un payload d'exemple, sans rien enregistrer.
+pub async fn preview_decoder(Admin(_): Admin, ApiJson(input): ApiJson<PreviewInput>) -> AppResult<Json<PreviewResult>> {
+    if input.payload.len() > 32 * 1024 {
+        return Err(AppError::field("payload", "payload d'exemple trop volumineux"));
+    }
+    let bytes = input.payload.as_bytes();
+    let config_errors = decoder::validate_config(&input.decoder);
+    let (outcome, error) = if config_errors.is_empty() {
+        match decoder::decode(&input.decoder, bytes) {
+            Ok(o) => (Some(o), None),
+            Err(e) => (None, Some(e.0)),
+        }
+    } else {
+        (None, None)
+    };
+    Ok(Json(PreviewResult {
+        payload_kind: decoder::classify_payload(bytes),
+        config_errors,
+        outcome,
+        error,
+        suggestions: decoder::suggest_fields(bytes),
+    }))
+}
+
+// ---------------------------------------------------------------------------
+// Caméras
+// ---------------------------------------------------------------------------
+
+async fn camera_view(state: &AppState, cam: &cameras::CameraRow, admin: bool) -> CameraView {
+    let has_credentials = if admin {
+        cameras::has_credentials(&state.db, cam.id).await
+    } else {
+        false
+    };
+    cameras::to_view(cam, state.cameras.status(cam.id), admin, has_credentials)
+}
+
+pub async fn list_cameras(State(state): State<AppState>, Viewer(user): Viewer) -> AppResult<Json<Vec<CameraView>>> {
+    let mut out = Vec::new();
+    for cam in cameras::list_cameras(&state.db).await? {
+        out.push(camera_view(&state, &cam, user.is_admin()).await);
+    }
+    Ok(Json(out))
+}
+
+pub async fn create_camera(
+    State(state): State<AppState>,
+    Admin(user): Admin,
+    ApiJson(input): ApiJson<CameraInput>,
+) -> AppResult<(StatusCode, Json<CameraView>)> {
+    let cam = cameras::create_camera(&state, input).await?;
+    state.cameras.request_sync();
+    audit(&state, &user.username, format!("Caméra « {} » ajoutée", cam.name));
+    changed(&state, "cameras");
+    Ok((StatusCode::CREATED, Json(camera_view(&state, &cam, true).await)))
+}
+
+pub async fn update_camera(
+    State(state): State<AppState>,
+    Admin(user): Admin,
+    ApiPath(id): ApiPath<Uuid>,
+    ApiJson(input): ApiJson<CameraInput>,
+) -> AppResult<Json<CameraView>> {
+    let cam = cameras::update_camera(&state, id, input).await?;
+    state.cameras.request_sync();
+    audit(&state, &user.username, format!("Caméra « {} » modifiée", cam.name));
+    changed(&state, "cameras");
+    Ok(Json(camera_view(&state, &cam, true).await))
+}
+
+pub async fn delete_camera(
+    State(state): State<AppState>,
+    Admin(user): Admin,
+    ApiPath(id): ApiPath<Uuid>,
+) -> AppResult<StatusCode> {
+    cameras::delete_camera(&state, id).await?;
+    state.cameras.request_sync();
+    audit(&state, &user.username, "Caméra supprimée".into());
+    changed(&state, "cameras");
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Debug, Serialize)]
+pub struct CameraTest {
+    pub main: probe::ProbeResult,
+    pub substream: Option<probe::ProbeResult>,
+}
+
+pub async fn test_camera(
+    State(state): State<AppState>,
+    Admin(_): Admin,
+    ApiPath(id): ApiPath<Uuid>,
+) -> AppResult<Json<CameraTest>> {
+    let cam = cameras::get_camera(&state.db, id)
+        .await?
+        .ok_or_else(|| AppError::not_found("caméra"))?;
+    let run = |url: String| {
+        let network = state.network.clone();
+        async move {
+            let parsed = parse_stream_url(&url).map_err(AppError::BadRequest)?;
+            network
+                .resolve_and_check(&parsed.host, parsed.port)
+                .await
+                .map_err(AppError::Forbidden)?;
+            Ok::<_, AppError>(probe::probe_rtsp(&parsed.sanitized, &parsed.host, parsed.port).await)
+        }
+    };
+    let main = run(cam.stream_url.clone()).await?;
+    let substream = match cam.substream_url.clone() {
+        Some(url) => Some(run(url).await?),
+        None => None,
+    };
+    Ok(Json(CameraTest { main, substream }))
+}
+
+// ---------------------------------------------------------------------------
+// Paramètres
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Serialize)]
+pub struct SettingsResponse {
+    #[serde(flatten)]
+    pub settings: Value,
+    pub meta: Value,
+}
+
+pub async fn get_settings(State(state): State<AppState>, Viewer(user): Viewer) -> AppResult<Json<SettingsResponse>> {
+    let s: Settings = state.settings.get();
+    if user.is_admin() {
+        let ui_password = crypto::secret_exists(&state.db, PASSWORD_SECRET_KEY).await?;
+        let password_source = if ui_password {
+            PasswordSource::Interface
+        } else if state.config.mqtt.password.is_some() {
+            PasswordSource::Environment
+        } else {
+            PasswordSource::None
+        };
+        Ok(Json(SettingsResponse {
+            settings: serde_json::to_value(&s).map_err(anyhow::Error::from)?,
+            meta: json!({
+                "mqtt_password_source": password_source,
+                "allowed_networks": state.config.allowed_networks.iter().map(ToString::to_string).collect::<Vec<_>>(),
+                "cookie_secure": state.config.cookie_secure,
+                "gateway_enabled": state.config.mediamtx.enabled,
+            }),
+        }))
+    } else {
+        Ok(Json(SettingsResponse {
+            settings: json!({
+                "general": s.general,
+                "cameras": s.cameras,
+                "security": { "anonymous_read": s.security.anonymous_read, "device_commands_enabled": s.security.device_commands_enabled },
+                "automation": { "emergency_stop": s.automation.emergency_stop },
+            }),
+            meta: json!({}),
+        }))
+    }
+}
+
+pub async fn put_settings(
+    State(state): State<AppState>,
+    Admin(user): Admin,
+    ApiPath(section): ApiPath<String>,
+    ApiJson(value): ApiJson<Value>,
+) -> AppResult<Json<Value>> {
+    let section: Section = section.parse().map_err(AppError::NotFound)?;
+    match section {
+        Section::Mqtt => {
+            let host = value
+                .get("host")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            let port = value.get("port").and_then(Value::as_u64).unwrap_or(1883) as u16;
+            if !host.is_empty() && host != state.config.mqtt.host {
+                state
+                    .network
+                    .resolve_and_check(&host, port)
+                    .await
+                    .map_err(|e| AppError::field("host", e))?;
+            }
+        }
+        Section::Energy => {
+            let parsed: energy::EnergySettings = serde_json::from_value(value.clone())
+                .map_err(|e| AppError::BadRequest(format!("paramètres énergie invalides : {e}")))?;
+            energy::validate_roles(&state.db, &parsed.roles).await?;
+        }
+        _ => {}
+    }
+    let updated = state.settings.update(&state.db, section, value).await?;
+    audit(
+        &state,
+        &user.username,
+        format!("Paramètres « {} » modifiés", section.as_str()),
+    );
+    state.hub.publish(
+        "config_changed",
+        &json!({ "entity": "settings", "section": section.as_str() }),
+    );
+    Ok(Json(crate::settings::section_value(&updated, section)))
+}
+
+// ---------------------------------------------------------------------------
+// MQTT
+// ---------------------------------------------------------------------------
+
+pub async fn mqtt_status(State(state): State<AppState>, Viewer(_): Viewer) -> Json<MqttStatus> {
+    Json(state.mqtt.status())
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PasswordInput {
+    pub password: String,
+}
+
+pub async fn set_mqtt_password(
+    State(state): State<AppState>,
+    Admin(user): Admin,
+    ApiJson(input): ApiJson<PasswordInput>,
+) -> AppResult<StatusCode> {
+    if input.password.is_empty() || input.password.chars().count() > 256 {
+        return Err(AppError::field("password", "1 à 256 caractères"));
+    }
+    crypto::put_secret(&state.db, &state.crypto, PASSWORD_SECRET_KEY, &input.password).await?;
+    state.mqtt.request_reconfigure();
+    state.events.emit(NewEvent::new(
+        Category::Security,
+        Severity::Info,
+        format!("user:{}", user.username),
+        "Mot de passe MQTT modifié depuis l'interface",
+    ));
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn clear_mqtt_password(State(state): State<AppState>, Admin(user): Admin) -> AppResult<StatusCode> {
+    crypto::delete_secret(&state.db, PASSWORD_SECRET_KEY).await?;
+    state.mqtt.request_reconfigure();
+    state.events.emit(NewEvent::new(
+        Category::Security,
+        Severity::Info,
+        format!("user:{}", user.username),
+        "Mot de passe MQTT de l'interface supprimé (retour à MQTT_PASSWORD)",
+    ));
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct MqttTestInput {
+    #[serde(default)]
+    pub host: Option<String>,
+    #[serde(default)]
+    pub port: Option<u16>,
+    #[serde(default)]
+    pub username: Option<String>,
+    #[serde(default)]
+    pub password: Option<String>,
+}
+
+pub async fn test_mqtt(
+    State(state): State<AppState>,
+    Admin(_): Admin,
+    ApiJson(input): ApiJson<MqttTestInput>,
+) -> AppResult<Json<Value>> {
+    let mut cfg = mqtt::effective_config(&state).await;
+    if let Some(host) = input.host.map(|h| h.trim().to_string()).filter(|h| !h.is_empty()) {
+        cfg.host = host;
+    }
+    if let Some(port) = input.port {
+        cfg.port = port;
+    }
+    if let Some(user) = input.username {
+        cfg.username = Some(user).filter(|u| !u.is_empty());
+    }
+    if let Some(password) = input.password.filter(|p| !p.is_empty()) {
+        cfg.password = Some(Secret::new(password));
+    }
+    state
+        .network
+        .resolve_and_check(&cfg.host, cfg.port)
+        .await
+        .map_err(|e| AppError::field("host", e))?;
+    let result = mqtt::test_connection(&cfg, Duration::from_secs(6)).await;
+    Ok(Json(match result {
+        Ok(message) => json!({ "ok": true, "message": message }),
+        Err(message) => json!({ "ok": false, "message": message }),
+    }))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DiagnosticsQuery {
+    pub topic: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DiagnosticsResponse {
+    pub status: MqttStatus,
+    #[serde(flatten)]
+    pub snapshot: DiagnosticsSnapshot,
+}
+
+pub async fn mqtt_diagnostics(
+    State(state): State<AppState>,
+    Admin(_): Admin,
+    ApiQuery(q): ApiQuery<DiagnosticsQuery>,
+) -> Json<DiagnosticsResponse> {
+    let filter = q.topic.as_deref().map(str::trim).filter(|t| !t.is_empty());
+    Json(DiagnosticsResponse {
+        status: state.mqtt.status(),
+        snapshot: state.diagnostics.snapshot(filter),
+    })
+}
+
+pub async fn clear_mqtt_diagnostics(State(state): State<AppState>, Admin(_): Admin) -> StatusCode {
+    state.diagnostics.clear();
+    StatusCode::NO_CONTENT
+}
+
+// ---------------------------------------------------------------------------
+// Règles d'alerte
+// ---------------------------------------------------------------------------
+
+pub async fn list_alert_rules(State(state): State<AppState>, Viewer(_): Viewer) -> AppResult<Json<Vec<AlertRule>>> {
+    Ok(Json(alerts::list_rules(&state.db).await?))
+}
+
+pub async fn create_alert_rule(
+    State(state): State<AppState>,
+    Admin(user): Admin,
+    ApiJson(input): ApiJson<AlertRuleInput>,
+) -> AppResult<(StatusCode, Json<AlertRule>)> {
+    let rule = alerts::create_rule(&state.db, input).await?;
+    audit(
+        &state,
+        &user.username,
+        format!("Règle d'alerte « {} » créée", rule.name),
+    );
+    changed(&state, "alert_rules");
+    Ok((StatusCode::CREATED, Json(rule)))
+}
+
+pub async fn update_alert_rule(
+    State(state): State<AppState>,
+    Admin(user): Admin,
+    ApiPath(id): ApiPath<Uuid>,
+    ApiJson(input): ApiJson<AlertRuleInput>,
+) -> AppResult<Json<AlertRule>> {
+    let rule = alerts::update_rule(&state.db, id, input).await?;
+    audit(
+        &state,
+        &user.username,
+        format!("Règle d'alerte « {} » modifiée", rule.name),
+    );
+    changed(&state, "alert_rules");
+    Ok(Json(rule))
+}
+
+pub async fn delete_alert_rule(
+    State(state): State<AppState>,
+    Admin(user): Admin,
+    ApiPath(id): ApiPath<Uuid>,
+) -> AppResult<StatusCode> {
+    alerts::delete_rule(&state.db, id).await?;
+    audit(&state, &user.username, "Règle d'alerte supprimée".into());
+    changed(&state, "alert_rules");
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// ---------------------------------------------------------------------------
+// Scénarios
+// ---------------------------------------------------------------------------
+
+pub async fn list_automations(State(state): State<AppState>, Viewer(_): Viewer) -> AppResult<Json<Vec<RuleRow>>> {
+    Ok(Json(automation::list_rules(&state.db).await?))
+}
+
+pub async fn create_automation(
+    State(state): State<AppState>,
+    Admin(user): Admin,
+    ApiJson(input): ApiJson<RuleInput>,
+) -> AppResult<(StatusCode, Json<RuleRow>)> {
+    let rule = automation::create_rule(&state.db, input).await?;
+    state.automation.request_reload();
+    audit(&state, &user.username, format!("Scénario « {} » créé", rule.name));
+    changed(&state, "automations");
+    Ok((StatusCode::CREATED, Json(rule)))
+}
+
+pub async fn update_automation(
+    State(state): State<AppState>,
+    Admin(user): Admin,
+    ApiPath(id): ApiPath<Uuid>,
+    ApiJson(input): ApiJson<RuleInput>,
+) -> AppResult<Json<RuleRow>> {
+    let rule = automation::update_rule(&state.db, id, input).await?;
+    state.automation.request_reload();
+    audit(&state, &user.username, format!("Scénario « {} » modifié", rule.name));
+    changed(&state, "automations");
+    Ok(Json(rule))
+}
+
+pub async fn delete_automation(
+    State(state): State<AppState>,
+    Admin(user): Admin,
+    ApiPath(id): ApiPath<Uuid>,
+) -> AppResult<StatusCode> {
+    automation::delete_rule(&state.db, id).await?;
+    state.automation.request_reload();
+    audit(&state, &user.username, "Scénario supprimé".into());
+    changed(&state, "automations");
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Debug, Deserialize)]
+pub struct EnabledInput {
+    pub enabled: bool,
+}
+
+pub async fn set_automation_enabled(
+    State(state): State<AppState>,
+    Admin(user): Admin,
+    ApiPath(id): ApiPath<Uuid>,
+    ApiJson(input): ApiJson<EnabledInput>,
+) -> AppResult<Json<RuleRow>> {
+    let rule = automation::set_enabled(&state.db, id, input.enabled).await?;
+    state.automation.request_reload();
+    audit(
+        &state,
+        &user.username,
+        format!(
+            "Scénario « {} » {}",
+            rule.name,
+            if rule.enabled { "activé" } else { "désactivé" }
+        ),
+    );
+    changed(&state, "automations");
+    Ok(Json(rule))
+}
+
+pub async fn validate_automation(
+    State(state): State<AppState>,
+    Admin(_): Admin,
+    ApiJson(input): ApiJson<RuleInput>,
+) -> AppResult<Json<Value>> {
+    match automation::validate_input(&state.db, &input).await {
+        Ok(()) => Ok(Json(json!({ "valid": true, "errors": [] }))),
+        Err(AppError::Validation(errors)) => Ok(Json(json!({ "valid": false, "errors": errors }))),
+        Err(e) => Err(e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RunsQuery {
+    pub rule_id: Option<Uuid>,
+    pub limit: Option<i64>,
+}
+
+pub async fn automation_runs(
+    State(state): State<AppState>,
+    Viewer(_): Viewer,
+    ApiQuery(q): ApiQuery<RunsQuery>,
+) -> AppResult<Json<Vec<RunRow>>> {
+    Ok(Json(
+        automation::list_runs(&state.db, q.rule_id, q.limit.unwrap_or(50)).await?,
+    ))
+}
+
+pub async fn get_emergency_stop(State(state): State<AppState>, Viewer(_): Viewer) -> Json<Value> {
+    Json(json!({ "active": state.settings.get().automation.emergency_stop }))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct EmergencyInput {
+    pub active: bool,
+}
+
+pub async fn set_emergency_stop(
+    State(state): State<AppState>,
+    Admin(user): Admin,
+    ApiJson(input): ApiJson<EmergencyInput>,
+) -> AppResult<Json<Value>> {
+    state
+        .settings
+        .modify(&state.db, Section::Automation, |s| {
+            s.automation.emergency_stop = input.active
+        })
+        .await?;
+    state.events.emit(NewEvent::new(
+        Category::Automation,
+        if input.active {
+            Severity::Critical
+        } else {
+            Severity::Warning
+        },
+        format!("user:{}", user.username),
+        if input.active {
+            "ARRÊT D'URGENCE activé : aucune commande automatisée ne sera envoyée"
+        } else {
+            "Arrêt d'urgence levé : les commandes automatisées sont de nouveau autorisées"
+        },
+    ));
+    state.hub.publish(
+        "config_changed",
+        &json!({ "entity": "settings", "section": "automation" }),
+    );
+    Ok(Json(json!({ "active": input.active })))
+}

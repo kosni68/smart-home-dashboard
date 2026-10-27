@@ -1,0 +1,1137 @@
+//! Moteur d'automatisation modulaire.
+//!
+//! Une règle = un déclencheur, des conditions (toutes requises) et une suite
+//! d'actions. Protections :
+//! - validation complète avant activation ;
+//! - déclenchement sur front (une mesure qui reste sous le seuil ne relance
+//!   pas la règle) ;
+//! - intervalle minimal par règle et plafond global d'exécutions par minute ;
+//! - une règle ne s'exécute jamais en parallèle d'elle-même ;
+//! - les alertes ne déclenchent pas de règles en cascade (pas de boucle) ;
+//! - arrêt d'urgence : aucune commande physique n'est émise.
+
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use chrono::{DateTime, Datelike, NaiveTime, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sqlx::{FromRow, PgPool};
+use tokio::sync::{Notify, mpsc};
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+use crate::{
+    alerts::{ALERT_KINDS, AlertRecord, Notification, dispatch},
+    devices::shutter::{ShutterCapabilities, ShutterCommand},
+    error::{AppError, AppResult, FieldError, Validator},
+    events::{Category, NewEvent, Severity},
+    sensors::{Freshness, compute_freshness, kinds::validate_kind_name},
+    state::AppState,
+};
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum CompareOp {
+    #[serde(rename = "<")]
+    Lt,
+    #[serde(rename = "<=")]
+    Le,
+    #[serde(rename = ">")]
+    Gt,
+    #[serde(rename = ">=")]
+    Ge,
+}
+
+impl CompareOp {
+    pub fn eval(self, left: f64, right: f64) -> bool {
+        match self {
+            Self::Lt => left < right,
+            Self::Le => left <= right,
+            Self::Gt => left > right,
+            Self::Ge => left >= right,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Trigger {
+    Measurement {
+        device_id: Uuid,
+        kind: String,
+        op: CompareOp,
+        value: f64,
+    },
+    /// Heure locale « HH:MM » ; `days` : 1 = lundi … 7 = dimanche (vide = tous).
+    Schedule {
+        at: String,
+        #[serde(default)]
+        days: Vec<u8>,
+    },
+    Interval {
+        minutes: u32,
+    },
+    Alert {
+        #[serde(default)]
+        kind: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Condition {
+    Measurement {
+        device_id: Uuid,
+        kind: String,
+        op: CompareOp,
+        value: f64,
+    },
+    TimeBetween {
+        start: String,
+        end: String,
+    },
+    Weather {
+        field: String,
+        op: CompareOp,
+        value: f64,
+    },
+    SensorFresh {
+        device_id: Uuid,
+    },
+}
+
+fn default_notify_severity() -> Severity {
+    Severity::Warning
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Action {
+    Notify {
+        #[serde(default = "default_notify_severity")]
+        severity: Severity,
+        message: String,
+    },
+    LogEvent {
+        message: String,
+    },
+    DeviceCommand {
+        device_id: Uuid,
+        command: ShutterCommand,
+        #[serde(default)]
+        value: Option<f64>,
+    },
+    Delay {
+        seconds: u32,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Definition {
+    pub trigger: Trigger,
+    #[serde(default)]
+    pub conditions: Vec<Condition>,
+    pub actions: Vec<Action>,
+}
+
+pub const WEATHER_FIELDS: [&str; 6] = [
+    "temperature",
+    "apparent_temperature",
+    "humidity",
+    "wind_speed",
+    "wind_gusts",
+    "precipitation",
+];
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct RuleRow {
+    pub id: Uuid,
+    pub name: String,
+    pub description: Option<String>,
+    pub enabled: bool,
+    pub definition: Value,
+    pub min_interval_seconds: i32,
+    pub last_run_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct RuleInput {
+    pub name: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub enabled: bool,
+    pub definition: Definition,
+    #[serde(default = "default_interval")]
+    pub min_interval_seconds: i32,
+}
+
+fn default_interval() -> i32 {
+    300
+}
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct RunRow {
+    pub id: i64,
+    pub rule_id: Uuid,
+    pub started_at: DateTime<Utc>,
+    pub finished_at: Option<DateTime<Utc>>,
+    pub status: String,
+    pub trigger_info: Option<Value>,
+    pub result: Option<Value>,
+    pub error: Option<String>,
+}
+
+/// Informations nécessaires à la validation (équipements existants).
+#[derive(Debug, Default)]
+pub struct ValidationContext {
+    pub devices: HashMap<Uuid, (String, ShutterCapabilities)>,
+}
+
+pub async fn load_context(db: &PgPool) -> Result<ValidationContext, sqlx::Error> {
+    let rows: Vec<(Uuid, String, Value)> = sqlx::query_as("SELECT id, kind, capabilities FROM devices")
+        .fetch_all(db)
+        .await?;
+    Ok(ValidationContext {
+        devices: rows
+            .into_iter()
+            .map(|(id, kind, caps)| (id, (kind, serde_json::from_value(caps).unwrap_or_default())))
+            .collect(),
+    })
+}
+
+pub fn parse_hhmm(s: &str) -> Option<NaiveTime> {
+    NaiveTime::parse_from_str(s.trim(), "%H:%M").ok()
+}
+
+pub fn validate_definition(def: &Definition, ctx: &ValidationContext) -> Vec<FieldError> {
+    let mut errors = Vec::new();
+    let mut err = |field: String, msg: &str| errors.push(FieldError::new(field, msg));
+    let device_exists = |id: &Uuid| ctx.devices.contains_key(id);
+
+    match &def.trigger {
+        Trigger::Measurement {
+            device_id, kind, value, ..
+        } => {
+            if !device_exists(device_id) {
+                err("definition.trigger.device_id".into(), "équipement introuvable");
+            }
+            if validate_kind_name(kind).is_err() {
+                err("definition.trigger.kind".into(), "type de mesure invalide");
+            }
+            if !value.is_finite() {
+                err("definition.trigger.value".into(), "valeur numérique attendue");
+            }
+        }
+        Trigger::Schedule { at, days } => {
+            if parse_hhmm(at).is_none() {
+                err("definition.trigger.at".into(), "heure au format HH:MM attendue");
+            }
+            if days.iter().any(|d| !(1..=7).contains(d)) {
+                err("definition.trigger.days".into(), "jours de 1 (lundi) à 7 (dimanche)");
+            }
+        }
+        Trigger::Interval { minutes } => {
+            if !(1..=1440).contains(minutes) {
+                err("definition.trigger.minutes".into(), "entre 1 et 1440 minutes");
+            }
+        }
+        Trigger::Alert { kind } => {
+            if kind.as_deref().is_some_and(|k| !ALERT_KINDS.contains(&k)) {
+                err("definition.trigger.kind".into(), "type d'alerte inconnu");
+            }
+        }
+    }
+
+    if def.conditions.len() > 10 {
+        err("definition.conditions".into(), "10 conditions maximum");
+    }
+    for (i, c) in def.conditions.iter().enumerate() {
+        let p = format!("definition.conditions.{i}");
+        match c {
+            Condition::Measurement {
+                device_id, kind, value, ..
+            } => {
+                if !device_exists(device_id) {
+                    err(format!("{p}.device_id"), "équipement introuvable");
+                }
+                if validate_kind_name(kind).is_err() {
+                    err(format!("{p}.kind"), "type de mesure invalide");
+                }
+                if !value.is_finite() {
+                    err(format!("{p}.value"), "valeur numérique attendue");
+                }
+            }
+            Condition::TimeBetween { start, end } => {
+                if parse_hhmm(start).is_none() || parse_hhmm(end).is_none() {
+                    err(p, "heures au format HH:MM attendues");
+                }
+            }
+            Condition::Weather { field, value, .. } => {
+                if !WEATHER_FIELDS.contains(&field.as_str()) {
+                    err(format!("{p}.field"), "donnée météo inconnue");
+                }
+                if !value.is_finite() {
+                    err(format!("{p}.value"), "valeur numérique attendue");
+                }
+            }
+            Condition::SensorFresh { device_id } => {
+                if !device_exists(device_id) {
+                    err(format!("{p}.device_id"), "équipement introuvable");
+                }
+            }
+        }
+    }
+
+    if def.actions.is_empty() || def.actions.len() > 10 {
+        err("definition.actions".into(), "entre 1 et 10 actions");
+    }
+    let mut total_delay = 0u32;
+    for (i, a) in def.actions.iter().enumerate() {
+        let p = format!("definition.actions.{i}");
+        match a {
+            Action::Notify { message, severity } => {
+                if message.trim().is_empty() || message.chars().count() > 500 {
+                    err(format!("{p}.message"), "message de 1 à 500 caractères");
+                }
+                if *severity == Severity::Debug {
+                    err(format!("{p}.severity"), "gravité trop basse pour une notification");
+                }
+            }
+            Action::LogEvent { message } => {
+                if message.trim().is_empty() || message.chars().count() > 500 {
+                    err(format!("{p}.message"), "message de 1 à 500 caractères");
+                }
+            }
+            Action::DeviceCommand {
+                device_id,
+                command,
+                value,
+            } => match ctx.devices.get(device_id) {
+                None => err(format!("{p}.device_id"), "équipement introuvable"),
+                Some((kind, caps)) if kind == "shutter" => {
+                    let supported = match command {
+                        ShutterCommand::Open => caps.open,
+                        ShutterCommand::Close => caps.close,
+                        ShutterCommand::Stop => caps.stop,
+                        ShutterCommand::SetPosition => caps.position,
+                    };
+                    if !supported {
+                        err(format!("{p}.command"), "commande non prise en charge par l'équipement");
+                    }
+                    if *command == ShutterCommand::SetPosition && !value.is_some_and(|v| (0.0..=100.0).contains(&v)) {
+                        err(format!("{p}.value"), "position de 0 à 100 requise");
+                    }
+                }
+                Some(_) => err(
+                    format!("{p}.device_id"),
+                    "seuls les volets sont commandables dans cette version",
+                ),
+            },
+            Action::Delay { seconds } => {
+                if !(1..=3600).contains(seconds) {
+                    err(format!("{p}.seconds"), "entre 1 et 3600 secondes");
+                }
+                total_delay = total_delay.saturating_add(*seconds);
+            }
+        }
+    }
+    if total_delay > 3600 {
+        err(
+            "definition.actions".into(),
+            "durée cumulée des délais limitée à 1 heure",
+        );
+    }
+    errors
+}
+
+pub async fn validate_input(db: &PgPool, input: &RuleInput) -> AppResult<()> {
+    let ctx = load_context(db).await?;
+    let mut v = Validator::new();
+    v.name("name", &input.name, 120);
+    if let Some(d) = &input.description {
+        v.check(d.chars().count() <= 1000, "description", "1000 caractères maximum");
+    }
+    v.check(
+        (10..=86_400).contains(&input.min_interval_seconds),
+        "min_interval_seconds",
+        "entre 10 secondes et 24 heures",
+    );
+    v.extend(validate_definition(&input.definition, &ctx));
+    v.finish()
+}
+
+const SELECT_RULE: &str = "SELECT id, name, description, enabled, definition, min_interval_seconds, last_run_at, created_at, updated_at FROM automation_rules";
+
+pub async fn list_rules(db: &PgPool) -> Result<Vec<RuleRow>, sqlx::Error> {
+    sqlx::query_as(&format!("{SELECT_RULE} ORDER BY name"))
+        .fetch_all(db)
+        .await
+}
+
+pub async fn create_rule(db: &PgPool, input: RuleInput) -> AppResult<RuleRow> {
+    validate_input(db, &input).await?;
+    Ok(sqlx::query_as("INSERT INTO automation_rules (id, name, description, enabled, definition, min_interval_seconds)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         RETURNING id, name, description, enabled, definition, min_interval_seconds, last_run_at, created_at, updated_at")
+    .bind(Uuid::new_v4())
+    .bind(input.name.trim())
+    .bind(input.description.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+    .bind(input.enabled)
+    .bind(serde_json::to_value(&input.definition).map_err(anyhow::Error::from)?)
+    .bind(input.min_interval_seconds)
+    .fetch_one(db)
+    .await?)
+}
+
+pub async fn update_rule(db: &PgPool, id: Uuid, input: RuleInput) -> AppResult<RuleRow> {
+    validate_input(db, &input).await?;
+    sqlx::query_as(
+        "UPDATE automation_rules SET name = $2, description = $3, enabled = $4, definition = $5, min_interval_seconds = $6, updated_at = now()
+         WHERE id = $1
+         RETURNING id, name, description, enabled, definition, min_interval_seconds, last_run_at, created_at, updated_at",
+    )
+    .bind(id)
+    .bind(input.name.trim())
+    .bind(input.description.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+    .bind(input.enabled)
+    .bind(serde_json::to_value(&input.definition).map_err(anyhow::Error::from)?)
+    .bind(input.min_interval_seconds)
+    .fetch_optional(db)
+    .await?
+    .ok_or_else(|| AppError::not_found("scénario"))
+}
+
+/// Active ou désactive une règle ; l'activation exige une définition valide.
+pub async fn set_enabled(db: &PgPool, id: Uuid, enabled: bool) -> AppResult<RuleRow> {
+    let rule: RuleRow = sqlx::query_as(&format!("{SELECT_RULE} WHERE id = $1"))
+        .bind(id)
+        .fetch_optional(db)
+        .await?
+        .ok_or_else(|| AppError::not_found("scénario"))?;
+    if enabled {
+        let def: Definition = serde_json::from_value(rule.definition.clone())
+            .map_err(|e| AppError::BadRequest(format!("définition illisible : {e}")))?;
+        let errors = validate_definition(&def, &load_context(db).await?);
+        if !errors.is_empty() {
+            return Err(AppError::Validation(errors));
+        }
+    }
+    Ok(sqlx::query_as(
+        "UPDATE automation_rules SET enabled = $2, updated_at = now() WHERE id = $1
+         RETURNING id, name, description, enabled, definition, min_interval_seconds, last_run_at, created_at, updated_at",
+    )
+    .bind(id)
+    .bind(enabled)
+    .fetch_one(db)
+    .await?)
+}
+
+pub async fn delete_rule(db: &PgPool, id: Uuid) -> AppResult<()> {
+    let r = sqlx::query("DELETE FROM automation_rules WHERE id = $1")
+        .bind(id)
+        .execute(db)
+        .await?;
+    if r.rows_affected() == 0 {
+        return Err(AppError::not_found("scénario"));
+    }
+    Ok(())
+}
+
+pub async fn list_runs(db: &PgPool, rule_id: Option<Uuid>, limit: i64) -> Result<Vec<RunRow>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT id, rule_id, started_at, finished_at, status, trigger_info, result, error FROM automation_runs
+         WHERE ($1::uuid IS NULL OR rule_id = $1) ORDER BY started_at DESC LIMIT $2",
+    )
+    .bind(rule_id)
+    .bind(limit.clamp(1, 200))
+    .fetch_all(db)
+    .await
+}
+
+// ---------------------------------------------------------------------------
+// Évaluation
+// ---------------------------------------------------------------------------
+
+/// Contexte d'évaluation des conditions (fonctions injectées pour les tests).
+pub type MeasurementLookup<'a> = &'a (dyn Fn(Uuid, &str) -> Option<(f64, Freshness)> + Sync);
+pub type WeatherLookup<'a> = &'a (dyn Fn(&str) -> Option<f64> + Sync);
+
+pub struct EvalContext<'a> {
+    pub local_time: NaiveTime,
+    pub measurement: MeasurementLookup<'a>,
+    pub weather: WeatherLookup<'a>,
+}
+
+pub fn time_between(now: NaiveTime, start: NaiveTime, end: NaiveTime) -> bool {
+    if start <= end {
+        now >= start && now < end
+    } else {
+        now >= start || now < end
+    }
+}
+
+pub fn eval_condition(cond: &Condition, ctx: &EvalContext<'_>) -> Result<bool, String> {
+    match cond {
+        Condition::Measurement {
+            device_id,
+            kind,
+            op,
+            value,
+        } => match (ctx.measurement)(*device_id, kind) {
+            Some((v, Freshness::Fresh)) => Ok(op.eval(v, *value)),
+            Some(_) => Err(format!("mesure {kind} trop ancienne pour être évaluée")),
+            None => Err(format!("aucune mesure {kind} disponible")),
+        },
+        Condition::TimeBetween { start, end } => {
+            let (Some(s), Some(e)) = (parse_hhmm(start), parse_hhmm(end)) else {
+                return Err("horaire invalide".into());
+            };
+            Ok(time_between(ctx.local_time, s, e))
+        }
+        Condition::Weather { field, op, value } => match (ctx.weather)(field) {
+            Some(v) => Ok(op.eval(v, *value)),
+            None => Err(format!("donnée météo « {field} » indisponible")),
+        },
+        Condition::SensorFresh { device_id } => {
+            Ok((ctx.measurement)(*device_id, "temperature").is_some_and(|(_, f)| f == Freshness::Fresh))
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct MeasurementSignal {
+    pub device_id: Uuid,
+    pub kind: String,
+    pub value: f64,
+}
+
+#[derive(Debug, Clone)]
+pub enum Signal {
+    Measurement(MeasurementSignal),
+    Alert { kind: String, message: String },
+}
+
+#[derive(Clone)]
+pub struct AutomationHandle {
+    tx: mpsc::Sender<Signal>,
+    reload: Arc<Notify>,
+}
+
+impl AutomationHandle {
+    pub fn new() -> (Self, mpsc::Receiver<Signal>) {
+        let (tx, rx) = mpsc::channel(512);
+        (
+            Self {
+                tx,
+                reload: Arc::new(Notify::new()),
+            },
+            rx,
+        )
+    }
+
+    pub fn notify_measurement(&self, signal: MeasurementSignal) {
+        let _ = self.tx.try_send(Signal::Measurement(signal));
+    }
+
+    /// Les alertes issues d'une automatisation ne déclenchent pas d'autre règle.
+    pub fn notify_alert(&self, alert: &AlertRecord) {
+        if alert.source.starts_with("automation") {
+            return;
+        }
+        let _ = self.tx.try_send(Signal::Alert {
+            kind: alert.kind.clone(),
+            message: alert.message.clone(),
+        });
+    }
+
+    pub fn request_reload(&self) {
+        self.reload.notify_one();
+    }
+}
+
+/// Plafond global d'exécutions sur une fenêtre glissante d'une minute.
+#[derive(Debug, Default)]
+pub struct RateLimiter {
+    timestamps: Vec<DateTime<Utc>>,
+}
+
+impl RateLimiter {
+    pub fn allow(&mut self, now: DateTime<Utc>, max_per_minute: u32) -> bool {
+        self.timestamps.retain(|t| (now - *t).num_seconds() < 60);
+        if self.timestamps.len() as u32 >= max_per_minute {
+            return false;
+        }
+        self.timestamps.push(now);
+        true
+    }
+}
+
+struct LoadedRule {
+    row: RuleRow,
+    def: Definition,
+}
+
+async fn load_rules(db: &PgPool) -> Vec<LoadedRule> {
+    match sqlx::query_as::<_, RuleRow>(&format!("{SELECT_RULE} WHERE enabled"))
+        .fetch_all(db)
+        .await
+    {
+        Ok(rows) => rows
+            .into_iter()
+            .filter_map(|row| match serde_json::from_value(row.definition.clone()) {
+                Ok(def) => Some(LoadedRule { row, def }),
+                Err(e) => {
+                    tracing::warn!(regle = %row.name, erreur = %e, "scénario illisible ignoré");
+                    None
+                }
+            })
+            .collect(),
+        Err(e) => {
+            tracing::warn!(erreur = %crate::storage::describe_db_error(&e), "chargement des scénarios impossible");
+            Vec::new()
+        }
+    }
+}
+
+fn local_now(app: &AppState) -> chrono::NaiveDateTime {
+    let tz: chrono_tz::Tz = app
+        .settings
+        .get()
+        .general
+        .timezone
+        .parse()
+        .unwrap_or(chrono_tz::Europe::Paris);
+    Utc::now().with_timezone(&tz).naive_local()
+}
+
+pub async fn run_engine(app: AppState, mut rx: mpsc::Receiver<Signal>, shutdown: CancellationToken) {
+    let mut rules = load_rules(&app.db).await;
+    let mut edges: HashMap<Uuid, bool> = HashMap::new();
+    let mut schedule_fired: HashMap<Uuid, String> = HashMap::new();
+    let mut last_fire: HashMap<Uuid, DateTime<Utc>> = rules
+        .iter()
+        .filter_map(|r| r.row.last_run_at.map(|t| (r.row.id, t)))
+        .collect();
+    let started = Utc::now();
+    let mut limiter = RateLimiter::default();
+    let running: Arc<Mutex<HashSet<Uuid>>> = Arc::new(Mutex::new(HashSet::new()));
+    let mut tick = tokio::time::interval(Duration::from_secs(30));
+    let reload = app.automation.reload.clone();
+
+    loop {
+        let mut to_fire: Vec<(usize, Value)> = Vec::new();
+        tokio::select! {
+            _ = shutdown.cancelled() => return,
+            _ = reload.notified() => {
+                rules = load_rules(&app.db).await;
+                let ids: HashSet<Uuid> = rules.iter().map(|r| r.row.id).collect();
+                edges.retain(|id, _| ids.contains(id));
+                continue;
+            }
+            maybe = rx.recv() => {
+                let Some(signal) = maybe else { return };
+                for (i, rule) in rules.iter().enumerate() {
+                    match (&rule.def.trigger, &signal) {
+                        (Trigger::Measurement { device_id, kind, op, value }, Signal::Measurement(m))
+                            if *device_id == m.device_id && *kind == m.kind =>
+                        {
+                            let active = op.eval(m.value, *value);
+                            let was = edges.insert(rule.row.id, active).unwrap_or(false);
+                            if active && !was {
+                                to_fire.push((i, json!({"type": "measurement", "kind": m.kind, "value": m.value})));
+                            }
+                        }
+                        (Trigger::Alert { kind }, Signal::Alert { kind: alert_kind, message })
+                            if kind.as_ref().is_none_or(|k| k == alert_kind) =>
+                        {
+                            to_fire.push((i, json!({"type": "alert", "kind": alert_kind, "message": message})));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ = tick.tick() => {
+                let local = local_now(&app);
+                let now = Utc::now();
+                for (i, rule) in rules.iter().enumerate() {
+                    match &rule.def.trigger {
+                        Trigger::Schedule { at, days } => {
+                            let Some(at_time) = parse_hhmm(at) else { continue };
+                            let weekday = local.weekday().number_from_monday() as u8;
+                            let day_ok = days.is_empty() || days.contains(&weekday);
+                            let key = local.date().to_string();
+                            let in_window = local.time() >= at_time && (local.time() - at_time).num_seconds() < 90;
+                            if day_ok && in_window && schedule_fired.get(&rule.row.id) != Some(&key) {
+                                schedule_fired.insert(rule.row.id, key);
+                                to_fire.push((i, json!({"type": "schedule", "at": at})));
+                            }
+                        }
+                        Trigger::Interval { minutes } => {
+                            let reference = last_fire.get(&rule.row.id).copied().unwrap_or(started);
+                            if (now - reference).num_seconds() >= i64::from(*minutes) * 60 {
+                                to_fire.push((i, json!({"type": "interval", "minutes": minutes})));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+
+        for (i, trigger_info) in to_fire {
+            let rule = &rules[i];
+            let now = Utc::now();
+            let id = rule.row.id;
+            if running.lock().expect("verrou scénarios").contains(&id) {
+                continue;
+            }
+            if last_fire
+                .get(&id)
+                .is_some_and(|t| (now - *t).num_seconds() < i64::from(rule.row.min_interval_seconds))
+            {
+                tracing::debug!(regle = %rule.row.name, "déclenchement ignoré : intervalle minimal non écoulé");
+                continue;
+            }
+            let max = app.settings.get().automation.max_runs_per_minute;
+            if !limiter.allow(now, max) {
+                record_run(
+                    &app,
+                    id,
+                    now,
+                    "blocked",
+                    &trigger_info,
+                    json!([]),
+                    Some("plafond global d'exécutions atteint"),
+                )
+                .await;
+                app.events.warn(
+                    Category::Automation,
+                    "automation",
+                    format!("Scénario « {} » bloqué : trop d'exécutions par minute", rule.row.name),
+                );
+                continue;
+            }
+            last_fire.insert(id, now);
+            running.lock().expect("verrou scénarios").insert(id);
+            let app2 = app.clone();
+            let running2 = running.clone();
+            let name = rule.row.name.clone();
+            let def = rule.def.clone();
+            tokio::spawn(async move {
+                execute(&app2, id, &name, &def, trigger_info).await;
+                running2.lock().expect("verrou scénarios").remove(&id);
+            });
+        }
+    }
+}
+
+async fn record_run(
+    app: &AppState,
+    rule_id: Uuid,
+    started: DateTime<Utc>,
+    status: &str,
+    trigger: &Value,
+    result: Value,
+    error: Option<&str>,
+) {
+    let r = sqlx::query(
+        "INSERT INTO automation_runs (rule_id, started_at, finished_at, status, trigger_info, result, error) VALUES ($1, $2, now(), $3, $4, $5, $6)",
+    )
+    .bind(rule_id)
+    .bind(started)
+    .bind(status)
+    .bind(trigger)
+    .bind(&result)
+    .bind(error)
+    .execute(&app.db)
+    .await;
+    if let Err(e) = r {
+        tracing::warn!(erreur = %crate::storage::describe_db_error(&e), "journal d'exécution non enregistré");
+    }
+    if status != "skipped" {
+        let _ = sqlx::query("UPDATE automation_rules SET last_run_at = $2 WHERE id = $1")
+            .bind(rule_id)
+            .bind(started)
+            .execute(&app.db)
+            .await;
+    }
+    app.hub.publish(
+        "automation_run",
+        &json!({ "rule_id": rule_id, "status": status, "started_at": started }),
+    );
+}
+
+/// Exécute une règle : conditions puis actions, avec journal détaillé.
+pub async fn execute(app: &AppState, rule_id: Uuid, name: &str, def: &Definition, trigger_info: Value) {
+    let started = Utc::now();
+    let local = local_now(app).time();
+    let measurement = |device_id: Uuid, kind: &str| {
+        let r = app.sensors.current(device_id, kind)?;
+        let view = app.sensors.view(device_id, Utc::now());
+        let (stale, offline) = view
+            .map(|v| (v.stale_after_seconds, v.offline_after_seconds))
+            .unwrap_or((7200, 21600));
+        Some((
+            r.value,
+            compute_freshness(Some((r.ts, r.ts_source)), Utc::now(), stale, offline),
+        ))
+    };
+    let weather = |field: &str| app.weather.current_value(field);
+    let ctx = EvalContext {
+        local_time: local,
+        measurement: &measurement,
+        weather: &weather,
+    };
+
+    let mut condition_results = Vec::new();
+    for c in &def.conditions {
+        match eval_condition(c, &ctx) {
+            Ok(true) => condition_results.push(json!({"ok": true})),
+            Ok(false) => {
+                condition_results.push(json!({"ok": false}));
+                record_run(
+                    app,
+                    rule_id,
+                    started,
+                    "skipped",
+                    &trigger_info,
+                    json!({"conditions": condition_results}),
+                    None,
+                )
+                .await;
+                return;
+            }
+            Err(e) => {
+                condition_results.push(json!({"ok": false, "error": e}));
+                record_run(
+                    app,
+                    rule_id,
+                    started,
+                    "skipped",
+                    &trigger_info,
+                    json!({"conditions": condition_results}),
+                    Some(&e),
+                )
+                .await;
+                return;
+            }
+        }
+    }
+
+    let source = format!("automation:{rule_id}");
+    let mut results = Vec::new();
+    let (mut ok, mut failed, mut blocked) = (0, 0, 0);
+    for action in &def.actions {
+        match action {
+            Action::Notify { severity, message } => {
+                app.events.emit(NewEvent::new(
+                    Category::Automation,
+                    *severity,
+                    &source,
+                    format!("{name} : {message}"),
+                ));
+                dispatch(
+                    app,
+                    Notification {
+                        title: name.to_string(),
+                        message: message.clone(),
+                        severity: *severity,
+                        alert_id: None,
+                        ts: Utc::now(),
+                    },
+                );
+                results.push(json!({"action": "notify", "status": "ok"}));
+                ok += 1;
+            }
+            Action::LogEvent { message } => {
+                app.events.emit(NewEvent::new(
+                    Category::Automation,
+                    Severity::Info,
+                    &source,
+                    format!("{name} : {message}"),
+                ));
+                results.push(json!({"action": "log_event", "status": "ok"}));
+                ok += 1;
+            }
+            Action::DeviceCommand {
+                device_id,
+                command,
+                value,
+            } => {
+                if app.settings.get().automation.emergency_stop {
+                    blocked += 1;
+                    results.push(
+                        json!({"action": "device_command", "status": "blocked", "reason": "arrêt d'urgence actif"}),
+                    );
+                    app.events.emit(
+                        NewEvent::new(
+                            Category::Automation,
+                            Severity::Warning,
+                            &source,
+                            format!(
+                                "{name} : commande « {} » bloquée par l'arrêt d'urgence",
+                                command.label()
+                            ),
+                        )
+                        .device(*device_id),
+                    );
+                    continue;
+                }
+                match app
+                    .devices
+                    .send_command(app, *device_id, *command, *value, &source)
+                    .await
+                {
+                    Ok(record) => {
+                        ok += 1;
+                        results.push(
+                            json!({"action": "device_command", "status": record.status, "command_id": record.id}),
+                        );
+                    }
+                    Err(e) => {
+                        failed += 1;
+                        results.push(json!({"action": "device_command", "status": "failed", "error": e.to_string()}));
+                    }
+                }
+            }
+            Action::Delay { seconds } => {
+                tokio::time::sleep(Duration::from_secs((*seconds).into())).await;
+                results.push(json!({"action": "delay", "status": "ok"}));
+            }
+        }
+    }
+    let status = match (ok, failed, blocked) {
+        (_, 0, 0) => "success",
+        (0, _, b) if b > 0 && failed == 0 => "blocked",
+        (0, _, _) => "failed",
+        _ => "partial",
+    };
+    app.events.emit(NewEvent::new(
+        Category::Automation,
+        if status == "success" {
+            Severity::Info
+        } else {
+            Severity::Warning
+        },
+        &source,
+        format!("Scénario « {name} » exécuté ({status})"),
+    ));
+    record_run(
+        app,
+        rule_id,
+        started,
+        status,
+        &trigger_info,
+        json!({"conditions": condition_results, "actions": results}),
+        None,
+    )
+    .await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ctx_with(devices: &[(Uuid, &str, ShutterCapabilities)]) -> ValidationContext {
+        ValidationContext {
+            devices: devices
+                .iter()
+                .map(|(id, k, c)| (*id, (k.to_string(), c.clone())))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn definition_serde_roundtrip() {
+        let json = json!({
+            "trigger": {"type": "measurement", "device_id": "0f8fad5b-d9cb-469f-a165-70867728950e", "kind": "temperature", "op": "<", "value": 17},
+            "conditions": [{"type": "time_between", "start": "22:00", "end": "07:00"}],
+            "actions": [{"type": "notify", "message": "Chambre froide"}]
+        });
+        let def: Definition = serde_json::from_value(json).unwrap();
+        assert!(matches!(def.trigger, Trigger::Measurement { op: CompareOp::Lt, .. }));
+        assert!(matches!(
+            def.actions[0],
+            Action::Notify {
+                severity: Severity::Warning,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn validation_rejects_unknown_devices_and_bad_values() {
+        let def = Definition {
+            trigger: Trigger::Schedule {
+                at: "25:00".into(),
+                days: vec![8],
+            },
+            conditions: vec![Condition::Weather {
+                field: "uv".into(),
+                op: CompareOp::Gt,
+                value: 1.0,
+            }],
+            actions: vec![Action::DeviceCommand {
+                device_id: Uuid::new_v4(),
+                command: ShutterCommand::Close,
+                value: None,
+            }],
+        };
+        let errors = validate_definition(&def, &ValidationContext::default());
+        assert!(errors.len() >= 4, "{errors:?}");
+    }
+
+    #[test]
+    fn validation_checks_device_capabilities() {
+        let shutter = Uuid::new_v4();
+        let ctx = ctx_with(&[(
+            shutter,
+            "shutter",
+            ShutterCapabilities {
+                open: true,
+                close: true,
+                stop: true,
+                position: false,
+            },
+        )]);
+        let mk = |command, value| Definition {
+            trigger: Trigger::Interval { minutes: 10 },
+            conditions: vec![],
+            actions: vec![Action::DeviceCommand {
+                device_id: shutter,
+                command,
+                value,
+            }],
+        };
+        assert!(validate_definition(&mk(ShutterCommand::Close, None), &ctx).is_empty());
+        assert!(!validate_definition(&mk(ShutterCommand::SetPosition, Some(50.0)), &ctx).is_empty());
+    }
+
+    #[test]
+    fn delays_are_bounded() {
+        let def = Definition {
+            trigger: Trigger::Interval { minutes: 10 },
+            conditions: vec![],
+            actions: vec![Action::Delay { seconds: 3000 }, Action::Delay { seconds: 1000 }],
+        };
+        assert!(!validate_definition(&def, &ValidationContext::default()).is_empty());
+    }
+
+    #[test]
+    fn condition_evaluation() {
+        let dev = Uuid::new_v4();
+        let measurement =
+            move |id: Uuid, kind: &str| (id == dev && kind == "temperature").then_some((16.0, Freshness::Fresh));
+        let weather = |field: &str| (field == "temperature").then_some(31.0);
+        let ctx = EvalContext {
+            local_time: NaiveTime::from_hms_opt(23, 30, 0).unwrap(),
+            measurement: &measurement,
+            weather: &weather,
+        };
+        let c = Condition::Measurement {
+            device_id: dev,
+            kind: "temperature".into(),
+            op: CompareOp::Lt,
+            value: 17.0,
+        };
+        assert_eq!(eval_condition(&c, &ctx), Ok(true));
+        let night = Condition::TimeBetween {
+            start: "22:00".into(),
+            end: "07:00".into(),
+        };
+        assert_eq!(eval_condition(&night, &ctx), Ok(true));
+        let hot = Condition::Weather {
+            field: "temperature".into(),
+            op: CompareOp::Ge,
+            value: 30.0,
+        };
+        assert_eq!(eval_condition(&hot, &ctx), Ok(true));
+        let missing = Condition::Weather {
+            field: "wind_speed".into(),
+            op: CompareOp::Ge,
+            value: 30.0,
+        };
+        assert!(eval_condition(&missing, &ctx).is_err());
+        let unknown = Condition::Measurement {
+            device_id: Uuid::new_v4(),
+            kind: "temperature".into(),
+            op: CompareOp::Lt,
+            value: 1.0,
+        };
+        assert!(eval_condition(&unknown, &ctx).is_err());
+    }
+
+    #[test]
+    fn stale_measurements_are_not_used() {
+        let dev = Uuid::new_v4();
+        let measurement = move |_: Uuid, _: &str| Some((10.0, Freshness::Stale));
+        let weather = |_: &str| None;
+        let ctx = EvalContext {
+            local_time: NaiveTime::from_hms_opt(12, 0, 0).unwrap(),
+            measurement: &measurement,
+            weather: &weather,
+        };
+        let c = Condition::Measurement {
+            device_id: dev,
+            kind: "temperature".into(),
+            op: CompareOp::Lt,
+            value: 17.0,
+        };
+        assert!(eval_condition(&c, &ctx).is_err());
+    }
+
+    #[test]
+    fn time_windows() {
+        let t = |h, m| NaiveTime::from_hms_opt(h, m, 0).unwrap();
+        assert!(time_between(t(8, 0), t(7, 0), t(9, 0)));
+        assert!(!time_between(t(9, 0), t(7, 0), t(9, 0)));
+        assert!(time_between(t(23, 0), t(22, 0), t(6, 0)));
+        assert!(time_between(t(3, 0), t(22, 0), t(6, 0)));
+        assert!(!time_between(t(12, 0), t(22, 0), t(6, 0)));
+    }
+
+    #[test]
+    fn global_rate_limiter() {
+        let mut l = RateLimiter::default();
+        let t0 = Utc::now();
+        assert!(l.allow(t0, 2));
+        assert!(l.allow(t0, 2));
+        assert!(!l.allow(t0 + chrono::Duration::seconds(10), 2));
+        assert!(l.allow(t0 + chrono::Duration::seconds(61), 2));
+    }
+
+    #[test]
+    fn automation_alerts_do_not_cascade() {
+        let (handle, mut rx) = AutomationHandle::new();
+        let mut alert = AlertRecord {
+            id: Uuid::new_v4(),
+            rule_id: None,
+            dedup_key: "k".into(),
+            kind: "temperature_low".into(),
+            severity: "warning".into(),
+            source: "automation:x".into(),
+            device_id: None,
+            camera_id: None,
+            message: "m".into(),
+            value: None,
+            started_at: Utc::now(),
+            last_seen_at: Utc::now(),
+            resolved_at: None,
+            acknowledged_at: None,
+            acknowledged_by: None,
+            notification_count: 0,
+            last_notified_at: None,
+        };
+        handle.notify_alert(&alert);
+        assert!(rx.try_recv().is_err());
+        alert.source = "sensor".into();
+        handle.notify_alert(&alert);
+        assert!(rx.try_recv().is_ok());
+    }
+}

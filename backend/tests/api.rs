@@ -1,0 +1,1047 @@
+//! Tests d'intégration : API HTTP, persistance PostgreSQL, permissions,
+//! pipeline MQTT simulé. Nécessitent `DATABASE_URL` (une base de test est
+//! créée par test via `sqlx::test`). Aucun équipement physique n'est contacté :
+//! les commandes passent par `RecordingPublisher`.
+
+use std::{sync::Arc, time::Duration};
+
+use axum::{
+    Router,
+    body::Body,
+    http::{Method, Request, StatusCode, header},
+};
+use chrono::Utc;
+use futures_util::future::BoxFuture;
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use smart_home::{
+    api, auth,
+    config::AppConfig,
+    devices::RecordingPublisher,
+    events::{self, Category},
+    mqtt::{self, InboundMessage, MqttState},
+    seed,
+    sensors::{SensorHealth, processor},
+    settings::{Section, SettingsStore},
+    state::{AppState, Receivers, StateOptions},
+    storage::persister,
+    weather::{WeatherData, WeatherProvider},
+};
+use sqlx::PgPool;
+use tokio_util::sync::CancellationToken;
+use tower::ServiceExt;
+use uuid::Uuid;
+
+const ADMIN_PASSWORD: &str = "admin-password-for-tests";
+const VIEWER_PASSWORD: &str = "viewer-password-for-tests";
+
+struct OfflineWeather;
+
+impl WeatherProvider for OfflineWeather {
+    fn id(&self) -> &'static str {
+        "test"
+    }
+    fn attribution(&self) -> &'static str {
+        "test"
+    }
+    fn fetch(&self, _: f64, _: f64) -> BoxFuture<'_, Result<WeatherData, String>> {
+        Box::pin(async { Err("fournisseur de test hors ligne".to_string()) })
+    }
+}
+
+fn test_config(extra: &[(&str, &str)]) -> AppConfig {
+    let mut vars: Vec<(String, String)> = vec![
+        ("DATABASE_URL".into(), "postgres://test".into()),
+        ("APP_SECRET_KEY".into(), "cle-de-test-0123456789-abcdefghijkl".into()),
+        ("ALLOWED_NETWORKS".into(), "192.168.1.0/24".into()),
+        ("MEDIAMTX_ENABLED".into(), "false".into()),
+        ("ADMIN_USERNAME".into(), "admin".into()),
+        ("ADMIN_INITIAL_PASSWORD".into(), ADMIN_PASSWORD.into()),
+        ("MQTT_HOST".into(), "192.168.1.171".into()),
+        ("MQTT_USERNAME".into(), "ha-mqtt".into()),
+    ];
+    for (k, v) in extra {
+        vars.retain(|(key, _)| key != k);
+        vars.push((k.to_string(), v.to_string()));
+    }
+    AppConfig::from_lookup(|k| vars.iter().find(|(key, _)| key == k).map(|(_, v)| v.clone())).unwrap()
+}
+
+struct TestApp {
+    state: AppState,
+    router: Router,
+    publisher: Arc<RecordingPublisher>,
+    receivers: Option<Receivers>,
+}
+
+async fn setup_with(pool: PgPool, extra: &[(&str, &str)]) -> TestApp {
+    let config = test_config(extra);
+    auth::bootstrap_admin(&pool, &config).await.unwrap();
+    auth::create_user(
+        &pool,
+        auth::NewUser {
+            username: "lecteur".into(),
+            password: VIEWER_PASSWORD.into(),
+            role: "viewer".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let publisher = Arc::new(RecordingPublisher::default());
+    let (state, receivers) = AppState::build(
+        config,
+        pool,
+        StateOptions {
+            publisher: Some(publisher.clone()),
+            weather_provider: Some(Arc::new(OfflineWeather)),
+            disable_gateway: true,
+        },
+    )
+    .await
+    .unwrap();
+    let router = api::router(state.clone());
+    TestApp {
+        state,
+        router,
+        publisher,
+        receivers: Some(receivers),
+    }
+}
+
+async fn setup(pool: PgPool) -> TestApp {
+    setup_with(pool, &[]).await
+}
+
+impl TestApp {
+    async fn call(
+        &self,
+        method: Method,
+        uri: &str,
+        cookie: Option<&str>,
+        body: Option<Value>,
+    ) -> (StatusCode, Value, Option<String>) {
+        let mut req = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::HOST, "dashboard.local");
+        if let Some(c) = cookie {
+            req = req.header(header::COOKIE, c);
+        }
+        let req = match body {
+            Some(b) => req
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(b.to_string()))
+                .unwrap(),
+            None => req.body(Body::empty()).unwrap(),
+        };
+        let resp = self.router.clone().oneshot(req).await.unwrap();
+        let status = resp.status();
+        let set_cookie = resp
+            .headers()
+            .get(header::SET_COOKIE)
+            .map(|v| v.to_str().unwrap().to_string());
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let value = if bytes.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+        };
+        (status, value, set_cookie)
+    }
+
+    async fn login(&self, username: &str, password: &str) -> String {
+        let (status, _, cookie) = self
+            .call(
+                Method::POST,
+                "/api/auth/login",
+                None,
+                Some(json!({"username": username, "password": password})),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "connexion de {username}");
+        cookie.unwrap().split(';').next().unwrap().to_string()
+    }
+
+    async fn admin(&self) -> String {
+        self.login("admin", ADMIN_PASSWORD).await
+    }
+
+    async fn viewer(&self) -> String {
+        self.login("lecteur", VIEWER_PASSWORD).await
+    }
+
+    fn spawn_persister(&mut self) -> CancellationToken {
+        let receivers = self.receivers.take().unwrap();
+        let token = CancellationToken::new();
+        tokio::spawn(persister::run_persister(
+            self.state.db.clone(),
+            receivers.measurements,
+            self.state.persister.stats_handle(),
+            self.state.events.clone(),
+            token.clone(),
+        ));
+        tokio::spawn(events::run_event_writer(
+            self.state.db.clone(),
+            receivers.events,
+            token.clone(),
+        ));
+        token
+    }
+
+    async fn create_sensor(&self, cookie: &str, topic: &str, decoder: Value) -> Uuid {
+        let (s, device, _) = self
+            .call(
+                Method::POST,
+                "/api/devices",
+                Some(cookie),
+                Some(json!({"name": "Capteur test", "kind": "sensor"})),
+            )
+            .await;
+        assert_eq!(s, StatusCode::CREATED, "{device}");
+        let id: Uuid = device["id"].as_str().unwrap().parse().unwrap();
+        let (s, body, _) = self
+            .call(
+                Method::POST,
+                &format!("/api/devices/{id}/bindings"),
+                Some(cookie),
+                Some(json!({"topic": topic, "decoder": decoder, "stale_after_seconds": 600})),
+            )
+            .await;
+        assert_eq!(s, StatusCode::CREATED, "{body}");
+        id
+    }
+}
+
+fn inbound(topic: &str, payload: &str, retained: bool) -> InboundMessage {
+    InboundMessage {
+        topic: topic.into(),
+        payload: payload.as_bytes().to_vec(),
+        retained,
+        qos: 0,
+        received_at: Utc::now(),
+    }
+}
+
+async fn wait_until<F: Fn() -> bool>(f: F) {
+    for _ in 0..100 {
+        if f() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn health_and_readiness(pool: PgPool) {
+    let app = setup(pool).await;
+    let (s, body, _) = app.call(Method::GET, "/health", None, None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(body["status"], "ok");
+    let (s, body, _) = app.call(Method::GET, "/ready", None, None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(body["checks"]["database"], "ok");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn protected_routes_require_authentication(pool: PgPool) {
+    let app = setup(pool).await;
+    for uri in [
+        "/api/sensors",
+        "/api/overview",
+        "/api/cameras",
+        "/api/events",
+        "/api/system/health",
+    ] {
+        let (s, body, _) = app.call(Method::GET, uri, None, None).await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED, "{uri}");
+        assert_eq!(body["error"]["code"], "unauthorized");
+    }
+    let (s, _, _) = app.call(Method::GET, "/api/auth/media", None, None).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED, "flux vidéo protégés");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn anonymous_read_mode_is_read_only(pool: PgPool) {
+    let app = setup(pool).await;
+    let admin = app.admin().await;
+    let (s, _, _) = app
+        .call(
+            Method::PUT,
+            "/api/settings/security",
+            Some(&admin),
+            Some(json!({"anonymous_read": true})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, _, _) = app.call(Method::GET, "/api/sensors", None, None).await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, _, _) = app
+        .call(Method::POST, "/api/rooms", None, Some(json!({"name": "Garage"})))
+        .await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn login_logout_and_session_revocation(pool: PgPool) {
+    let app = setup(pool).await;
+    let (s, body, _) = app
+        .call(
+            Method::POST,
+            "/api/auth/login",
+            None,
+            Some(json!({"username": "admin", "password": "mauvais"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    assert_eq!(body["error"]["code"], "invalid_credentials");
+
+    let (s, body, cookie) = app
+        .call(
+            Method::POST,
+            "/api/auth/login",
+            None,
+            Some(json!({"username": "admin", "password": ADMIN_PASSWORD})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(body["user"]["role"], "admin");
+    let raw_cookie = cookie.unwrap();
+    assert!(raw_cookie.contains("HttpOnly") && raw_cookie.contains("SameSite=Strict"));
+    let cookie = raw_cookie.split(';').next().unwrap().to_string();
+
+    let token = cookie.split('=').nth(1).unwrap();
+    let stored: String = sqlx::query_scalar("SELECT token_hash FROM sessions LIMIT 1")
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert_ne!(stored, token, "le jeton n'est jamais stocké en clair");
+
+    let (s, me, _) = app.call(Method::GET, "/api/auth/me", Some(&cookie), None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(me["user"]["username"], "admin");
+
+    let (s, _, _) = app.call(Method::POST, "/api/auth/logout", Some(&cookie), None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (s, _, _) = app.call(Method::GET, "/api/sensors", Some(&cookie), None).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED, "session révoquée");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn repeated_login_failures_are_throttled(pool: PgPool) {
+    let app = setup(pool).await;
+    for _ in 0..5 {
+        let (s, _, _) = app
+            .call(
+                Method::POST,
+                "/api/auth/login",
+                None,
+                Some(json!({"username": "admin", "password": "faux"})),
+            )
+            .await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
+    }
+    let (s, _, _) = app
+        .call(
+            Method::POST,
+            "/api/auth/login",
+            None,
+            Some(json!({"username": "admin", "password": ADMIN_PASSWORD})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn viewers_cannot_modify_configuration(pool: PgPool) {
+    let app = setup(pool).await;
+    let viewer = app.viewer().await;
+    let admin = app.admin().await;
+    let (s, _, _) = app
+        .call(
+            Method::POST,
+            "/api/rooms",
+            Some(&viewer),
+            Some(json!({"name": "Garage"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, _, _) = app
+        .call(Method::PUT, "/api/settings/general", Some(&viewer), Some(json!({})))
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, _, _) = app
+        .call(Method::GET, "/api/mqtt/diagnostics", Some(&viewer), None)
+        .await;
+    assert_eq!(
+        s,
+        StatusCode::FORBIDDEN,
+        "les payloads MQTT sont réservés aux administrateurs"
+    );
+    let (s, room, _) = app
+        .call(
+            Method::POST,
+            "/api/rooms",
+            Some(&admin),
+            Some(json!({"name": "Garage"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED);
+    assert_eq!(room["name"], "Garage");
+    let (s, _, _) = app
+        .call(
+            Method::POST,
+            "/api/rooms",
+            Some(&admin),
+            Some(json!({"name": "Garage"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "nom de pièce unique");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn cross_origin_mutations_are_rejected(pool: PgPool) {
+    let app = setup(pool).await;
+    let admin = app.admin().await;
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/api/rooms")
+        .header(header::HOST, "dashboard.local")
+        .header(header::ORIGIN, "http://malveillant.example")
+        .header(header::COOKIE, &admin)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(json!({"name": "Piège"}).to_string()))
+        .unwrap();
+    let resp = app.router.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn validation_errors_are_reported_per_field(pool: PgPool) {
+    let app = setup(pool).await;
+    let admin = app.admin().await;
+    let (_, device, _) = app
+        .call(
+            Method::POST,
+            "/api/devices",
+            Some(&admin),
+            Some(json!({"name": "X", "kind": "sensor"})),
+        )
+        .await;
+    let id = device["id"].as_str().unwrap();
+    let (s, body, _) = app
+        .call(
+            Method::POST,
+            &format!("/api/devices/{id}/bindings"),
+            Some(&admin),
+            Some(json!({"topic": "a/#/b", "decoder": {"format": "json", "fields": []}, "stale_after_seconds": 1})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+    let fields: Vec<&str> = body["error"]["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["field"].as_str().unwrap())
+        .collect();
+    assert!(
+        fields.contains(&"topic") && fields.contains(&"decoder.fields") && fields.contains(&"stale_after_seconds"),
+        "{fields:?}"
+    );
+    let (s, body, _) = app
+        .call(Method::POST, "/api/devices", Some(&admin), Some(json!({"name": "X"})))
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{body}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn camera_credentials_are_never_exposed(pool: PgPool) {
+    let app = setup(pool).await;
+    let admin = app.admin().await;
+    let viewer = app.viewer().await;
+    for url in [
+        "rtsp://127.0.0.1/stream",
+        "rtsp://169.254.169.254/x",
+        "rtsp://10.1.2.3/x",
+        "http://192.168.1.196/x",
+    ] {
+        let (s, _, _) = app
+            .call(
+                Method::POST,
+                "/api/cameras",
+                Some(&admin),
+                Some(json!({"name": "C", "stream_url": url})),
+            )
+            .await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{url} doit être refusée");
+    }
+    let (s, cam, _) = app
+        .call(
+            Method::POST,
+            "/api/cameras",
+            Some(&admin),
+            Some(json!({"name": "Entrée", "stream_url": "rtsp://admin:SuperSecret42@192.168.1.196:554/stream1"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{cam}");
+    assert_eq!(cam["stream_url"], "rtsp://192.168.1.196:554/stream1");
+    assert_eq!(cam["has_credentials"], true);
+    assert!(!cam.to_string().contains("SuperSecret42"));
+
+    let stored: String = sqlx::query_scalar("SELECT stream_url FROM cameras")
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert!(!stored.contains("SuperSecret42"));
+    let ciphertext: Vec<u8> = sqlx::query_scalar("SELECT ciphertext FROM secrets")
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert!(
+        !String::from_utf8_lossy(&ciphertext).contains("SuperSecret42"),
+        "secret chiffré en base"
+    );
+
+    let (s, list, _) = app.call(Method::GET, "/api/cameras", Some(&viewer), None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(list[0].get("stream_url").is_none(), "pas d'URL pour les lecteurs");
+    assert!(list[0]["path_name"].as_str().unwrap().starts_with("cam-"));
+    let (s, _, _) = app.call(Method::GET, "/api/auth/media", Some(&viewer), None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn measurements_flow_from_mqtt_to_history(pool: PgPool) {
+    let mut app = setup(pool).await;
+    let token = app.spawn_persister();
+    let admin = app.admin().await;
+    let device = app
+        .create_sensor(
+            &admin,
+            "maison/salon",
+            json!({"format": "json", "fields": [
+                {"path": "temperature", "kind": "temperature"},
+                {"path": "humidity", "kind": "humidity"}
+            ]}),
+        )
+        .await;
+
+    processor::process_message(
+        &app.state,
+        inbound("maison/salon", r#"{"temperature":21.7,"humidity":48}"#, false),
+    )
+    .await;
+    let state = app.state.clone();
+    wait_until(|| state.persister.stats().persisted >= 2).await;
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM measurements WHERE device_id = $1")
+        .bind(device)
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(count, 2);
+
+    let (s, sensors, _) = app.call(Method::GET, "/api/sensors", Some(&admin), None).await;
+    assert_eq!(s, StatusCode::OK);
+    let sensor = sensors
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["device_id"] == device.to_string())
+        .unwrap();
+    assert_eq!(sensor["health"], "ok");
+    let temp = sensor["readings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["kind"] == "temperature")
+        .unwrap();
+    assert_eq!(temp["value"], 21.7);
+    assert_eq!(temp["unit"], "°C");
+
+    let (s, history, _) = app
+        .call(
+            Method::GET,
+            &format!("/api/measurements/history?kind=temperature&range=24h&device_ids={device}"),
+            Some(&admin),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{history}");
+    assert_eq!(history["bucket_seconds"], 300);
+    assert_eq!(history["series"][0]["points"][0]["avg"], 21.7);
+
+    // Message retenu sans horodatage : affiché mais non historisé (date inconnue).
+    let other = app
+        .create_sensor(
+            &admin,
+            "maison/cave",
+            json!({"format": "number", "kind": "temperature"}),
+        )
+        .await;
+    processor::process_message(&app.state, inbound("maison/cave", "12.5", true)).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM measurements WHERE device_id = $1")
+        .bind(other)
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(count, 0);
+    assert_eq!(app.state.sensors.current(other, "temperature").unwrap().value, 12.5);
+    token.cancel();
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn invalid_payloads_are_flagged_and_diagnosed(pool: PgPool) {
+    let app = setup(pool).await;
+    let admin = app.admin().await;
+    let device = app
+        .create_sensor(
+            &admin,
+            "maison/bureau",
+            json!({"format": "number", "kind": "temperature"}),
+        )
+        .await;
+    processor::process_message(
+        &app.state,
+        inbound("maison/bureau", r#"{"password":"secret","t":20}"#, false),
+    )
+    .await;
+    let view = app.state.sensors.view(device, Utc::now()).unwrap();
+    assert_eq!(view.health, SensorHealth::Invalid);
+    assert_eq!(view.bindings[0].stats.error_count, 1);
+
+    let (s, diag, _) = app.call(Method::GET, "/api/mqtt/diagnostics", Some(&admin), None).await;
+    assert_eq!(s, StatusCode::OK);
+    let entry = &diag["recent"][0];
+    assert_eq!(entry["topic"], "maison/bureau");
+    assert_eq!(entry["payload_kind"], "json");
+    assert_eq!(entry["results"][0]["status"], "error");
+    assert!(
+        !entry["payload_preview"].as_str().unwrap().contains("secret"),
+        "valeur sensible masquée"
+    );
+
+    // Un topic sans liaison reste visible dans le diagnostic.
+    processor::process_message(&app.state, inbound("inconnu/topic", "online", false)).await;
+    let (_, diag, _) = app
+        .call(Method::GET, "/api/mqtt/diagnostics?topic=inconnu", Some(&admin), None)
+        .await;
+    assert_eq!(diag["topics"].as_array().unwrap().len(), 1);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn last_readings_and_settings_survive_restart(pool: PgPool) {
+    let mut app = setup(pool.clone()).await;
+    let token = app.spawn_persister();
+    let admin = app.admin().await;
+    let device = app
+        .create_sensor(
+            &admin,
+            "maison/chambre",
+            json!({"format": "auto", "kind": "temperature"}),
+        )
+        .await;
+    processor::process_message(&app.state, inbound("maison/chambre", "19.25", false)).await;
+    let state = app.state.clone();
+    wait_until(|| state.persister.stats().persisted >= 1).await;
+    let (s, _, _) = app
+        .call(
+            Method::PUT,
+            "/api/settings/retention",
+            Some(&admin),
+            Some(json!({"raw_measurements_days": 45})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, body, _) = app
+        .call(
+            Method::PUT,
+            "/api/settings/retention",
+            Some(&admin),
+            Some(json!({"raw_measurements_days": 0})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    token.cancel();
+
+    // « Redémarrage » : nouvel état construit sur la même base.
+    let (restarted, _) = AppState::build(
+        test_config(&[]),
+        pool.clone(),
+        StateOptions {
+            disable_gateway: true,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(restarted.sensors.current(device, "temperature").unwrap().value, 19.25);
+    let settings = SettingsStore::load(&pool, &test_config(&[])).await.unwrap();
+    assert_eq!(settings.get().retention.raw_measurements_days, 45);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn shutter_commands_are_protected_and_confirmed(pool: PgPool) {
+    let app = setup(pool).await;
+    let admin = app.admin().await;
+    let viewer = app.viewer().await;
+    let (s, shutter, _) = app
+        .call(
+            Method::POST,
+            "/api/devices",
+            Some(&admin),
+            Some(json!({
+                "name": "Volet salon", "kind": "shutter",
+                "capabilities": {"open": true, "close": true, "stop": true},
+                "config": {
+                    "command_topic": "test/volet/set",
+                    "payloads": {"open": "OPEN", "close": "CLOSE", "stop": "STOP"},
+                    "state_topic": "test/volet/state", "state_format": "text",
+                    "state_values": {"opening": ["opening"], "closing": ["closing"], "open": ["open"], "closed": ["closed"], "stopped": ["stopped"]},
+                    "min_command_interval_ms": 5000
+                }
+            })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{shutter}");
+    let id = shutter["id"].as_str().unwrap();
+    let uri = format!("/api/devices/{id}/commands");
+
+    let (s, _, _) = app
+        .call(Method::POST, &uri, Some(&viewer), Some(json!({"command": "open"})))
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "commande refusée aux lecteurs");
+    let (s, body, _) = app
+        .call(Method::POST, &uri, Some(&admin), Some(json!({"command": "open"})))
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "commandes désactivées par défaut : {body}");
+    assert!(app.publisher.published.lock().unwrap().is_empty());
+
+    app.call(
+        Method::PUT,
+        "/api/settings/security",
+        Some(&admin),
+        Some(json!({"device_commands_enabled": true})),
+    )
+    .await;
+    let (s, cmd, _) = app
+        .call(Method::POST, &uri, Some(&admin), Some(json!({"command": "open"})))
+        .await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{cmd}");
+    assert_eq!(cmd["status"], "sent", "envoyée mais pas encore confirmée");
+    assert_eq!(
+        app.publisher.published.lock().unwrap().as_slice(),
+        &[("test/volet/set".to_string(), "OPEN".to_string())]
+    );
+
+    let (s, _, _) = app
+        .call(Method::POST, &uri, Some(&admin), Some(json!({"command": "close"})))
+        .await;
+    assert_eq!(s, StatusCode::TOO_MANY_REQUESTS, "anti-rebond");
+    let (s, _, _) = app
+        .call(
+            Method::POST,
+            &uri,
+            Some(&admin),
+            Some(json!({"command": "set_position", "value": 50})),
+        )
+        .await;
+    assert!(
+        s == StatusCode::CONFLICT || s == StatusCode::TOO_MANY_REQUESTS,
+        "position non supportée"
+    );
+
+    // L'état réel n'est pris en compte qu'au retour d'état.
+    let (_, list, _) = app.call(Method::GET, "/api/shutters", Some(&admin), None).await;
+    assert!(list[0]["state"].is_null());
+    processor::process_message(&app.state, inbound("test/volet/state", "opening", false)).await;
+    let (_, history, _) = app.call(Method::GET, &uri, Some(&admin), None).await;
+    assert_eq!(history[0]["status"], "confirmed");
+    let (_, list, _) = app.call(Method::GET, "/api/shutters", Some(&admin), None).await;
+    assert_eq!(list[0]["state"]["state"], "opening");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn automations_are_validated_and_emergency_stop_blocks_commands(pool: PgPool) {
+    let app = setup(pool).await;
+    let admin = app.admin().await;
+    let (s, body, _) = app
+        .call(
+            Method::POST,
+            "/api/automations",
+            Some(&admin),
+            Some(json!({"name": "Invalide", "definition": {
+                "trigger": {"type": "measurement", "device_id": Uuid::new_v4(), "kind": "temperature", "op": "<", "value": 17},
+                "actions": []
+            }})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+
+    let (_, shutter, _) = app
+        .call(
+            Method::POST,
+            "/api/devices",
+            Some(&admin),
+            Some(
+                json!({"name": "Volet", "kind": "shutter", "capabilities": {"close": true},
+                        "config": {"command_topic": "test/v/set", "payloads": {"close": "CLOSE"}}}),
+            ),
+        )
+        .await;
+    let shutter_id: Uuid = shutter["id"].as_str().unwrap().parse().unwrap();
+    let definition = json!({
+        "trigger": {"type": "interval", "minutes": 60},
+        "actions": [{"type": "device_command", "device_id": shutter_id, "command": "close"}]
+    });
+    let (s, rule, _) = app
+        .call(
+            Method::POST,
+            "/api/automations",
+            Some(&admin),
+            Some(json!({"name": "Fermer", "definition": definition})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{rule}");
+    assert_eq!(rule["enabled"], false);
+    let rule_id: Uuid = rule["id"].as_str().unwrap().parse().unwrap();
+    let (s, _, _) = app
+        .call(
+            Method::PUT,
+            &format!("/api/automations/{rule_id}/enabled"),
+            Some(&admin),
+            Some(json!({"enabled": true})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+
+    app.call(
+        Method::PUT,
+        "/api/settings/security",
+        Some(&admin),
+        Some(json!({"device_commands_enabled": true})),
+    )
+    .await;
+    let (s, _, _) = app
+        .call(
+            Method::PUT,
+            "/api/automations/emergency-stop",
+            Some(&admin),
+            Some(json!({"active": true})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let def: smart_home::automation::Definition = serde_json::from_value(definition).unwrap();
+    smart_home::automation::execute(&app.state, rule_id, "Fermer", &def, json!({"type": "test"})).await;
+    let status: String = sqlx::query_scalar("SELECT status FROM automation_runs WHERE rule_id = $1")
+        .bind(rule_id)
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(status, "blocked");
+    assert!(
+        app.publisher.published.lock().unwrap().is_empty(),
+        "aucune commande physique pendant l'arrêt d'urgence"
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn alerts_can_be_listed_and_acknowledged(pool: PgPool) {
+    let app = setup(pool).await;
+    let viewer = app.viewer().await;
+    let id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO alerts (id, dedup_key, kind, severity, source, message, started_at, last_seen_at) VALUES ($1, 'k', 'mqtt_down', 'error', 'mqtt', 'Broker perdu', now(), now())",
+    )
+    .bind(id)
+    .execute(&app.state.db)
+    .await
+    .unwrap();
+    let (s, page, _) = app
+        .call(Method::GET, "/api/alerts?status=active", Some(&viewer), None)
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(page["items"].as_array().unwrap().len(), 1);
+    let (s, ack, _) = app
+        .call(Method::POST, &format!("/api/alerts/{id}/ack"), Some(&viewer), None)
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(ack["acknowledged_by"], "lecteur");
+    let (s, _, _) = app
+        .call(
+            Method::POST,
+            &format!("/api/alerts/{}/ack", Uuid::new_v4()),
+            Some(&viewer),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn events_are_paginated_and_filtered(pool: PgPool) {
+    let mut app = setup(pool).await;
+    let token = app.spawn_persister();
+    let admin = app.admin().await;
+    for i in 0..3 {
+        app.state
+            .events
+            .info(Category::Config, "test", format!("événement {i}"));
+    }
+    app.state.events.warn(Category::Mqtt, "test", "avertissement");
+    let db = app.state.db.clone();
+    for _ in 0..50 {
+        let n: i64 = sqlx::query_scalar("SELECT count(*) FROM events WHERE source = 'test'")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        if n >= 4 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let (s, page, _) = app
+        .call(Method::GET, "/api/events?category=config&limit=2", Some(&admin), None)
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(page["items"].as_array().unwrap().len(), 2);
+    assert_eq!(page["has_more"], true);
+    let (_, page, _) = app
+        .call(
+            Method::GET,
+            "/api/events?min_severity=warning&search=avert",
+            Some(&admin),
+            None,
+        )
+        .await;
+    assert_eq!(page["items"].as_array().unwrap().len(), 1);
+    let (s, _, _) = app
+        .call(Method::GET, "/api/events?category=inconnue", Some(&admin), None)
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+    token.cancel();
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn sql_errors_are_retained_and_reported(pool: PgPool) {
+    let app = setup(pool).await;
+    // Base injoignable : l'écriture échoue, les mesures restent en attente.
+    let broken = sqlx::postgres::PgPoolOptions::new()
+        .acquire_timeout(Duration::from_millis(500))
+        .connect_lazy("postgres://user:pwd@127.0.0.1:1/none")
+        .unwrap();
+    let (persister, rx) = smart_home::storage::persister::Persister::new();
+    let token = CancellationToken::new();
+    tokio::spawn(persister::run_persister(
+        broken,
+        rx,
+        persister.stats_handle(),
+        app.state.events.clone(),
+        token.clone(),
+    ));
+    persister.enqueue(persister::MeasurementRow {
+        device_id: Uuid::new_v4(),
+        kind: "temperature".into(),
+        ts: Utc::now(),
+        value: 20.0,
+        unit: "°C".into(),
+        binding_id: None,
+        received_at: Utc::now(),
+    });
+    wait_until(|| persister.stats().consecutive_failures > 0).await;
+    let stats = persister.stats();
+    assert!(!stats.healthy);
+    assert_eq!(stats.persisted, 0, "aucune mesure n'est déclarée enregistrée");
+    assert_eq!(stats.pending, 1, "la mesure est conservée pour un nouvel essai");
+    assert!(stats.last_error.unwrap().contains("PostgreSQL") || stats.failed_batches > 0);
+    token.cancel();
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn mqtt_service_reports_failures_and_retries(pool: PgPool) {
+    let mut app = setup_with(pool, &[("MQTT_USERNAME", "")]).await;
+    app.state
+        .settings
+        .modify(&app.state.db, Section::Mqtt, |s| {
+            s.mqtt.host = "127.0.0.1".into();
+            s.mqtt.port = 1;
+            s.mqtt.username = None;
+            s.mqtt.reconnect_min_seconds = 1;
+            s.mqtt.reconnect_max_seconds = 2;
+        })
+        .await
+        .unwrap();
+    let receivers = app.receivers.take().unwrap();
+    let (tx, _rx) = tokio::sync::mpsc::channel(8);
+    let token = CancellationToken::new();
+    tokio::spawn(mqtt::run_mqtt_service(
+        app.state.clone(),
+        receivers.mqtt_control,
+        tx,
+        token.clone(),
+    ));
+    let state = app.state.clone();
+    wait_until(|| state.mqtt.status().reconnect_attempts >= 2).await;
+    let status = app.state.mqtt.status();
+    assert_eq!(status.broker.as_deref(), Some("127.0.0.1:1"));
+    assert!(
+        matches!(status.state, MqttState::Disconnected | MqttState::Connecting),
+        "{:?}",
+        status.state
+    );
+    assert!(status.reconnect_attempts >= 2, "reconnexions automatiques");
+    assert!(status.last_error.is_some());
+    token.cancel();
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn mqtt_without_password_is_not_attempted(pool: PgPool) {
+    let mut app = setup(pool).await;
+    let receivers = app.receivers.take().unwrap();
+    let (tx, _rx) = tokio::sync::mpsc::channel(8);
+    let token = CancellationToken::new();
+    tokio::spawn(mqtt::run_mqtt_service(
+        app.state.clone(),
+        receivers.mqtt_control,
+        tx,
+        token.clone(),
+    ));
+    let state = app.state.clone();
+    wait_until(|| state.mqtt.status().state == MqttState::NotConfigured && state.mqtt.status().detail.is_some()).await;
+    let status = app.state.mqtt.status();
+    assert_eq!(status.state, MqttState::NotConfigured);
+    assert!(status.detail.unwrap().contains("MQTT_PASSWORD"));
+    token.cancel();
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn initial_seed_is_applied_once(pool: PgPool) {
+    let seed_path = concat!(env!("CARGO_MANIFEST_DIR"), "/seed/initial-setup.json");
+    let app = setup_with(pool, &[("SEED_FILE", seed_path)]).await;
+    seed::apply_if_needed(&app.state).await.unwrap();
+    seed::apply_if_needed(&app.state).await.unwrap();
+    let rooms: i64 = sqlx::query_scalar("SELECT count(*) FROM rooms")
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    let bindings: Vec<String> = sqlx::query_scalar("SELECT topic FROM mqtt_bindings ORDER BY topic")
+        .fetch_all(&app.state.db)
+        .await
+        .unwrap();
+    let camera: String = sqlx::query_scalar("SELECT stream_url FROM cameras")
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(rooms, 3);
+    assert_eq!(
+        bindings,
+        vec!["ShellyHTG3/chambre/jumeaux", "ShellyHTG3/extérieur", "ShellyHTG3/salon"]
+    );
+    assert_eq!(camera, "rtsp://192.168.1.196:554/stream1");
+    assert!(
+        app.state
+            .sensors
+            .subscription_filters()
+            .contains(&"ShellyHTG3/extérieur/#".to_string())
+    );
+    assert_eq!(app.state.settings.get().mqtt.discovery_filters, vec!["ShellyHTG3/#"]);
+}

@@ -1,0 +1,31 @@
+//! Smart Home Dashboard — backend Rust.
+//!
+//! Le binaire (`main.rs`) se contente de charger la configuration et d'appeler
+//! [`app::run`]. Tous les modules sont exposés ici afin de pouvoir être testés
+//! depuis `tests/`.
+
+pub mod alerts;
+pub mod api;
+pub mod app;
+pub mod auth;
+pub mod automation;
+pub mod cameras;
+pub mod config;
+pub mod crypto;
+pub mod devices;
+pub mod energy;
+pub mod error;
+pub mod events;
+pub mod hub;
+pub mod mqtt;
+pub mod netguard;
+pub mod rooms;
+pub mod seed;
+pub mod sensors;
+pub mod settings;
+pub mod state;
+pub mod storage;
+pub mod weather;
+
+/// Version de l'application, injectée à la compilation.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
