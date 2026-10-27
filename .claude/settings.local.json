@@ -1,0 +1,11 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(git mv *)",
+      "Bash(git rm *)",
+      "Bash(Get-ChildItem -Path \"c:\\\\Users\\\\Nico\\\\Documents\\\\Github\\\\Ai_Camera_Yolo\" -Recurse -File)",
+      "Bash(Select-Object FullName)",
+      "PowerShell(head -50)"
+    ]
+  }
+}
