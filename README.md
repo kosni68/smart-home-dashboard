@@ -286,9 +286,9 @@ Les navigateurs réservent certaines fonctions aux connexions HTTPS : **maintien
 
 1. Dans `.env` : `COMPOSE_PROFILES=https` et `HTTPS_HOST=<IP LAN de la machine Docker>` (ou un nom local, avec d'autres noms éventuels dans `HTTPS_ALIASES`).
 2. `docker compose up -d` puis ouvrir `https://<HTTPS_HOST>/` (avertissement de sécurité attendu à ce stade).
-3. **Faire confiance à l'autorité locale sur chaque appareil** (indispensable pour l'application installable et les notifications : les navigateurs les refusent sur un certificat non approuvé). Télécharger `https://<HTTPS_HOST>/ca.crt`, ou `docker compose cp caddy:/data/caddy/pki/authorities/local/root.crt ./smart-home-dashboard-ca.crt`, puis l'installer :
-   - **Android** : Paramètres › Sécurité › Chiffrement et identifiants › Installer un certificat › Certificat CA.
-   - **iPhone / iPad** : ouvrir le fichier, installer le profil (Réglages › Profil téléchargé), puis l'activer dans Réglages › Général › Informations › Réglages des certificats.
+3. **Faire confiance à l'autorité locale sur chaque appareil** (indispensable pour l'application installable et les notifications : les navigateurs les refusent sur un certificat non approuvé). Télécharger **`http://<HTTPS_HOST>:<HTTP_PORT>/ca.crt`** (en HTTP, sans avertissement ; lien aussi dans Configuration › « Cet appareil »), ou `docker compose cp caddy:/data/caddy/pki/authorities/local/root.crt ./smart-home-dashboard-ca.crt`, puis l'installer :
+   - **Android** : le fichier est enregistré dans Téléchargements (Android refuse de l'installer depuis le navigateur). Paramètres › Sécurité et confidentialité › Plus de paramètres de sécurité › Chiffrement et identifiants › Installer un certificat › **Certificat CA**, puis choisir `smart-home-dashboard-ca.crt` (le chemin varie selon le fabricant : chercher « certificat » dans les Paramètres). Chrome l'utilise aussitôt ; Firefox demande d'activer les certificats tiers.
+   - **iPhone / iPad** : ouvrir le lien dans Safari, autoriser le téléchargement du profil, l'installer (Réglages › Général › VPN et gestion de l'appareil), puis activer la confiance totale dans Réglages › Général › Informations › Réglages des certificats.
    - **Windows** : double-clic › Installer le certificat › Ordinateur local › « Autorités de certification racines de confiance ».
    - **macOS** : Trousseau d'accès › Système, puis « Toujours approuver ».
    - **Firefox** (magasin propre) : Paramètres › Vie privée et sécurité › Certificats › Importer.
@@ -399,6 +399,7 @@ Développement sans Rust installé, voir [docs/developpement.md](docs/developpem
 | Caméra : connexion WebRTC sans image, puis bascule HLS | `WEBRTC_PUBLIC_HOST` absent ou erroné, port 8189/UDP bloqué par le pare-feu. |
 | Caméra injoignable | Vérifier depuis l'hôte : `ffprobe -rtsp_transport tcp rtsp://192.168.1.196:554/stream2`. |
 | `port is already allocated` au démarrage | Changer `HTTP_PORT` (ou `WEBRTC_PORT`, `HTTPS_PORT`) dans `.env`. |
+| HTTPS : `/ca.crt` ne se télécharge pas sur le téléphone | Utiliser l'adresse HTTP `http://<IP>:<HTTP_PORT>/ca.crt` (pas d'avertissement). Sur Android, « Impossible d'installer les certificats CA » est normal à l'ouverture : installer le fichier téléchargé depuis les Paramètres (voir [HTTPS avec Caddy](#https-avec-caddy-optionnel)). |
 | HTTPS : « Votre connexion n'est pas privée » | L'autorité locale n'est pas approuvée sur cet appareil (voir [HTTPS avec Caddy](#https-avec-caddy-optionnel)) ou l'adresse utilisée ne figure pas dans `HTTPS_HOST` / `HTTPS_ALIASES`. |
 | Kiosque : l'écran se met en veille | Le maintien de l'écran allumé exige le HTTPS : ouvrir le kiosque par son adresse `https://`. |
 | Connexion impossible, « aucun compte » | Définir `ADMIN_INITIAL_PASSWORD` (12 caractères min.) puis redémarrer le backend. |

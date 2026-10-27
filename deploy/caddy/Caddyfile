@@ -3,7 +3,8 @@
 # Certificats émis par l'autorité de certification locale de Caddy et
 # renouvelés automatiquement : aucun accès Internet ni nom de domaine public
 # requis. Chaque appareil doit faire confiance à cette autorité une fois ; son
-# certificat racine est téléchargeable sur https://<hôte>/ca.crt.
+# certificat racine est téléchargeable sur http://<hôte>:<HTTP_PORT>/ca.crt
+# (relayé par nginx, sans avertissement de sécurité) ou https://<hôte>/ca.crt.
 #
 # Le trafic est relayé vers nginx (port interne 8081, non publié), qui garde
 # toute la logique : fichiers statiques, API, WebSocket, flux vidéo autorisés.
@@ -20,16 +21,27 @@
 	}
 }
 
-{$HTTPS_HOST:localhost} {$HTTPS_ALIASES} {
-	tls internal
-
+# Certificat racine de l'autorité locale (public : il ne permet pas d'émettre
+# de certificat). Android 11 et suivants refusent d'installer une autorité
+# ouverte depuis le navigateur : le fichier y est envoyé comme téléchargement
+# simple, à installer ensuite depuis les Paramètres.
+(ca_cert) {
 	handle /ca.crt {
 		root * /data/caddy/pki/authorities/local
 		rewrite * /root.crt
-		header Content-Type application/x-x509-ca-cert
+		@android header User-Agent *Android*
+		@other not header User-Agent *Android*
+		header @android Content-Type application/octet-stream
+		header @other Content-Type application/x-x509-ca-cert
 		header Content-Disposition "attachment; filename=smart-home-dashboard-ca.crt"
+		header Cache-Control no-store
 		file_server
 	}
+}
+
+{$HTTPS_HOST:localhost} {$HTTPS_ALIASES} {
+	tls internal
+	import ca_cert
 
 	handle {
 		reverse_proxy frontend:8081 {
@@ -37,5 +49,15 @@
 			# Flux vidéo et WebSocket : pas de mise en tampon.
 			flush_interval -1
 		}
+	}
+}
+
+# Port interne (non publié) : le certificat racine seul, relayé en HTTP par
+# nginx pour l'installer avant de faire confiance au HTTPS.
+http://:80 {
+	import ca_cert
+
+	handle {
+		respond 404
 	}
 }

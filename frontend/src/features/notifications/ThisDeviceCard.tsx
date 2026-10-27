@@ -123,7 +123,19 @@ function WebPushSection() {
           description="Notifications Web Push, même quand le tableau de bord est fermé. Le contenu est chiffré de bout en bout : le service du navigateur qui les relaie ne peut pas le lire."
         />
       ) : (
-        <p className="rounded-lg bg-warning-soft p-3 text-sm text-ink">{supportMessages[support]}</p>
+        <p className="rounded-lg bg-warning-soft p-3 text-sm text-ink">
+          {supportMessages[support]}
+          {support === 'insecure' && (
+            <>
+              {' '}
+              Installez d'abord sur cet appareil le{' '}
+              <a href="/ca.crt" download className="font-medium text-accent underline">
+                certificat de l'autorité locale
+              </a>
+              , puis approuvez-le dans les réglages du téléphone ou de l'ordinateur.
+            </>
+          )}
+        </p>
       )}
       {support === 'supported' && Notification.permission === 'denied' && (
         <p className="text-sm text-critical">Notifications bloquées pour ce site : autorisez-les dans les réglages du navigateur.</p>
