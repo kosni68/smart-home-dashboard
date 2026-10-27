@@ -274,8 +274,13 @@ function KioskSettings({
           checked={prefs.keepAwake}
           onCheckedChange={(keepAwake) => onChange({ ...prefs, keepAwake })}
           label="Garder l'écran allumé"
-          description="Empêche la mise en veille automatique de la tablette (navigateurs compatibles, connexion HTTPS ou localhost)."
+          description="Empêche la mise en veille automatique de la tablette (navigateurs compatibles)."
         />
+        {prefs.keepAwake && !window.isSecureContext && (
+          <p className="rounded-lg bg-warning-soft p-3 text-sm text-ink">
+            Sans effet en HTTP : le navigateur n'autorise le maintien de l'écran allumé qu'en HTTPS. Ouvrez le kiosque par son adresse https://… (service HTTPS, profil Compose « https »).
+          </p>
+        )}
         <p className="text-xs text-muted">
           Astuce : activez « Consultation sans connexion » (Configuration › Sécurité) pour une tablette sans compte, ou connectez-la avec un compte lecteur.
         </p>

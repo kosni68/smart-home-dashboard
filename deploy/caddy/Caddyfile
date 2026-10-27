@@ -1,0 +1,41 @@
+# Terminaison HTTPS optionnelle (profil Compose « https »).
+#
+# Certificats émis par l'autorité de certification locale de Caddy et
+# renouvelés automatiquement : aucun accès Internet ni nom de domaine public
+# requis. Chaque appareil doit faire confiance à cette autorité une fois ; son
+# certificat racine est téléchargeable sur https://<hôte>/ca.crt.
+#
+# Le trafic est relayé vers nginx (port interne 8081, non publié), qui garde
+# toute la logique : fichiers statiques, API, WebSocket, flux vidéo autorisés.
+{
+	# Le magasin de certificats du conteneur n'a pas besoin de l'autorité.
+	skip_install_trust
+	# Le port 80 n'est pas publié : l'accès HTTP reste servi par nginx (8080).
+	auto_https disable_redirects
+	# Navigateurs sans SNI (accès par adresse IP).
+	default_sni {$HTTPS_HOST:localhost}
+	servers {
+		# Seul le port TCP est publié : pas d'HTTP/3 annoncé.
+		protocols h1 h2
+	}
+}
+
+{$HTTPS_HOST:localhost} {$HTTPS_ALIASES} {
+	tls internal
+
+	handle /ca.crt {
+		root * /data/caddy/pki/authorities/local
+		rewrite * /root.crt
+		header Content-Type application/x-x509-ca-cert
+		header Content-Disposition "attachment; filename=smart-home-dashboard-ca.crt"
+		file_server
+	}
+
+	handle {
+		reverse_proxy frontend:8081 {
+			header_up X-Real-IP {remote_host}
+			# Flux vidéo et WebSocket : pas de mise en tampon.
+			flush_interval -1
+		}
+	}
+}

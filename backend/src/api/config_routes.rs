@@ -1,13 +1,17 @@
 use std::time::Duration;
 
-use axum::{Json, extract::State, http::StatusCode};
+use axum::{
+    Json,
+    extract::State,
+    http::{HeaderMap, StatusCode},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::{
     alerts::{self, AlertRule, AlertRuleInput, Notification, NotificationKind},
-    auth::{Admin, Viewer},
+    auth::{self, Admin, Viewer},
     automation::{self, RuleInput, RuleRow, RunRow},
     cameras::{
         self, CameraInput, CameraView, onvif, probe,
@@ -408,7 +412,11 @@ pub struct SettingsResponse {
     pub meta: Value,
 }
 
-pub async fn get_settings(State(state): State<AppState>, Viewer(user): Viewer) -> AppResult<Json<SettingsResponse>> {
+pub async fn get_settings(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Viewer(user): Viewer,
+) -> AppResult<Json<SettingsResponse>> {
     let s: Settings = state.settings.get();
     if user.is_admin() {
         let ui_password = crypto::secret_exists(&state.db, PASSWORD_SECRET_KEY).await?;
@@ -424,7 +432,7 @@ pub async fn get_settings(State(state): State<AppState>, Viewer(user): Viewer) -
             meta: json!({
                 "mqtt_password_source": password_source,
                 "allowed_networks": state.config.allowed_networks.iter().map(ToString::to_string).collect::<Vec<_>>(),
-                "cookie_secure": state.config.cookie_secure,
+                "cookie_secure": auth::cookie_secure(&headers, &state.config),
                 "gateway_enabled": state.config.mediamtx.enabled,
                 "push_token_set": crypto::secret_exists(&state.db, push::TOKEN_SECRET_KEY).await?,
                 "push_status": state.push.status(),

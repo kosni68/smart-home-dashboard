@@ -5,6 +5,7 @@
 # Ports publiés sur l'hôte :
 #   - HTTP_PORT (8080/tcp)   interface web + API + flux vidéo relayés
 #   - WEBRTC_PORT (8189/udp et 8189/tcp)  transport média WebRTC
+#   - HTTPS_PORT (443/tcp)   interface en HTTPS (profil « https », optionnel)
 
 name: smart-home-dashboard
 
@@ -98,6 +99,38 @@ services:
       - "${HTTP_BIND:-0.0.0.0}:${HTTP_PORT:-8080}:8080"
     networks: [internal, lan]
 
+  # HTTPS optionnel : activé par COMPOSE_PROFILES=https dans .env. Certificats
+  # de l'autorité locale de Caddy, requis par les navigateurs pour le maintien
+  # de l'écran allumé du kiosque, l'installation de l'application et les
+  # notifications Web Push.
+  caddy:
+    <<: *restart
+    image: caddy:2.11.7-alpine
+    profiles: [https]
+    depends_on:
+      frontend:
+        condition: service_healthy
+    environment:
+      HTTPS_HOST: ${HTTPS_HOST:-localhost}
+      HTTPS_ALIASES: ${HTTPS_ALIASES:-}
+    volumes:
+      - ./deploy/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      # Autorité de certification locale : la conserver évite de devoir
+      # approuver une nouvelle autorité sur chaque appareil.
+      - caddy-data:/data
+      - caddy-config:/config
+    ports:
+      - "${HTTP_BIND:-0.0.0.0}:${HTTPS_PORT:-443}:443"
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:2019/config/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    # « lan » : port publié et accès à nginx (port interne 8081).
+    networks: [lan]
+
 networks:
   # Réseau sans accès extérieur : PostgreSQL n'est joignable que des conteneurs.
   internal:
@@ -108,3 +141,5 @@ networks:
 volumes:
   postgres-data:
   recordings:
+  caddy-data:
+  caddy-config:

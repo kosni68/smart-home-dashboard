@@ -5,7 +5,7 @@ Tableau de bord domotique centralisé, auto-hébergé sur le réseau local : vid
 - **Backend** : Rust (Tokio, Axum 0.8, SQLx/PostgreSQL, rumqttc)
 - **Frontend** : React 19 + TypeScript strict, Vite, Tailwind CSS 4, Radix UI, Recharts, TanStack Query
 - **Passerelle vidéo** : MediaMTX (WebRTC faible latence, HLS en secours, FFmpeg uniquement si un transcodage est demandé)
-- **Déploiement** : Docker Compose (4 services), broker MQTT et caméras **externes**
+- **Déploiement** : Docker Compose (4 services, plus Caddy pour le HTTPS optionnel), broker MQTT et caméras **externes**
 
 ---
 
@@ -161,7 +161,10 @@ Le fichier `.env` n'est **jamais versionné** (`.gitignore`). Modèle : [`.env.e
 | `MEDIAMTX_API_USER`, `MEDIAMTX_API_PASSWORD` | Identifiants de l'API interne de MediaMTX | — |
 | `WEBRTC_PUBLIC_HOST` | **IP LAN de la machine Docker**, annoncée aux navigateurs pour WebRTC | `192.168.1.20` |
 | `WEBRTC_PORT` | Port ICE WebRTC publié (UDP + TCP) | `8189` |
-| `COOKIE_SECURE` | `true` derrière un reverse proxy HTTPS | `false` |
+| `COOKIE_SECURE` | Forcer l'attribut `Secure` des cookies (ajouté automatiquement aux connexions HTTPS relayées par le proxy) | `false` |
+| `COMPOSE_PROFILES` | `https` pour lancer le service HTTPS (Caddy) | — |
+| `HTTPS_HOST`, `HTTPS_ALIASES` | Adresse principale du HTTPS (IP LAN ou nom local) et autres noms, séparés par des virgules | `192.168.1.20` |
+| `HTTPS_PORT` | Port HTTPS publié | `443` |
 | `SESSION_TTL_HOURS` | Durée des sessions | `720` |
 | `LOG_FORMAT`, `RUST_LOG` | Format (`json`/`pretty`) et niveau des journaux | `json` |
 | `TZ` | Fuseau des conteneurs | `Europe/Paris` |
@@ -250,6 +253,7 @@ Un scénario se déclenche au **début** de chaque détection ; l'intervalle min
 |---|---|---|---|
 | `8080` (`HTTP_PORT`) | TCP | Interface, API, WebSocket, flux relayés | réseau local uniquement |
 | `8189` (`WEBRTC_PORT`) | UDP + TCP | Transport média WebRTC | réseau local uniquement |
+| `443` (`HTTPS_PORT`) | TCP | Interface en HTTPS (profil `https`, optionnel) | réseau local uniquement |
 
 PostgreSQL (5432), l'API MediaMTX (9997), RTSP interne (8554), WebRTC HTTP (8889), HLS (8888) et la relecture des enregistrements (9996) **ne sont pas publiés**. N'exposez ni le broker MQTT, ni les caméras, ni ces ports à Internet. Exemple avec `ufw` :
 
@@ -258,7 +262,22 @@ sudo ufw allow from 192.168.1.0/24 to any port 8080 proto tcp
 sudo ufw allow from 192.168.1.0/24 to any port 8189
 ```
 
-Pour un accès hors du domicile, préférez un VPN (WireGuard) à une ouverture de ports. Si un reverse proxy HTTPS est utilisé, définissez `COOKIE_SECURE=true`.
+Pour un accès hors du domicile, préférez un VPN (WireGuard) à une ouverture de ports.
+
+### HTTPS avec Caddy (optionnel)
+
+Les navigateurs réservent certaines fonctions aux connexions HTTPS : **maintien de l'écran allumé** du kiosque, **installation de l'application** et **notifications Web Push**. Le service `caddy` (profil Compose `https`) les rend disponibles sur le réseau local, sans nom de domaine ni accès Internet : il émet ses certificats avec sa propre autorité de certification et les renouvelle automatiquement.
+
+1. Dans `.env` : `COMPOSE_PROFILES=https` et `HTTPS_HOST=<IP LAN de la machine Docker>` (ou un nom local, avec d'autres noms éventuels dans `HTTPS_ALIASES`).
+2. `docker compose up -d` puis ouvrir `https://<HTTPS_HOST>/` (avertissement de sécurité attendu à ce stade).
+3. **Faire confiance à l'autorité locale sur chaque appareil** (indispensable pour l'application installable et les notifications : les navigateurs les refusent sur un certificat non approuvé). Télécharger `https://<HTTPS_HOST>/ca.crt`, ou `docker compose cp caddy:/data/caddy/pki/authorities/local/root.crt ./smart-home-dashboard-ca.crt`, puis l'installer :
+   - **Android** : Paramètres › Sécurité › Chiffrement et identifiants › Installer un certificat › Certificat CA.
+   - **iPhone / iPad** : ouvrir le fichier, installer le profil (Réglages › Profil téléchargé), puis l'activer dans Réglages › Général › Informations › Réglages des certificats.
+   - **Windows** : double-clic › Installer le certificat › Ordinateur local › « Autorités de certification racines de confiance ».
+   - **macOS** : Trousseau d'accès › Système, puis « Toujours approuver ».
+   - **Firefox** (magasin propre) : Paramètres › Vie privée et sécurité › Certificats › Importer.
+
+L'interface HTTP (`8080`) reste disponible. Les cookies de session reçoivent l'attribut `Secure` automatiquement sur les connexions HTTPS. L'autorité est conservée dans le volume `caddy-data` : le supprimer impose d'approuver une nouvelle autorité sur chaque appareil. Seule cette autorité locale peut émettre les certificats : la clé privée ne quitte pas le volume.
 
 ---
 
@@ -325,7 +344,7 @@ Développement sans Rust installé, voir [docs/developpement.md](docs/developpem
 - **Authentification** : mots de passe Argon2id ; jeton de session de 256 bits dans un cookie `HttpOnly; SameSite=Strict`, dont seul le condensat est stocké (révocation à la déconnexion, au changement de mot de passe, à la désactivation d'un compte) ; 5 échecs en 15 min bloquent la paire IP + identifiant ; aucun compte par défaut codé en dur.
 - **Autorisations** : lecture pour `viewer`, configuration et commandes pour `admin`. Le mode kiosque (lecture sans connexion) est désactivé par défaut. Les commandes physiques sont **désactivées par défaut** (Configuration › Sécurité).
 - **Web** : CSP stricte, `X-Frame-Options: DENY`, `nosniff`, contrôle de l'en-tête `Origin` sur les requêtes modifiantes et le WebSocket, corps limités à 64 Ko, délai de 30 s par requête, CORS fermé par défaut.
-- **Réseau** : PostgreSQL sur un réseau Docker interne isolé, ports publiés limités, aucun conteneur privilégié, images non-root (distroless pour le backend, nginx non privilégié).
+- **Réseau** : PostgreSQL sur un réseau Docker interne isolé, ports publiés limités, aucun conteneur privilégié, images non-root (distroless pour le backend, nginx non privilégié) ; Caddy, s'il est activé, sans aucune capacité Linux hormis l'écoute sur le port 443. nginx ne fait confiance à l'adresse client transmise par un proxy que sur son port interne réservé à Caddy (non publié).
 
 ### Rotation des identifiants
 
@@ -352,7 +371,9 @@ Développement sans Rust installé, voir [docs/developpement.md](docs/developpem
 | Caméra : « codec H265 non décodable » | Activer le transcodage H.264 de la caméra, ou utiliser Safari / un navigateur avec décodage matériel H.265. |
 | Caméra : connexion WebRTC sans image, puis bascule HLS | `WEBRTC_PUBLIC_HOST` absent ou erroné, port 8189/UDP bloqué par le pare-feu. |
 | Caméra injoignable | Vérifier depuis l'hôte : `ffprobe -rtsp_transport tcp rtsp://192.168.1.196:554/stream2`. |
-| `port is already allocated` au démarrage | Changer `HTTP_PORT` (ou `WEBRTC_PORT`) dans `.env`. |
+| `port is already allocated` au démarrage | Changer `HTTP_PORT` (ou `WEBRTC_PORT`, `HTTPS_PORT`) dans `.env`. |
+| HTTPS : « Votre connexion n'est pas privée » | L'autorité locale n'est pas approuvée sur cet appareil (voir [HTTPS avec Caddy](#https-avec-caddy-optionnel)) ou l'adresse utilisée ne figure pas dans `HTTPS_HOST` / `HTTPS_ALIASES`. |
+| Kiosque : l'écran se met en veille | Le maintien de l'écran allumé exige le HTTPS : ouvrir le kiosque par son adresse `https://`. |
 | Connexion impossible, « aucun compte » | Définir `ADMIN_INITIAL_PASSWORD` (12 caractères min.) puis redémarrer le backend. |
 | Météo « en attente » | Vérifier l'accès Internet sortant du conteneur backend et la localisation (page Santé). |
 
@@ -369,7 +390,7 @@ Développement sans Rust installé, voir [docs/developpement.md](docs/developpem
 - **Coût de l'électricité** : estimation TTC hors abonnement, répartition heures pleines / creuses à l'heure près ; Tempo non pris en charge.
 - **Audio** : le G.711 de la caméra est transmis en WebRTC sans transcodage. En HLS, il n'est disponible qu'avec le transcodage (Opus).
 - **Protection DNS rebinding** : les noms d'hôte sont résolus et vérifiés lors de l'enregistrement et des tests ; préférez des adresses IP pour les caméras.
-- **Interface en HTTP** sur le réseau local par défaut : HTTPS via un reverse proxy si nécessaire.
+- **Interface en HTTP** sur le réseau local par défaut : HTTPS par le service Caddy optionnel (autorité de certification locale à approuver sur chaque appareil).
 
 ---
 
@@ -386,9 +407,10 @@ frontend/           React + TypeScript
   tests/            Vitest + Testing Library
   nginx.conf        Serveur web + reverse proxy (API, WebSocket, flux vidéo authentifiés)
 deploy/
+  caddy/            Terminaison HTTPS optionnelle (autorité de certification locale)
   mediamtx/         Configuration de la passerelle vidéo
   scripts/          Sauvegarde, restauration, mise à jour
 docs/               Référence de l'API, guide de développement
-compose.yaml        Services frontend, backend, postgres, mediamtx
+compose.yaml        Services frontend, backend, postgres, mediamtx (+ caddy, profil https)
 .env.example        Modèle de configuration (valeurs fictives)
 ```

@@ -705,7 +705,7 @@ function SecuritySettings() {
           />
           {!s.meta?.cookie_secure && (
             <p className="rounded-lg bg-warning-soft p-3 text-sm text-ink">
-              Cookies de session sans attribut Secure (HTTP). Placez l'application derrière un reverse proxy HTTPS et définissez COOKIE_SECURE=true avant toute exposition hors du réseau local.
+              Connexion en HTTP : cookies de session sans attribut Secure. Activez le service HTTPS (profil Compose « https ») et utilisez l'adresse https://… avant toute exposition hors du réseau local.
             </p>
           )}
         </>

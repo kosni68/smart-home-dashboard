@@ -12,7 +12,7 @@ use uuid::Uuid;
 use crate::{
     auth::{
         self, Admin, AuthUser, Authenticated, ClientIp, MaybeUser, NewUser, UpdateUser, UserRow, Viewer, clear_cookie,
-        create_session, hash_password, session_cookie, validate_password, verify_password,
+        cookie_secure, create_session, hash_password, session_cookie, validate_password, verify_password,
     },
     error::{ApiJson, ApiPath, AppError, AppResult},
     events::Category,
@@ -91,7 +91,7 @@ pub async fn login(
         "auth",
         format!("Connexion de « {} » depuis {ip}", user.username),
     );
-    let cookie = session_cookie(&token, state.config.session_ttl, state.config.cookie_secure);
+    let cookie = session_cookie(&token, state.config.session_ttl, cookie_secure(&headers, &state.config));
     let body = MeResponse {
         user: Some(user),
         anonymous_read: state.settings.get().security.anonymous_read,
@@ -101,12 +101,16 @@ pub async fn login(
     Ok(([(header::SET_COOKIE, cookie)], Json(body)).into_response())
 }
 
-pub async fn logout(State(state): State<AppState>, Authenticated(user): Authenticated) -> AppResult<Response> {
+pub async fn logout(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Authenticated(user): Authenticated,
+) -> AppResult<Response> {
     if let Some(session_id) = user.session_id {
         auth::revoke_session(&state.db, session_id).await?;
     }
     Ok((
-        [(header::SET_COOKIE, clear_cookie(state.config.cookie_secure))],
+        [(header::SET_COOKIE, clear_cookie(cookie_secure(&headers, &state.config)))],
         StatusCode::NO_CONTENT,
     )
         .into_response())

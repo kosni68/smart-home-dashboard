@@ -147,6 +147,18 @@ pub fn session_cookie(token: &str, max_age: Duration, secure: bool) -> String {
     )
 }
 
+/// Cookies `Secure` : imposés par `COOKIE_SECURE`, ou requête reçue en HTTPS
+/// par le reverse proxy (en-tête `X-Forwarded-Proto`, si les en-têtes du proxy
+/// sont autorisés). L'accès HTTP direct reste ainsi possible.
+pub fn cookie_secure(headers: &HeaderMap, config: &AppConfig) -> bool {
+    config.cookie_secure
+        || (config.trust_proxy_headers
+            && headers
+                .get("x-forwarded-proto")
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| v.trim().eq_ignore_ascii_case("https")))
+}
+
 pub fn clear_cookie(secure: bool) -> String {
     format!(
         "{SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0{}",
@@ -613,6 +625,27 @@ mod tests {
         assert!(origin_allowed(&h, &config));
         h.insert(header::ORIGIN, HeaderValue::from_static("http://evil.example"));
         assert!(!origin_allowed(&h, &config));
+    }
+
+    #[test]
+    fn secure_cookie_behind_https_proxy() {
+        let config = cfg();
+        let mut h = HeaderMap::new();
+        assert!(!cookie_secure(&h, &config));
+        h.insert("x-forwarded-proto", HeaderValue::from_static("http"));
+        assert!(!cookie_secure(&h, &config));
+        h.insert("x-forwarded-proto", HeaderValue::from_static("https"));
+        assert!(cookie_secure(&h, &config));
+        let untrusted = AppConfig {
+            trust_proxy_headers: false,
+            ..cfg()
+        };
+        assert!(!cookie_secure(&h, &untrusted));
+        let forced = AppConfig {
+            cookie_secure: true,
+            ..cfg()
+        };
+        assert!(cookie_secure(&HeaderMap::new(), &forced));
     }
 
     #[test]

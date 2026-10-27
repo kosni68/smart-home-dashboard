@@ -2,7 +2,7 @@
 
 Base : `/api` (servie par le backend, relayée par nginx). Réponses JSON, dates ISO 8601 en UTC.
 
-**Authentification** : cookie de session `shd_session` (`HttpOnly`, `SameSite=Strict`) obtenu par `POST /api/auth/login`. Les requêtes modifiantes provenant d'un navigateur doivent avoir un en-tête `Origin` correspondant à l'hôte servi.
+**Authentification** : cookie de session `shd_session` (`HttpOnly`, `SameSite=Strict`, `Secure` sur les connexions HTTPS) obtenu par `POST /api/auth/login`. Les requêtes modifiantes provenant d'un navigateur doivent avoir un en-tête `Origin` correspondant à l'hôte servi.
 
 **Rôles** : 👁 lecteur (`viewer`, ou invité si le mode kiosque est activé) · 🔑 connecté · 🛠 administrateur.
 
