@@ -25,6 +25,7 @@
     },
     {
       "name": "Capteur extérieur",
+      "outdoor": true,
       "room": "Extérieur",
       "topic": "ShellyHTG3/extérieur",
       "include_subtopics": true,

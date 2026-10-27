@@ -175,6 +175,13 @@ pub fn parse_path_state(v: &Value) -> PathState {
     }
 }
 
+pub fn is_video_codec(codec: &str) -> bool {
+    matches!(
+        codec.to_ascii_uppercase().as_str(),
+        "H264" | "H265" | "VP8" | "VP9" | "AV1" | "MJPEG" | "MPEG4VIDEO" | "MPEG1VIDEO"
+    )
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Transcode {
     None,

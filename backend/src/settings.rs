@@ -43,6 +43,8 @@ pub struct GeneralSettings {
     pub timezone: String,
     pub dashboard_camera_previews: u8,
     pub show_humidity: bool,
+    /// Capteur affiché comme « température extérieure » sur la vue d'ensemble.
+    pub outdoor_device_id: Option<uuid::Uuid>,
 }
 
 impl Default for GeneralSettings {
@@ -53,6 +55,7 @@ impl Default for GeneralSettings {
             timezone: "Europe/Paris".into(),
             dashboard_camera_previews: 2,
             show_humidity: true,
+            outdoor_device_id: None,
         }
     }
 }

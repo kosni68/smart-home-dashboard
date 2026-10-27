@@ -1,0 +1,5 @@
+target
+tests
+**/*.log
+.env
+.env.*

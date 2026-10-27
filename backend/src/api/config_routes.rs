@@ -428,6 +428,16 @@ pub async fn put_settings(
                     .map_err(|e| AppError::field("host", e))?;
             }
         }
+        Section::General => {
+            if let Some(id) = value.get("outdoor_device_id").and_then(Value::as_str) {
+                let id: Uuid = id
+                    .parse()
+                    .map_err(|_| AppError::field("outdoor_device_id", "identifiant invalide"))?;
+                if devices::get_device(&state.db, id).await?.is_none() {
+                    return Err(AppError::field("outdoor_device_id", "équipement introuvable"));
+                }
+            }
+        }
         Section::Energy => {
             let parsed: energy::EnergySettings = serde_json::from_value(value.clone())
                 .map_err(|e| AppError::BadRequest(format!("paramètres énergie invalides : {e}")))?;

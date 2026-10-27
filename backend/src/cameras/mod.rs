@@ -68,7 +68,10 @@ pub struct CameraStatus {
     pub last_reachable_at: Option<DateTime<Utc>>,
     /// Flux actif dans la passerelle (faux en veille « à la demande »).
     pub gateway_ready: bool,
+    /// Codecs servis au navigateur (H.264 après transcodage).
     pub tracks: Vec<String>,
+    /// Codecs émis par la caméra.
+    pub source_tracks: Vec<String>,
     pub readers: usize,
     pub message: Option<String>,
 }
@@ -82,6 +85,7 @@ impl Default for CameraStatus {
             last_reachable_at: None,
             gateway_ready: false,
             tracks: Vec::new(),
+            source_tracks: Vec::new(),
             readers: 0,
             message: None,
         }
@@ -406,6 +410,16 @@ async fn source_urls(app: &AppState, cam: &CameraRow) -> Result<(String, Option<
     ))
 }
 
+/// Noms de codecs SDP ramenés à la nomenclature de MediaMTX.
+pub fn normalize_codec(codec: &str) -> String {
+    match codec.to_ascii_uppercase().as_str() {
+        "PCMU" | "PCMA" => "G711".into(),
+        "MPEG4-GENERIC" | "MP4A-LATM" => "MPEG4Audio".into(),
+        "OPUS" => "Opus".into(),
+        other => other.to_string(),
+    }
+}
+
 pub fn to_view(cam: &CameraRow, status: CameraStatus, admin: bool, has_credentials: bool) -> CameraView {
     CameraView {
         id: cam.id,
@@ -428,9 +442,13 @@ pub fn to_view(cam: &CameraRow, status: CameraStatus, admin: bool, has_credentia
     }
 }
 
+type ProbeCache = HashMap<Uuid, (std::time::Instant, String, Vec<String>)>;
+
 pub struct CameraService {
     client: Option<MediaMtxClient>,
     statuses: RwLock<HashMap<Uuid, CameraStatus>>,
+    /// Codecs annoncés par la caméra (RTSP DESCRIBE), connus même flux en veille.
+    probes: RwLock<ProbeCache>,
     gateway: RwLock<GatewayStatus>,
     sync_requested: Notify,
 }
@@ -444,6 +462,7 @@ impl CameraService {
         Self {
             client,
             statuses: RwLock::new(HashMap::new()),
+            probes: RwLock::new(HashMap::new()),
             gateway: RwLock::new(gateway),
             sync_requested: Notify::new(),
         }
@@ -468,6 +487,23 @@ impl CameraService {
 
     pub fn gateway(&self) -> GatewayStatus {
         self.gateway.read().expect("verrou passerelle").clone()
+    }
+
+    /// Codecs de la caméra (cache de 10 minutes, invalidé si l'URL change).
+    async fn probed_codecs(&self, id: Uuid, url: &str, host: &str, port: u16) -> Vec<String> {
+        if let Some((at, cached_url, codecs)) = self.probes.read().expect("verrou sondes").get(&id) {
+            if cached_url == url && at.elapsed() < Duration::from_secs(600) {
+                return codecs.clone();
+            }
+        }
+        let result = probe::probe_rtsp(url, host, port).await;
+        let mut codecs: Vec<String> = result.codecs.iter().map(|c| normalize_codec(c)).collect();
+        codecs.dedup();
+        self.probes
+            .write()
+            .expect("verrou sondes")
+            .insert(id, (std::time::Instant::now(), url.to_string(), codecs.clone()));
+        codecs
     }
 
     fn remove_status(&self, id: Uuid) {
@@ -611,16 +647,37 @@ async fn check_cameras(app: &AppState, paths: &HashMap<String, PathState>) {
             if reachable {
                 status.last_reachable_at = Some(now);
             }
-            if let Some(p) = paths.get(&cam.path_name) {
+            let transcoded = Transcode::parse(&cam.transcode).is_some_and(|t| t != Transcode::None);
+            let view = paths.get(&cam.path_name);
+            if let Some(p) = view {
                 status.gateway_ready = p.ready;
-                status.tracks = p.tracks.clone();
                 status.readers = p.readers;
             }
-            if let Some(src) = paths.get(&format!("{}-src", cam.path_name)) {
-                if status.tracks.is_empty() {
-                    status.tracks = src.tracks.clone();
+            // Codecs de la caméra : chemin source actif, sinon sonde RTSP (flux en veille).
+            let source_path = if transcoded {
+                paths.get(&format!("{}-src", cam.path_name))
+            } else {
+                view
+            };
+            status.source_tracks = source_path.map(|p| p.tracks.clone()).unwrap_or_default();
+            if reachable && status.source_tracks.is_empty() {
+                if let Some(t) = &target {
+                    status.source_tracks = app.cameras.probed_codecs(cam.id, &t.sanitized, &t.host, t.port).await;
                 }
             }
+            // Codecs effectivement servis au navigateur.
+            status.tracks = match view {
+                Some(p) if !p.tracks.is_empty() => p.tracks.clone(),
+                _ if transcoded => {
+                    let has_audio = status.source_tracks.iter().any(|t| !mediamtx::is_video_codec(t));
+                    if has_audio {
+                        vec!["H264".into(), "Opus".into()]
+                    } else {
+                        vec!["H264".into()]
+                    }
+                }
+                _ => status.source_tracks.clone(),
+            };
             status.state = if reachable {
                 CameraState::Online
             } else {
@@ -748,6 +805,13 @@ mod tests {
             }
             other => panic!("validation attendue, obtenu {other:?}", other = other.is_ok()),
         }
+    }
+
+    #[test]
+    fn sdp_codecs_are_normalized() {
+        assert_eq!(normalize_codec("H265"), "H265");
+        assert_eq!(normalize_codec("PCMU"), "G711");
+        assert_eq!(normalize_codec("opus"), "Opus");
     }
 
     #[test]

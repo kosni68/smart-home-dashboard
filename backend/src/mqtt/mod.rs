@@ -323,6 +323,7 @@ pub async fn run_mqtt_service(
     inbound: mpsc::Sender<InboundMessage>,
     shutdown: CancellationToken,
 ) {
+    let mut last_reason: Option<String> = None;
     loop {
         let cfg = effective_config(&state).await;
         if let Err(reason) = cfg.readiness() {
@@ -343,7 +344,10 @@ pub async fn run_mqtt_service(
                 };
             });
             state.hub.publish("mqtt_status", &state.mqtt.status());
-            tracing::warn!(raison = %reason, "connexion MQTT non tentée");
+            if last_reason.as_deref() != Some(reason.as_str()) {
+                tracing::warn!(raison = %reason, "connexion MQTT non tentée");
+                last_reason = Some(reason.clone());
+            }
             tokio::select! {
                 _ = shutdown.cancelled() => return,
                 msg = control.recv() => match msg {
@@ -352,6 +356,7 @@ pub async fn run_mqtt_service(
                 },
             }
         }
+        last_reason = None;
         match run_connection(&state, &cfg, &mut control, &inbound, &shutdown).await {
             Outcome::Shutdown => return,
             Outcome::Reconfigure => {

@@ -1044,4 +1044,10 @@ async fn initial_seed_is_applied_once(pool: PgPool) {
             .contains(&"ShellyHTG3/extérieur/#".to_string())
     );
     assert_eq!(app.state.settings.get().mqtt.discovery_filters, vec!["ShellyHTG3/#"]);
+    let outdoor: String = sqlx::query_scalar("SELECT name FROM devices WHERE id = $1")
+        .bind(app.state.settings.get().general.outdoor_device_id.unwrap())
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(outdoor, "Capteur extérieur");
 }

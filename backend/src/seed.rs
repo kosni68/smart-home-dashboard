@@ -43,6 +43,9 @@ pub struct SeedRoom {
 #[derive(Debug, Deserialize)]
 pub struct SeedSensor {
     pub name: String,
+    /// Capteur extérieur (affiché comme température extérieure).
+    #[serde(default)]
+    pub outdoor: bool,
     pub room: Option<String>,
     pub topic: String,
     #[serde(default)]
@@ -158,6 +161,7 @@ pub async fn apply(state: &AppState, seed: &SeedFile) -> anyhow::Result<()> {
     };
 
     let mut sensors: Vec<(String, Uuid)> = Vec::new();
+    let mut outdoor: Option<Uuid> = None;
     for s in &seed.sensors {
         let binding = BindingInput {
             topic: s.topic.clone(),
@@ -189,6 +193,9 @@ pub async fn apply(state: &AppState, seed: &SeedFile) -> anyhow::Result<()> {
         .bind(s.offline_after_seconds.unwrap_or(stale * 3))
         .execute(&mut *tx)
         .await?;
+        if s.outdoor {
+            outdoor = Some(device_id);
+        }
         sensors.push((s.name.clone(), device_id));
     }
 
@@ -247,6 +254,13 @@ pub async fn apply(state: &AppState, seed: &SeedFile) -> anyhow::Result<()> {
     }
     tx.commit().await?;
 
+    if let Some(id) = outdoor {
+        state
+            .settings
+            .modify(&state.db, Section::General, |s| s.general.outdoor_device_id = Some(id))
+            .await
+            .map_err(|e| anyhow::anyhow!("capteur extérieur invalide : {e}"))?;
+    }
     if !seed.mqtt_discovery_filters.is_empty() {
         let filters = seed.mqtt_discovery_filters.clone();
         state
