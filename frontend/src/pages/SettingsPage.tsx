@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Plus, Search, Send, Trash2, UserPlus } from 'lucide-react';
-import { useState } from 'react';
+import { Check, Plus, Search, Send, Trash2, UserPlus } from 'lucide-react';
+import { useId, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { ApiError, errorMessage } from '@/api/client';
 import { api, keys } from '@/api/endpoints';
@@ -19,8 +19,9 @@ import { MqttSettings } from '@/features/settings/MqttSettings';
 import { SectionCard } from '@/features/settings/SectionCard';
 import { useSection } from '@/features/settings/useSection';
 import { useAuth } from '@/hooks/useAuth';
-import { useTheme } from '@/hooks/useTheme';
+import { themeStyles, useTheme } from '@/hooks/useTheme';
 import { useToast } from '@/hooks/useToast';
+import { cn } from '@/lib/cn';
 import { kindLabel } from '@/lib/format';
 import type { EnergyRole, GeoResult, MetricRef, PushProvider, PushSettings, Severity, TariffMode } from '@/types/api';
 
@@ -117,23 +118,85 @@ export function SettingsPage() {
 }
 
 function ThemeCard() {
-  const { preference, setPreference } = useTheme();
+  const { preference, setPreference, preferredScheme, style, setStyle, lockedScheme } = useTheme();
+  const styleId = useId();
+  const modeId = useId();
+  const current = themeStyles.find((s) => s.id === style);
   return (
     <Card>
-      <CardHeader title="Thème de cet appareil" description="Préférence enregistrée dans ce navigateur." />
-      <CardBody>
-        <div role="radiogroup" aria-label="Thème" className="flex flex-wrap gap-2">
-          {(
-            [
-              ['system', 'Système'],
-              ['light', 'Clair'],
-              ['dark', 'Sombre'],
-            ] as const
-          ).map(([value, label]) => (
-            <Button key={value} role="radio" aria-checked={preference === value} variant={preference === value ? 'primary' : 'secondary'} onClick={() => setPreference(value)}>
-              {label}
-            </Button>
-          ))}
+      <CardHeader title="Thème de cet appareil" description="Préférences enregistrées dans ce navigateur." />
+      <CardBody className="flex flex-col gap-5">
+        <div className="flex flex-col gap-1.5">
+          <span id={styleId} className="text-sm font-medium text-ink">
+            Style
+          </span>
+          <div role="radiogroup" aria-labelledby={styleId} className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+            {themeStyles.map((s) => {
+              const checked = style === s.id;
+              return (
+                // L'aperçu porte ses propres attributs : couleurs, polices, formes et effets y sont ceux du style.
+                <button
+                  key={s.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={checked}
+                  aria-label={s.label}
+                  aria-describedby={`${styleId}-${s.id}`}
+                  onClick={() => setStyle(s.id)}
+                  data-style={s.id}
+                  data-theme={s.scheme ?? preferredScheme}
+                  className={cn(
+                    'style-preview flex flex-col gap-2.5 rounded-xl border p-2.5 text-left transition-colors',
+                    checked ? 'border-accent ring-1 ring-accent' : 'border-line hover:border-line-strong',
+                  )}
+                >
+                  <span className="card flex flex-col gap-1 rounded-lg border border-line px-3 py-2.5">
+                    <span className="heading flex items-center gap-2 text-sm font-semibold text-ink">
+                      {s.label}
+                      {checked && <Check className="ml-auto size-4 shrink-0 text-accent" aria-hidden />}
+                    </span>
+                    <span id={`${styleId}-${s.id}`} className="text-xs text-ink-2">
+                      {s.description}
+                    </span>
+                  </span>
+                  <span className="flex items-center gap-1.5 px-0.5" aria-hidden>
+                    <span className="h-2 w-8 rounded-full bg-accent" />
+                    <span className="h-2 w-4 rounded-full bg-line-strong" />
+                    <span className="h-2 w-4 rounded-full bg-surface-2" />
+                    {s.scheme && <span className="ml-auto text-xs text-muted">toujours sombre</span>}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+        <div className="flex flex-col gap-1.5">
+          <span id={modeId} className="text-sm font-medium text-ink">
+            Mode
+          </span>
+          <div role="radiogroup" aria-labelledby={modeId} className="flex flex-wrap gap-2">
+            {(
+              [
+                ['system', 'Système'],
+                ['light', 'Clair'],
+                ['dark', 'Sombre'],
+              ] as const
+            ).map(([value, label]) => (
+              <Button
+                key={value}
+                role="radio"
+                aria-checked={preference === value}
+                variant={preference === value ? 'primary' : 'secondary'}
+                disabled={lockedScheme !== null}
+                onClick={() => setPreference(value)}
+              >
+                {label}
+              </Button>
+            ))}
+          </div>
+          {lockedScheme && (
+            <p className="text-xs text-muted">Le style {current?.label} s'affiche toujours en sombre ; ce mode s'appliquera aux autres styles.</p>
+          )}
         </div>
       </CardBody>
     </Card>

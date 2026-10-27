@@ -104,7 +104,7 @@ function ConnectionIndicator() {
 export function AppShell({ children }: { children: ReactNode }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const { user, logout, canView } = useAuth();
-  const { preference, setPreference } = useTheme();
+  const { preference, setPreference, lockedScheme } = useTheme();
   const location = useLocation();
   const alerts = useQuery({ queryKey: keys.alerts('active', 0), queryFn: () => api.alerts('active', 50, 0), enabled: canView, refetchInterval: 60_000 });
   const settings = useQuery({ queryKey: keys.settings, queryFn: api.settings, enabled: canView, staleTime: 30_000 });
@@ -115,11 +115,11 @@ export function AppShell({ children }: { children: ReactNode }) {
   const current = navItems.find((n) => (n.to === '/' ? location.pathname === '/' : location.pathname.startsWith(n.to)));
 
   return (
-    <div className="min-h-dvh bg-page lg:grid lg:grid-cols-[16rem_1fr]">
+    <div className="min-h-dvh lg:grid lg:grid-cols-[16rem_1fr]">
       <div className="hidden border-r border-line bg-surface lg:block">
       <aside className="sticky top-0 flex h-dvh flex-col gap-4 px-3 py-4">
         <Link to="/" className="flex items-center gap-2 px-2 text-base font-semibold text-ink">
-          <span className="grid size-8 place-items-center rounded-lg bg-accent text-white">
+          <span className="grid size-8 place-items-center rounded-lg bg-accent text-on-accent">
             <Home className="size-4.5" aria-hidden />
           </span>
           Maison connectée
@@ -146,7 +146,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       )}
 
       <div className="flex min-w-0 flex-col">
-        <header className="sticky top-0 z-30 flex h-14 items-center gap-2 border-b border-line bg-surface/95 px-3 backdrop-blur sm:px-5">
+        <header className="app-header sticky top-0 z-30 flex h-14 items-center gap-2 border-b border-line bg-surface/95 px-3 backdrop-blur sm:px-5">
           <button
             type="button"
             className="rounded-lg p-2 text-ink-2 hover:bg-surface-2 lg:hidden"
@@ -168,9 +168,10 @@ export function AppShell({ children }: { children: ReactNode }) {
             <button
               type="button"
               onClick={() => setPreference(theme.next)}
-              className="rounded-lg p-2 text-ink-2 hover:bg-surface-2"
-              aria-label={`${theme.label} (cliquer pour changer)`}
-              title={theme.label}
+              disabled={lockedScheme !== null}
+              className="rounded-lg p-2 text-ink-2 hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent"
+              aria-label={lockedScheme ? 'Thème : sombre, imposé par le style' : `${theme.label} (cliquer pour changer)`}
+              title={lockedScheme ? 'Sombre, imposé par le style' : theme.label}
             >
               <ThemeIcon className="size-4.5" />
             </button>

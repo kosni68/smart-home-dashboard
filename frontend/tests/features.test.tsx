@@ -9,6 +9,7 @@ import { SensorCard } from '@/features/sensors/SensorCard';
 import { formatEuro } from '@/lib/format';
 import { AlertsPage } from '@/pages/AlertsPage';
 import { EnergyPage } from '@/pages/EnergyPage';
+import { SettingsPage } from '@/pages/SettingsPage';
 import type { ComfortReport, EnergySummary, HistoryResponse, KindInfo } from '@/types/api';
 import { mockFetch, renderWithProviders, sensor } from './utils';
 
@@ -106,6 +107,41 @@ describe('mode kiosque', () => {
     expect(loadKioskPrefs()).toMatchObject({ nightStart: defaultKioskPrefs.nightStart, keepAwake: true });
     localStorage.setItem('shd-kiosk', '{pas du json');
     expect(loadKioskPrefs()).toEqual(defaultKioskPrefs);
+  });
+});
+
+describe('styles d’affichage', () => {
+  afterEach(() => {
+    delete document.documentElement.dataset.theme;
+    delete document.documentElement.dataset.style;
+  });
+
+  it('applique et mémorise le style choisi, en imposant le sombre si le style l’exige', async () => {
+    localStorage.setItem('shd-theme', 'light');
+    renderWithProviders(<SettingsPage />, { role: 'viewer' });
+    const styles = screen.getByRole('radiogroup', { name: 'Style' });
+    const modes = screen.getByRole('radiogroup', { name: 'Mode' });
+    expect(within(styles).getByRole('radio', { name: 'Classique' })).toHaveAttribute('aria-checked', 'true');
+
+    await userEvent.click(within(styles).getByRole('radio', { name: 'Geek' }));
+    expect(within(styles).getByRole('radio', { name: 'Geek' })).toHaveAttribute('aria-checked', 'true');
+    expect(document.documentElement.dataset.style).toBe('geek');
+    expect(document.documentElement.dataset.theme).toBe('dark');
+    expect(localStorage.getItem('shd-style')).toBe('geek');
+    expect(within(modes).getByRole('radio', { name: 'Clair' })).toBeDisabled();
+
+    // Un style clair ou sombre reprend le mode choisi.
+    await userEvent.click(within(styles).getByRole('radio', { name: 'Militaire' }));
+    expect(document.documentElement.dataset.style).toBe('military');
+    expect(document.documentElement.dataset.theme).toBe('light');
+    await userEvent.click(within(modes).getByRole('radio', { name: 'Sombre' }));
+    expect(document.documentElement.dataset.theme).toBe('dark');
+  });
+
+  it('retombe sur le style Classique si la valeur enregistrée est inconnue', () => {
+    localStorage.setItem('shd-style', 'fluo');
+    renderWithProviders(<SettingsPage />, { role: 'viewer' });
+    expect(document.documentElement.dataset.style).toBe('classic');
   });
 });
 

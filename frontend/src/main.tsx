@@ -7,6 +7,21 @@ import { App } from './App';
 import { AuthProvider } from './hooks/useAuth';
 import { ThemeProvider } from './hooks/useTheme';
 import { ToastProvider } from './hooks/useToast';
+// Polices des styles, embarquées (la CSP n'autorise que 'self') : le navigateur
+// ne télécharge que celles du style affiché.
+import '@fontsource/black-ops-one/latin-400.css';
+import '@fontsource/chakra-petch/latin-400.css';
+import '@fontsource/chakra-petch/latin-500.css';
+import '@fontsource/chakra-petch/latin-600.css';
+import '@fontsource/cinzel/latin-600.css';
+import '@fontsource/cinzel/latin-700.css';
+import '@fontsource/exo-2/latin-400.css';
+import '@fontsource/exo-2/latin-500.css';
+import '@fontsource/exo-2/latin-600.css';
+import '@fontsource/jetbrains-mono/latin-400.css';
+import '@fontsource/jetbrains-mono/latin-700.css';
+import '@fontsource/orbitron/latin-600.css';
+import '@fontsource/orbitron/latin-700.css';
 import './styles/index.css';
 
 const queryClient: QueryClient = new QueryClient({

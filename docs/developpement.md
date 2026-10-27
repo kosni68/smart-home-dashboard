@@ -72,3 +72,12 @@ Variables du serveur de développement : `VITE_BACKEND_URL`, `VITE_MEDIA_URL` (W
 - **Énergie (API fabricant)** : créer un équipement `energy_meter` et alimenter la table `measurements` (même pipeline que MQTT), puis associer les rôles dans les paramètres « énergie ».
 - **Notifications** : implémenter le trait `Notifier` (`backend/src/alerts.rs`) et l'enregistrer dans `AppState`.
 - **Équipement commandable** : s'inspirer de `devices/shutter.rs` (capacités, payloads, interprétation de l'état, logique de confirmation) ; toutes les publications passent par `CommandPublisher`, remplaçable dans les tests.
+
+## Ajouter un style d'affichage
+
+Un style (Geek, Militaire…) est un bloc `[data-style='…']` dans `frontend/src/styles/index.css` :
+
+1. Déclarer **toutes** les variables du bloc Classique visibles dans un aperçu (couleurs, polices, rayons, ombre et décor des cartes, fond de page) : les aperçus du choix de style portent leur propre `data-style` et ne doivent rien hériter de la page. Pour un style clair et sombre, redéfinir les couleurs dans `[data-style='…'][data-theme='dark']`.
+2. Vérifier les contrastes (au moins 4,5:1 pour `--ink-2`, `--muted`, `--accent` sur `--surface` et `--on-accent` sur `--accent`).
+3. Déclarer le style dans `themeStyles` (`frontend/src/hooks/useTheme.tsx`) ; s'il est toujours sombre (`scheme: 'dark'`), l'ajouter aussi à `darkOnly` dans `frontend/public/theme-init.js`.
+4. Une police supplémentaire s'installe avec `@fontsource/…` et s'importe dans `frontend/src/main.tsx` (la CSP n'autorise que les polices servies par l'application).

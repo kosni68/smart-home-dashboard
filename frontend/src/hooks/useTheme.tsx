@@ -3,6 +3,20 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState, t
 export type ThemePreference = 'system' | 'light' | 'dark';
 const STORAGE_KEY = 'shd-theme';
 
+export type ThemeStyle = 'classic' | 'geek' | 'futuristic' | 'military' | 'space' | 'cyberpunk' | 'steampunk';
+const STYLE_KEY = 'shd-style';
+
+/** Styles d'affichage, définis dans styles/index.css. `scheme` : mode imposé par le style. */
+export const themeStyles: readonly { id: ThemeStyle; label: string; description: string; scheme?: 'dark' }[] = [
+  { id: 'classic', label: 'Classique', description: 'Sobre et lisible, en clair ou en sombre.' },
+  { id: 'geek', label: 'Geek', description: 'Terminal à phosphore vert, police à chasse fixe.', scheme: 'dark' },
+  { id: 'futuristic', label: 'Futuriste', description: 'Interface tête haute, néons cyan et grille.', scheme: 'dark' },
+  { id: 'military', label: 'Militaire', description: 'Kaki, pochoir et relevés tactiques.' },
+  { id: 'space', label: 'Spatial', description: 'Ciel étoilé et halo de nébuleuse.', scheme: 'dark' },
+  { id: 'cyberpunk', label: 'Cyberpunk', description: 'Jaune électrique, glitch et coins biseautés.', scheme: 'dark' },
+  { id: 'steampunk', label: 'Steampunk', description: 'Laiton, parchemin et cadres gravés.' },
+];
+
 function readPreference(): ThemePreference {
   try {
     const v = localStorage.getItem(STORAGE_KEY);
@@ -12,20 +26,44 @@ function readPreference(): ThemePreference {
   }
 }
 
+function readStyle(): ThemeStyle {
+  try {
+    const v = localStorage.getItem(STYLE_KEY);
+    return themeStyles.find((s) => s.id === v)?.id ?? 'classic';
+  } catch {
+    return 'classic';
+  }
+}
+
 function systemDark(): boolean {
   return typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(prefers-color-scheme: dark)').matches;
+}
+
+function store(key: string, value: string) {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // stockage indisponible (navigation privée) : préférence non conservée
+  }
 }
 
 interface ThemeContextValue {
   preference: ThemePreference;
   resolved: 'light' | 'dark';
   setPreference: (p: ThemePreference) => void;
+  style: ThemeStyle;
+  setStyle: (s: ThemeStyle) => void;
+  /** Mode imposé par le style courant (la préférence est alors conservée pour les autres styles). */
+  lockedScheme: 'dark' | null;
+  /** Mode issu de la préférence seule, appliqué aux styles qui n'imposent rien. */
+  preferredScheme: 'light' | 'dark';
 }
 
 const ThemeContext = createContext<ThemeContextValue | null>(null);
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
   const [preference, setPref] = useState<ThemePreference>(readPreference);
+  const [style, setStyleState] = useState<ThemeStyle>(readStyle);
   const [osDark, setOsDark] = useState<boolean>(systemDark);
 
   useEffect(() => {
@@ -36,22 +74,29 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     return () => mq.removeEventListener('change', onChange);
   }, []);
 
-  const resolved: 'light' | 'dark' = preference === 'system' ? (osDark ? 'dark' : 'light') : preference;
+  const lockedScheme = themeStyles.find((s) => s.id === style)?.scheme ?? null;
+  const preferredScheme: 'light' | 'dark' = preference === 'system' ? (osDark ? 'dark' : 'light') : preference;
+  const resolved = lockedScheme ?? preferredScheme;
 
   useEffect(() => {
     document.documentElement.dataset.theme = resolved;
-  }, [resolved]);
+    document.documentElement.dataset.style = style;
+  }, [resolved, style]);
 
   const setPreference = useCallback((p: ThemePreference) => {
     setPref(p);
-    try {
-      localStorage.setItem(STORAGE_KEY, p);
-    } catch {
-      // stockage indisponible (navigation privée) : préférence non conservée
-    }
+    store(STORAGE_KEY, p);
   }, []);
 
-  const value = useMemo(() => ({ preference, resolved, setPreference }), [preference, resolved, setPreference]);
+  const setStyle = useCallback((s: ThemeStyle) => {
+    setStyleState(s);
+    store(STYLE_KEY, s);
+  }, []);
+
+  const value = useMemo(
+    () => ({ preference, resolved, setPreference, style, setStyle, lockedScheme, preferredScheme }),
+    [preference, resolved, setPreference, style, setStyle, lockedScheme, preferredScheme],
+  );
   return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;
 }
 

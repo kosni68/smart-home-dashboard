@@ -2,7 +2,8 @@ import type { HTMLAttributes, ReactNode } from 'react';
 import { cn } from '@/lib/cn';
 
 export function Card({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
-  return <div className={cn('rounded-2xl border border-line bg-surface shadow-[0_1px_2px_rgba(0,0,0,0.04)]', className)} {...props} />;
+  // Ombre et décor de la classe « card » propres au style actif (styles/index.css).
+  return <div className={cn('card rounded-2xl border border-line bg-surface', className)} {...props} />;
 }
 
 export function CardHeader({

@@ -99,7 +99,7 @@ export function KioskPage() {
   }
 
   return (
-    <div className="min-h-dvh bg-page px-4 py-4 sm:px-6">
+    <div className="min-h-dvh px-4 py-4 sm:px-6">
       <header className="mb-4 flex flex-wrap items-center gap-x-6 gap-y-2">
         <div className="flex items-baseline gap-4">
           <span className="text-5xl font-semibold tracking-tight text-ink tabular sm:text-6xl">

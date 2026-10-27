@@ -17,7 +17,7 @@ function page(loader: () => Promise<unknown>, name: string) {
 }
 
 function FullPage({ children }: { children: ReactNode }) {
-  return <div className="grid min-h-dvh place-items-center bg-page p-4">{children}</div>;
+  return <div className="grid min-h-dvh place-items-center p-4">{children}</div>;
 }
 
 /** Pages authentifiées ; `shell` : navigation et en-tête (absents en mode kiosque). */

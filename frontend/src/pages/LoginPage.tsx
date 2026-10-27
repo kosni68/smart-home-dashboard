@@ -34,10 +34,10 @@ export function LoginPage() {
   };
 
   return (
-    <div className="grid min-h-dvh place-items-center bg-page p-4">
+    <div className="grid min-h-dvh place-items-center p-4">
       <Card className="w-full max-w-sm p-6">
         <div className="mb-6 flex items-center gap-3">
-          <span className="grid size-10 place-items-center rounded-xl bg-accent text-white">
+          <span className="grid size-10 place-items-center rounded-xl bg-accent text-on-accent">
             <Home className="size-5" aria-hidden />
           </span>
           <div>

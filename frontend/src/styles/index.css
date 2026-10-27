@@ -1,11 +1,12 @@
 @import 'tailwindcss';
 
-/* Le thème est porté par l'attribut data-theme de <html> (clair / sombre),
-   résolu au chargement depuis la préférence enregistrée ou celle du système. */
+/* Le thème est porté par deux attributs de <html>, résolus au chargement depuis
+   les préférences enregistrées : data-style (couleurs, polices, formes et effets)
+   et data-theme (clair / sombre ; certains styles sont toujours sombres). */
 @custom-variant dark (&:where([data-theme='dark'], [data-theme='dark'] *));
 
 @theme inline {
-  --font-sans: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', sans-serif;
+  --font-sans: var(--body-font);
   --color-page: var(--page);
   --color-surface: var(--surface);
   --color-surface-2: var(--surface-2);
@@ -17,6 +18,7 @@
   --color-accent: var(--accent);
   --color-accent-ink: var(--accent-ink);
   --color-accent-soft: var(--accent-soft);
+  --color-on-accent: var(--on-accent);
   --color-good: var(--good);
   --color-warning: var(--warning);
   --color-serious: var(--serious);
@@ -27,7 +29,12 @@
   --color-critical-soft: var(--critical-soft);
 }
 
-:root {
+/* Style « Classique » (par défaut).
+   Chaque style déclare toutes les variables visibles dans un aperçu : un élément
+   portant data-style (choix du style dans les réglages) affiche ainsi ce style,
+   quel que soit celui de la page. */
+:root,
+[data-style='classic'] {
   color-scheme: light;
   --page: #f4f4f1;
   --surface: #fcfcfb;
@@ -40,6 +47,7 @@
   --accent: #2a78d6;
   --accent-ink: #1c5cab;
   --accent-soft: #e3eefc;
+  --on-accent: #ffffff;
   /* Statuts (toujours accompagnés d'une icône et d'un libellé) */
   --good: #0ca30c;
   --warning: #fab219;
@@ -60,6 +68,26 @@
   --series-8: #e34948;
   --grid: #e1e0d9;
   --axis: #898781;
+  /* Typographie (titres : h1 à h3 et .heading) */
+  --body-font: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', sans-serif;
+  --display-font: var(--body-font);
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace;
+  --display-case: none;
+  --display-tracking: normal;
+  --title-tracking: -0.025em;
+  --display-shadow: none;
+  /* Formes (rayons utilisés par les utilitaires rounded-*) */
+  --radius-md: 0.375rem;
+  --radius-lg: 0.5rem;
+  --radius-xl: 0.75rem;
+  --radius-2xl: 1rem;
+  /* Effets */
+  --card-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+  --card-decor: none;
+  --card-clip: none;
+  --accent-glow: none;
+  --backdrop: none;
+  --overlay: none;
 }
 
 [data-theme='dark'] {
@@ -91,22 +119,358 @@
   --axis: #898781;
 }
 
+/* Les autres styles suivent. Ceux qui n'existent qu'en sombre (Geek, Futuriste,
+   Spatial, Cyberpunk) reçoivent toujours data-theme='dark' : statuts et séries
+   des graphiques viennent alors du bloc sombre ci-dessus. Contrastes vérifiés :
+   au moins 4,5:1 pour les textes, les liens et le texte des boutons. */
+
+/* Geek : terminal à phosphore vert, chasse fixe, lignes de balayage. */
+[data-style='geek'] {
+  --page: #030703;
+  --surface: #07100a;
+  --surface-2: #0c1a10;
+  --ink: #c8ffd4;
+  --ink-2: #8fe0a3;
+  --muted: #63b47a;
+  --line: #143320;
+  --line-strong: #1f4d2f;
+  --accent: #3cff86;
+  --accent-ink: #8affb4;
+  --accent-soft: #0b2a17;
+  --on-accent: #021a0a;
+  --grid: #10291a;
+  --body-font: 'JetBrains Mono', ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  --display-font: var(--body-font);
+  --font-mono: var(--body-font);
+  --display-case: none;
+  --display-tracking: normal;
+  --title-tracking: normal;
+  --display-shadow: 0 0 8px rgba(60, 255, 134, 0.55);
+  --radius-md: 0;
+  --radius-lg: 0;
+  --radius-xl: 0;
+  --radius-2xl: 0;
+  --card-shadow: 0 0 20px -8px rgba(60, 255, 134, 0.35);
+  --card-decor: none;
+  --card-clip: none;
+  --accent-glow: 0 0 12px -2px rgba(60, 255, 134, 0.6);
+  --backdrop: radial-gradient(ellipse at 50% 0%, rgba(60, 255, 134, 0.08), transparent 60%);
+  --overlay:
+    repeating-linear-gradient(to bottom, transparent 0 2px, rgba(0, 0, 0, 0.16) 2px 3px),
+    radial-gradient(ellipse at center, transparent 55%, rgba(0, 0, 0, 0.45) 100%);
+}
+
+/* Futuriste : interface tête haute, néons cyan, grille et coins de visée. */
+[data-style='futuristic'] {
+  --page: #050914;
+  --surface: #0a1122;
+  --surface-2: #101a31;
+  --ink: #e4f4ff;
+  --ink-2: #9db7d3;
+  --muted: #7690b0;
+  --line: #1a2a47;
+  --line-strong: #27406a;
+  --accent: #22d3ee;
+  --accent-ink: #8ae9f8;
+  --accent-soft: #0a2a3a;
+  --on-accent: #021318;
+  --grid: #15233d;
+  --body-font: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', sans-serif;
+  --display-font: 'Orbitron', var(--body-font);
+  --font-mono: 'JetBrains Mono', ui-monospace, Consolas, monospace;
+  --display-case: uppercase;
+  --display-tracking: 0.06em;
+  --title-tracking: 0.08em;
+  --display-shadow: 0 0 12px rgba(34, 211, 238, 0.45);
+  --radius-md: 2px;
+  --radius-lg: 3px;
+  --radius-xl: 4px;
+  --radius-2xl: 4px;
+  --card-shadow: 0 0 28px -12px rgba(34, 211, 238, 0.5);
+  --card-decor:
+    linear-gradient(var(--accent), var(--accent)) top left / 14px 2px no-repeat,
+    linear-gradient(var(--accent), var(--accent)) top left / 2px 14px no-repeat,
+    linear-gradient(var(--accent), var(--accent)) top right / 14px 2px no-repeat,
+    linear-gradient(var(--accent), var(--accent)) top right / 2px 14px no-repeat,
+    linear-gradient(var(--accent), var(--accent)) bottom left / 14px 2px no-repeat,
+    linear-gradient(var(--accent), var(--accent)) bottom left / 2px 14px no-repeat,
+    linear-gradient(var(--accent), var(--accent)) bottom right / 14px 2px no-repeat,
+    linear-gradient(var(--accent), var(--accent)) bottom right / 2px 14px no-repeat;
+  --card-clip: none;
+  --accent-glow: 0 0 16px -2px rgba(34, 211, 238, 0.65);
+  --backdrop:
+    radial-gradient(ellipse 80% 50% at 50% -10%, rgba(34, 211, 238, 0.14), transparent 70%),
+    linear-gradient(rgba(34, 211, 238, 0.045) 1px, transparent 1px) 0 0 / 48px 48px,
+    linear-gradient(90deg, rgba(34, 211, 238, 0.045) 1px, transparent 1px) 0 0 / 48px 48px;
+}
+
+/* Militaire : kaki, titres au pochoir, angles vifs, relevés à chasse fixe.
+   Clair « désert » ou sombre « nuit ». */
+[data-style='military'] {
+  --page: #e7e2d1;
+  --surface: #f2eee2;
+  --surface-2: #e1dbc6;
+  --ink: #1b1d12;
+  --ink-2: #46483a;
+  --muted: #5f614d;
+  --line: #cdc5ab;
+  --line-strong: #a99f82;
+  --accent: #4a5a24;
+  --accent-ink: #36421a;
+  --accent-soft: #dde2c0;
+  --on-accent: #ffffff;
+  --grid: #cdc5ab;
+  --body-font: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', sans-serif;
+  --display-font: 'Black Ops One', var(--body-font);
+  --font-mono: 'JetBrains Mono', ui-monospace, Consolas, monospace;
+  --display-case: uppercase;
+  --display-tracking: 0.06em;
+  --title-tracking: 0.08em;
+  --display-shadow: none;
+  --radius-md: 0;
+  --radius-lg: 0;
+  --radius-xl: 0;
+  --radius-2xl: 0;
+  --card-shadow: none;
+  --card-decor: linear-gradient(var(--accent), var(--accent)) top / 100% 3px no-repeat;
+  --card-clip: none;
+  --accent-glow: none;
+  --backdrop:
+    linear-gradient(color-mix(in srgb, var(--accent) 8%, transparent) 1px, transparent 1px) 0 0 / 40px 40px,
+    linear-gradient(90deg, color-mix(in srgb, var(--accent) 8%, transparent) 1px, transparent 1px) 0 0 / 40px 40px;
+}
+[data-style='military'][data-theme='dark'] {
+  --page: #0c0e09;
+  --surface: #151810;
+  --surface-2: #1e2217;
+  --ink: #e2e5d0;
+  --ink-2: #b5ba9a;
+  --muted: #8d9374;
+  --line: #282d1e;
+  --line-strong: #39402b;
+  --accent: #a3b55a;
+  --accent-ink: #cfdc95;
+  --accent-soft: #222a12;
+  --on-accent: #10130a;
+  --grid: #252a1b;
+}
+
+/* Spatial : ciel étoilé, halo de nébuleuse, formes arrondies. */
+[data-style='space'] {
+  --page: #03050c;
+  --surface: rgba(13, 19, 38, 0.82);
+  --surface-2: #141c33;
+  --ink: #e9edfb;
+  --ink-2: #aeb7d6;
+  --muted: #8590b3;
+  --line: #1e2745;
+  --line-strong: #2d3962;
+  --accent: #8b9cff;
+  --accent-ink: #c0cbff;
+  --accent-soft: #1a2150;
+  --on-accent: #060a24;
+  --grid: #1c2440;
+  --body-font: 'Exo 2', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --display-font: var(--body-font);
+  --font-mono: 'JetBrains Mono', ui-monospace, Consolas, monospace;
+  --display-case: none;
+  --display-tracking: 0.02em;
+  --title-tracking: 0.03em;
+  --display-shadow: 0 0 18px rgba(139, 156, 255, 0.35);
+  --radius-md: 0.5rem;
+  --radius-lg: 0.75rem;
+  --radius-xl: 1rem;
+  --radius-2xl: 1.5rem;
+  --card-shadow: 0 12px 40px -16px rgba(0, 0, 0, 0.7), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  --card-decor: none;
+  --card-clip: none;
+  --accent-glow: 0 0 18px -4px rgba(139, 156, 255, 0.6);
+  --backdrop:
+    radial-gradient(1px 1px at 25px 35px, rgba(255, 255, 255, 0.9), transparent) 0 0 / 180px 180px,
+    radial-gradient(1px 1px at 120px 95px, rgba(255, 255, 255, 0.7), transparent) 0 0 / 230px 230px,
+    radial-gradient(1.5px 1.5px at 60px 150px, rgba(200, 215, 255, 0.9), transparent) 0 0 / 310px 310px,
+    radial-gradient(1px 1px at 200px 40px, rgba(255, 255, 255, 0.5), transparent) 0 0 / 270px 270px,
+    radial-gradient(ellipse 60% 45% at 85% 0%, rgba(110, 90, 255, 0.18), transparent 70%),
+    radial-gradient(ellipse 50% 40% at 0% 100%, rgba(40, 140, 255, 0.12), transparent 70%);
+}
+
+/* Cyberpunk : jaune électrique, titres en glitch, coins biseautés. */
+[data-style='cyberpunk'] {
+  --page: #0a0a0f;
+  --surface: #121219;
+  --surface-2: #1b1b25;
+  --ink: #f2f2f7;
+  --ink-2: #b9b9cc;
+  --muted: #8f8fa6;
+  --line: #26263a;
+  --line-strong: #3a3a55;
+  --accent: #f5e50a;
+  --accent-ink: #fff27a;
+  --accent-soft: #2a2708;
+  --on-accent: #0a0a0f;
+  --grid: #20202f;
+  --body-font: 'Chakra Petch', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --display-font: var(--body-font);
+  --font-mono: 'JetBrains Mono', ui-monospace, Consolas, monospace;
+  --display-case: uppercase;
+  --display-tracking: 0.04em;
+  --title-tracking: 0.05em;
+  --display-shadow: 1.5px 0 rgba(255, 42, 109, 0.75), -1.5px 0 rgba(5, 217, 232, 0.75);
+  --radius-md: 0;
+  --radius-lg: 0;
+  --radius-xl: 0;
+  --radius-2xl: 0;
+  --card-shadow: none;
+  --card-decor: linear-gradient(var(--accent), var(--accent)) left top / 3px 100% no-repeat;
+  --card-clip: polygon(0 0, calc(100% - 16px) 0, 100% 16px, 100% 100%, 16px 100%, 0 calc(100% - 16px));
+  --accent-glow: 0 0 14px -2px rgba(245, 229, 10, 0.5);
+  --backdrop:
+    radial-gradient(ellipse 50% 40% at 100% 0%, rgba(255, 42, 109, 0.12), transparent 70%),
+    radial-gradient(ellipse 50% 40% at 0% 100%, rgba(5, 217, 232, 0.1), transparent 70%);
+}
+
+/* Steampunk : laiton, parchemin, empattements et cadres gravés.
+   Clair « parchemin » ou sombre « atelier ». */
+[data-style='steampunk'] {
+  --page: #ecdfc2;
+  --surface: #f6ecd6;
+  --surface-2: #e8d9b8;
+  --ink: #2a1a0c;
+  --ink-2: #5a4128;
+  --muted: #6e5336;
+  --line: #d8c39b;
+  --line-strong: #b89a69;
+  --accent: #8a5a1c;
+  --accent-ink: #6b4410;
+  --accent-soft: #efdcb4;
+  --on-accent: #fff8e8;
+  --grid: #d8c39b;
+  --body-font: 'Iowan Old Style', 'Palatino Linotype', Palatino, 'Book Antiqua', Georgia, serif;
+  --display-font: 'Cinzel', var(--body-font);
+  --font-mono: 'Courier New', Courier, monospace;
+  --display-case: none;
+  --display-tracking: 0.03em;
+  --title-tracking: 0.04em;
+  --display-shadow: 0 1px 0 rgba(255, 255, 255, 0.5);
+  --radius-md: 2px;
+  --radius-lg: 4px;
+  --radius-xl: 6px;
+  --radius-2xl: 8px;
+  --card-shadow: inset 0 0 0 3px var(--surface), inset 0 0 0 4px var(--line-strong), 0 2px 8px rgba(70, 40, 10, 0.12);
+  --card-decor: none;
+  --card-clip: none;
+  --accent-glow: none;
+  --backdrop: radial-gradient(ellipse at center, transparent 45%, rgba(110, 70, 25, 0.16) 100%);
+}
+[data-style='steampunk'][data-theme='dark'] {
+  --page: #140d07;
+  --surface: #1f150d;
+  --surface-2: #2a1d12;
+  --ink: #f1e4cc;
+  --ink-2: #d2bd98;
+  --muted: #a88f6c;
+  --line: #3a2a1a;
+  --line-strong: #4e3a24;
+  --accent: #d4a45a;
+  --accent-ink: #f0cf95;
+  --accent-soft: #3a2914;
+  --on-accent: #1a1006;
+  --grid: #33251a;
+  --display-shadow: 0 1px 0 rgba(0, 0, 0, 0.6);
+  --card-shadow: inset 0 0 0 3px var(--surface), inset 0 0 0 4px var(--line-strong), 0 2px 10px rgba(0, 0, 0, 0.5);
+  --backdrop:
+    radial-gradient(ellipse at 50% 0%, rgba(212, 164, 90, 0.08), transparent 60%),
+    radial-gradient(ellipse at center, transparent 40%, rgba(0, 0, 0, 0.45) 100%);
+}
+
 html,
 body,
 #root {
   min-height: 100%;
 }
 
+html {
+  scrollbar-color: var(--line-strong) var(--page);
+}
+
 body {
   margin: 0;
-  background: var(--page);
+  background: var(--backdrop), var(--page);
   color: var(--ink);
-  font-family: var(--font-sans);
+  font-family: var(--body-font);
   -webkit-font-smoothing: antialiased;
 }
 
-.tabular {
-  font-variant-numeric: tabular-nums;
+/* Effet posé au-dessus de toute la page (lignes de balayage…), sans capter les clics. */
+body::after {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  pointer-events: none;
+  background: var(--overlay);
+}
+
+::selection {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+/* Habillage piloté par les variables du style le plus proche ; en couche
+   « components » pour que les utilitaires posés sur un élément restent prioritaires. */
+@layer components {
+  :where(h1, h2, h3, .heading) {
+    font-family: var(--display-font);
+    text-transform: var(--display-case);
+    letter-spacing: var(--display-tracking);
+    text-shadow: var(--display-shadow);
+    /* Polices de titre à graisse unique : pas de faux gras. */
+    font-synthesis: none;
+  }
+  h1 {
+    letter-spacing: var(--title-tracking);
+  }
+  .card {
+    background: var(--card-decor), var(--surface);
+    box-shadow: var(--card-shadow);
+    clip-path: var(--card-clip);
+  }
+  .bg-accent {
+    box-shadow: var(--accent-glow);
+  }
+  .style-preview {
+    background: var(--backdrop), var(--page);
+    font-family: var(--body-font);
+  }
+  .tabular {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Détails propres à un style, hors des aperçus. */
+[data-style='geek'] h1::before {
+  content: '> ';
+  color: var(--accent);
+}
+[data-style='geek'] h1::after {
+  content: '_';
+  margin-left: 0.1em;
+  color: var(--accent);
+  animation: blink 1.1s steps(1) infinite;
+}
+@keyframes blink {
+  50% {
+    opacity: 0;
+  }
+}
+[data-style='military'] .tabular {
+  font-family: var(--font-mono);
+}
+[data-style='cyberpunk'] .app-header {
+  background-image: repeating-linear-gradient(-45deg, var(--accent) 0 10px, transparent 10px 20px);
+  background-size: 100% 3px;
+  background-position: bottom;
+  background-repeat: no-repeat;
 }
 
 /* Animations discrètes, désactivées si l'utilisateur le demande. */
@@ -139,7 +503,8 @@ body {
   .animate-fade-in,
   .animate-pulse-dot,
   .animate-spin,
-  .animate-pulse {
+  .animate-pulse,
+  h1::after {
     animation: none !important;
   }
 }

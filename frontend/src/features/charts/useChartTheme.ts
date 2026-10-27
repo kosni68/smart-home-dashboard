@@ -1,5 +1,4 @@
-import { useMemo } from 'react';
-import { useTheme } from '@/hooks/useTheme';
+import { useSyncExternalStore } from 'react';
 
 export interface ChartTheme {
   series: string[];
@@ -19,24 +18,40 @@ const FALLBACK: ChartTheme = {
   surface: '#fcfcfb',
 };
 
-/** Couleurs des graphiques lues depuis les jetons CSS du thème actif. */
+function readChartTheme(): ChartTheme {
+  if (typeof getComputedStyle !== 'function') return FALLBACK;
+  const style = getComputedStyle(document.documentElement);
+  const read = (name: string, fallback: string) => style.getPropertyValue(name).trim() || fallback;
+  return {
+    series: FALLBACK.series.map((c, i) => read(`--series-${i + 1}`, c)),
+    grid: read('--grid', FALLBACK.grid),
+    axis: read('--axis', FALLBACK.axis),
+    ink: read('--ink', FALLBACK.ink),
+    ink2: read('--ink-2', FALLBACK.ink2),
+    surface: read('--surface', FALLBACK.surface),
+  };
+}
+
+// Les attributs de <html> sont posés par un effet du fournisseur de thème, après
+// le rendu des graphiques : on les observe pour relire les variables une fois appliquées.
+function subscribe(onChange: () => void): () => void {
+  const observer = new MutationObserver(onChange);
+  observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-style'] });
+  return () => observer.disconnect();
+}
+
+let cached: { key: string; theme: ChartTheme } | null = null;
+
+function snapshot(): ChartTheme {
+  const { theme, style } = document.documentElement.dataset;
+  const key = `${theme}/${style}`;
+  if (cached?.key !== key) cached = { key, theme: readChartTheme() };
+  return cached.theme;
+}
+
+/** Couleurs des graphiques lues depuis les jetons CSS du thème et du style actifs. */
 export function useChartTheme(): ChartTheme {
-  const { resolved } = useTheme();
-  return useMemo(() => {
-    if (typeof window === 'undefined' || typeof getComputedStyle !== 'function') return FALLBACK;
-    const style = getComputedStyle(document.documentElement);
-    const read = (name: string, fallback: string) => style.getPropertyValue(name).trim() || fallback;
-    return {
-      series: FALLBACK.series.map((c, i) => read(`--series-${i + 1}`, c)),
-      grid: read('--grid', FALLBACK.grid),
-      axis: read('--axis', FALLBACK.axis),
-      ink: read('--ink', FALLBACK.ink),
-      ink2: read('--ink-2', FALLBACK.ink2),
-      surface: read('--surface', FALLBACK.surface),
-    };
-    // Le thème résolu déclenche la relecture des variables CSS.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [resolved]);
+  return useSyncExternalStore(subscribe, snapshot, () => FALLBACK);
 }
 
 /** Couleur stable d'une entité : son rang dans la liste complète, jamais dans la liste filtrée. */
