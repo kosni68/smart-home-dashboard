@@ -9,6 +9,7 @@ import { defineConfig } from 'vite';
 const backend = process.env.VITE_BACKEND_URL ?? 'http://localhost:8081';
 const media = process.env.VITE_MEDIA_URL ?? 'http://localhost:8889';
 const hls = process.env.VITE_HLS_URL ?? 'http://localhost:8888';
+const playback = process.env.VITE_PLAYBACK_URL ?? 'http://localhost:9996';
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
@@ -21,6 +22,7 @@ export default defineConfig({
       '/ws': { target: backend.replace(/^http/, 'ws'), ws: true },
       '/media/webrtc': { target: media, rewrite: (p) => p.replace(/^\/media\/webrtc/, '') },
       '/media/hls': { target: hls, rewrite: (p) => p.replace(/^\/media\/hls/, '') },
+      '/media/playback': { target: playback, rewrite: (p) => p.replace(/^\/media\/playback/, '') },
     },
   },
   build: {

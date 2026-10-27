@@ -70,6 +70,8 @@ export function handleRealtimeMessage(
       qc.setQueryData<SensorView[]>(keys.sensors, (old) => applyMeasurement(old, m));
       qc.setQueryData<Overview>(keys.overview, (old) => (old ? { ...old, sensors: applyMeasurement(old.sensors, m) ?? old.sensors } : old));
       invalidate(keys.historyAll);
+      invalidate(keys.extremesAll);
+      invalidate(keys.comfort);
       break;
     }
     case 'mqtt_status': {
@@ -103,6 +105,9 @@ export function handleRealtimeMessage(
       invalidate(keys.cameras);
       invalidate(keys.overview);
       break;
+    case 'recording':
+      invalidate(keys.recordingsAll);
+      break;
     case 'device_state':
     case 'device_command':
       invalidate(keys.shutters);
@@ -111,6 +116,8 @@ export function handleRealtimeMessage(
     case 'weather':
       invalidate(keys.weather);
       invalidate(keys.overview);
+      invalidate(keys.comfort);
+      invalidate(keys.energy);
       break;
     case 'automation_run':
       invalidate(keys.automationRuns);
@@ -123,7 +130,7 @@ export function handleRealtimeMessage(
         devices: [keys.devices, keys.sensors, keys.shutters],
         bindings: [keys.bindings, keys.sensors],
         cameras: [keys.cameras],
-        settings: [keys.settings, keys.weather, keys.energy, keys.emergency],
+        settings: [keys.settings, keys.weather, keys.energy, keys.emergency, keys.comfort],
         alert_rules: [keys.alertRules],
         automations: [keys.automations],
       };

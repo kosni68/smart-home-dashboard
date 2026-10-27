@@ -174,6 +174,45 @@ pub async fn query_history(
     })
 }
 
+/// Minimum et maximum d'une mesure sur une période, avec leurs horodatages.
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct Extremes {
+    pub device_id: Uuid,
+    pub min: f64,
+    pub min_ts: DateTime<Utc>,
+    pub max: f64,
+    pub max_ts: DateTime<Utc>,
+    pub count: i64,
+}
+
+/// Extrêmes sur les mesures brutes (périodes courtes : la journée en cours).
+/// À valeur égale, l'occurrence la plus récente est retenue.
+pub async fn query_extremes(
+    db: &PgPool,
+    device_ids: &[Uuid],
+    kind: &str,
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+) -> Result<Vec<Extremes>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT device_id,
+                (array_agg(value ORDER BY value ASC, ts DESC))[1] AS min,
+                (array_agg(ts ORDER BY value ASC, ts DESC))[1] AS min_ts,
+                (array_agg(value ORDER BY value DESC, ts DESC))[1] AS max,
+                (array_agg(ts ORDER BY value DESC, ts DESC))[1] AS max_ts,
+                count(*) AS count
+         FROM measurements
+         WHERE kind = $1 AND device_id = ANY($2) AND ts >= $3 AND ts < $4
+         GROUP BY device_id",
+    )
+    .bind(kind)
+    .bind(device_ids)
+    .bind(from)
+    .bind(to)
+    .fetch_all(db)
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

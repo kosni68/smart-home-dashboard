@@ -91,6 +91,10 @@ pub struct SeedAlertRule {
     #[serde(default)]
     pub threshold: Option<f64>,
     #[serde(default)]
+    pub measurement_kind: Option<String>,
+    #[serde(default)]
+    pub hysteresis: Option<f64>,
+    #[serde(default)]
     pub delay_seconds: i32,
     #[serde(default = "default_warning")]
     pub severity: String,
@@ -238,8 +242,8 @@ pub async fn apply(state: &AppState, seed: &SeedFile) -> anyhow::Result<()> {
             .as_ref()
             .and_then(|n| sensors.iter().find(|(s, _)| s == n).map(|(_, id)| *id));
         sqlx::query(
-            "INSERT INTO alert_rules (id, name, kind, enabled, device_id, threshold, delay_seconds, severity)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+            "INSERT INTO alert_rules (id, name, kind, enabled, device_id, threshold, measurement_kind, hysteresis, delay_seconds, severity)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
         )
         .bind(Uuid::new_v4())
         .bind(&r.name)
@@ -247,6 +251,8 @@ pub async fn apply(state: &AppState, seed: &SeedFile) -> anyhow::Result<()> {
         .bind(r.enabled)
         .bind(device_id)
         .bind(r.threshold)
+        .bind(&r.measurement_kind)
+        .bind(r.hysteresis)
         .bind(r.delay_seconds)
         .bind(&r.severity)
         .execute(&mut *tx)
@@ -280,6 +286,22 @@ pub fn check(seed: &SeedFile) -> Result<(), String> {
                 return Err(format!("capteur « {} » : pièce « {room} » inconnue", s.name));
             }
         }
+    }
+    for r in &seed.alert_rules {
+        crate::alerts::validate_rule(&crate::alerts::AlertRuleInput {
+            name: r.name.clone(),
+            kind: r.kind.clone(),
+            enabled: r.enabled,
+            device_id: None,
+            camera_id: None,
+            threshold: r.threshold,
+            measurement_kind: r.measurement_kind.clone(),
+            hysteresis: r.hysteresis,
+            delay_seconds: r.delay_seconds,
+            severity: r.severity.clone(),
+            renotify_after_seconds: 0,
+        })
+        .map_err(|e| format!("règle d'alerte « {} » invalide : {e:?}", r.name))?;
     }
     for c in &seed.cameras {
         let parsed = parse_stream_url(&c.stream_url)?;

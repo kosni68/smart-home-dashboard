@@ -206,6 +206,7 @@ const actionLabels: Record<Action['type'], string> = {
   log_event: 'journal',
   device_command: 'commande d’équipement',
   delay: 'délai',
+  record_camera: 'enregistrement vidéo',
 };
 
 const ops: CompareOp[] = ['<', '<=', '>', '>='];
@@ -248,6 +249,7 @@ function RuleDialog({ rule, devices, onClose }: { rule: AutomationRule | null; d
   const setDef = (patch: Partial<typeof def>) => setForm({ ...form, definition: { ...def, ...patch } });
   const sensors = devices.filter((d) => d.kind !== 'shutter');
   const shutters = devices.filter((d) => d.kind === 'shutter');
+  const cameras = useQuery({ queryKey: keys.cameras, queryFn: api.cameras }).data ?? [];
   const error = save.error instanceof ApiError ? save.error : null;
 
   const setTriggerType = (type: Trigger['type']) => {
@@ -401,6 +403,26 @@ function RuleDialog({ rule, devices, onClose }: { rule: AutomationRule | null; d
                       </Select>
                     </div>
                   )}
+                  {a.type === 'record_camera' && (
+                    <div className="grid grid-cols-2 gap-2">
+                      <Select aria-label="Caméra" value={a.camera_id} onChange={(e) => update({ camera_id: e.target.value })}>
+                        {cameras.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.name}
+                          </option>
+                        ))}
+                      </Select>
+                      <Input
+                        aria-label="Durée (s, vide = par défaut)"
+                        type="number"
+                        min={10}
+                        max={1800}
+                        placeholder="Durée par défaut"
+                        value={a.seconds ?? ''}
+                        onChange={(e) => update({ seconds: e.target.value === '' ? null : Number(e.target.value) })}
+                      />
+                    </div>
+                  )}
                 </div>
                 <Button size="icon" variant="ghost" aria-label="Retirer l'action" onClick={() => setDef({ actions: def.actions.filter((_, j) => j !== i) })}>
                   <Trash2 className="size-4" />
@@ -415,6 +437,11 @@ function RuleDialog({ rule, devices, onClose }: { rule: AutomationRule | null; d
             {shutters[0] && (
               <Button size="sm" onClick={() => setDef({ actions: [...def.actions, { type: 'device_command', device_id: shutters[0]!.id, command: 'close' }] })}>
                 + Commande de volet
+              </Button>
+            )}
+            {cameras[0] && (
+              <Button size="sm" onClick={() => setDef({ actions: [...def.actions, { type: 'record_camera', camera_id: cameras[0]!.id, seconds: null }] })}>
+                + Enregistrer la caméra
               </Button>
             )}
           </div>

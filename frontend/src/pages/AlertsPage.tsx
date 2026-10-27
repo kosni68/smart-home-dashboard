@@ -17,13 +17,15 @@ import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useAuth } from '@/hooks/useAuth';
 import { useToast } from '@/hooks/useToast';
-import { formatDateTime } from '@/lib/format';
-import type { AlertKind, AlertRecord, AlertRule, AlertRuleInput, EventCategory } from '@/types/api';
+import { formatDateTime, kindLabel } from '@/lib/format';
+import type { AlertKind, AlertRecord, AlertRule, AlertRuleInput, EventCategory, KindInfo } from '@/types/api';
 
 const alertKinds: Record<AlertKind, string> = {
   sensor_stale: 'Capteur sans données récentes',
   temperature_low: 'Température trop basse',
   temperature_high: 'Température trop élevée',
+  measurement_low: 'Mesure sous un seuil (batterie, humidité…)',
+  measurement_high: 'Mesure au-dessus d’un seuil (humidité, CO₂…)',
   camera_down: 'Caméra indisponible',
   mqtt_down: 'Perte de connexion MQTT',
   storage_error: 'Erreur persistante de stockage',
@@ -213,12 +215,22 @@ function EventJournal() {
   );
 }
 
+const isThresholdKind = (k: AlertKind) => k === 'temperature_low' || k === 'temperature_high' || k === 'measurement_low' || k === 'measurement_high';
+const isMeasurementKind = (k: AlertKind) => k === 'measurement_low' || k === 'measurement_high';
+
+/** Unité du seuil d'une règle (°C pour les règles de température). */
+function thresholdUnit(rule: Pick<AlertRule, 'kind' | 'measurement_kind'>, kinds: KindInfo[] | undefined): string {
+  if (!isMeasurementKind(rule.kind)) return '°C';
+  return kinds?.find((k) => k.key === rule.measurement_kind)?.unit ?? '';
+}
+
 function AlertRules() {
   const qc = useQueryClient();
   const { push } = useToast();
   const rules = useQuery({ queryKey: keys.alertRules, queryFn: api.alertRules });
   const devices = useQuery({ queryKey: keys.devices, queryFn: api.devices });
   const cameras = useQuery({ queryKey: keys.cameras, queryFn: api.cameras });
+  const kinds = useQuery({ queryKey: keys.kinds, queryFn: api.kinds, staleTime: Infinity });
   const [editing, setEditing] = useState<AlertRule | 'new' | null>(null);
   const [deleting, setDeleting] = useState<AlertRule | null>(null);
   const toggle = useMutation({
@@ -250,8 +262,9 @@ function AlertRules() {
             <div className="min-w-0 flex-1">
               <p className="text-sm font-medium text-ink">{r.name}</p>
               <p className="text-xs text-ink-2">
-                {alertKinds[r.kind]}
-                {r.threshold !== null && ` · seuil ${r.threshold} °C`}
+                {isMeasurementKind(r.kind) && r.measurement_kind ? `${kindLabel(r.measurement_kind)} ${r.kind === 'measurement_low' ? 'sous' : 'au-dessus de'} ${r.threshold} ${thresholdUnit(r, kinds.data)}` : alertKinds[r.kind]}
+                {r.threshold !== null && !isMeasurementKind(r.kind) && ` · seuil ${r.threshold} °C`}
+                {r.hysteresis ? ` · hystérésis ${r.hysteresis} ${thresholdUnit(r, kinds.data)}` : ''}
                 {r.device_id && ` · ${devices.data?.find((d) => d.id === r.device_id)?.name ?? 'capteur'}`}
                 {` · temporisation ${r.delay_seconds} s`}
                 {r.renotify_after_seconds > 0 ? ` · rappel toutes les ${Math.round(r.renotify_after_seconds / 60)} min` : ' · notification unique'}
@@ -275,6 +288,7 @@ function AlertRules() {
           rule={editing === 'new' ? null : editing}
           sensors={(devices.data ?? []).filter((d) => d.kind !== 'shutter')}
           cameras={cameras.data ?? []}
+          kinds={kinds.data ?? []}
           onClose={() => setEditing(null)}
         />
       )}
@@ -295,22 +309,44 @@ function ruleInput(r: AlertRule): AlertRuleInput {
   return rest;
 }
 
+/** Seuils proposés à la sélection d'un type de mesure. */
+const suggestedThresholds: Record<string, { low: number; high: number; hysteresis: number }> = {
+  battery: { low: 15, high: 100, hysteresis: 5 },
+  humidity: { low: 35, high: 70, hysteresis: 3 },
+  co2: { low: 400, high: 1200, hysteresis: 100 },
+  temperature: { low: 17, high: 26, hysteresis: 0.5 },
+};
+
 function RuleDialog({
   rule,
   sensors,
   cameras,
+  kinds,
   onClose,
 }: {
   rule: AlertRule | null;
   sensors: { id: string; name: string }[];
   cameras: { id: string; name: string }[];
+  kinds: KindInfo[];
   onClose: () => void;
 }) {
   const qc = useQueryClient();
   const [form, setForm] = useState<AlertRuleInput>(
     rule
       ? ruleInput(rule)
-      : { name: '', kind: 'temperature_low', enabled: true, device_id: null, camera_id: null, threshold: 17, delay_seconds: 300, severity: 'warning', renotify_after_seconds: 0 },
+      : {
+          name: '',
+          kind: 'temperature_low',
+          enabled: true,
+          device_id: null,
+          camera_id: null,
+          threshold: 17,
+          measurement_kind: null,
+          hysteresis: 0.5,
+          delay_seconds: 300,
+          severity: 'warning',
+          renotify_after_seconds: 0,
+        },
   );
   const save = useMutation({
     mutationFn: () => (rule ? api.updateAlertRule(rule.id, form) : api.createAlertRule(form)),
@@ -320,8 +356,21 @@ function RuleDialog({
     },
   });
   const error = save.error instanceof ApiError ? save.error : null;
-  const needsThreshold = form.kind === 'temperature_low' || form.kind === 'temperature_high';
+  const needsThreshold = isThresholdKind(form.kind);
+  const measurement = isMeasurementKind(form.kind);
   const sensorScoped = needsThreshold || form.kind === 'sensor_stale';
+  const unit = thresholdUnit(form, kinds);
+  // Les types énergétiques n'ont guère de sens pour une alerte de seuil simple.
+  const measurementKinds = kinds.filter((k) => k.key !== 'temperature' && !k.key.endsWith('_energy') && k.key !== 'energy');
+  const setMeasurementKind = (key: string) => {
+    const s = suggestedThresholds[key];
+    setForm({
+      ...form,
+      measurement_kind: key,
+      threshold: s ? (form.kind === 'measurement_low' ? s.low : s.high) : form.threshold,
+      hysteresis: s?.hysteresis ?? form.hysteresis,
+    });
+  };
   return (
     <Dialog
       open
@@ -347,8 +396,29 @@ function RuleDialog({
               value={form.kind}
               onChange={(e) => {
                 const kind = e.target.value as AlertKind;
+                if (isMeasurementKind(kind)) {
+                  const key = form.measurement_kind ?? 'battery';
+                  const s = suggestedThresholds[key];
+                  setForm({
+                    ...form,
+                    kind,
+                    measurement_kind: key,
+                    threshold: s ? (kind === 'measurement_low' ? s.low : s.high) : form.threshold,
+                    hysteresis: s?.hysteresis ?? null,
+                    camera_id: null,
+                  });
+                  return;
+                }
                 const threshold = kind === 'temperature_low' ? 17 : kind === 'temperature_high' ? 26 : null;
-                setForm({ ...form, kind, threshold, device_id: null, camera_id: null });
+                setForm({
+                  ...form,
+                  kind,
+                  threshold,
+                  measurement_kind: null,
+                  hysteresis: threshold === null ? null : 0.5,
+                  device_id: kind === 'camera_down' ? null : form.device_id,
+                  camera_id: null,
+                });
               }}
             >
               {(Object.keys(alertKinds) as AlertKind[]).map((k) => (
@@ -387,10 +457,34 @@ function RuleDialog({
             )}
           </Field>
         )}
-        {needsThreshold && (
-          <Field label="Seuil (°C)" error={error?.fieldMessage('threshold')}>
-            {(p) => <Input {...p} type="number" step="0.5" value={form.threshold ?? ''} onChange={(e) => setForm({ ...form, threshold: e.target.value === '' ? null : Number(e.target.value) })} />}
+        {measurement && (
+          <Field label="Type de mesure" error={error?.fieldMessage('measurement_kind')}>
+            {(p) => (
+              <Select {...p} value={form.measurement_kind ?? ''} onChange={(e) => setMeasurementKind(e.target.value)}>
+                {measurementKinds.map((k) => (
+                  <option key={k.key} value={k.key}>
+                    {k.label} ({k.unit})
+                  </option>
+                ))}
+              </Select>
+            )}
           </Field>
+        )}
+        {needsThreshold && (
+          <div className="grid grid-cols-2 gap-3">
+            <Field label={`Seuil${unit ? ` (${unit})` : ''}`} error={error?.fieldMessage('threshold')}>
+              {(p) => <Input {...p} type="number" step="any" value={form.threshold ?? ''} onChange={(e) => setForm({ ...form, threshold: e.target.value === '' ? null : Number(e.target.value) })} />}
+            </Field>
+            <Field
+              label={`Hystérésis${unit ? ` (${unit})` : ''}`}
+              hint="Marge de retour à la normale : évite les alertes répétées autour du seuil"
+              error={error?.fieldMessage('hysteresis')}
+            >
+              {(p) => (
+                <Input {...p} type="number" step="any" min={0} value={form.hysteresis ?? ''} onChange={(e) => setForm({ ...form, hysteresis: e.target.value === '' ? null : Number(e.target.value) })} />
+              )}
+            </Field>
+          </div>
         )}
         <div className="grid grid-cols-2 gap-3">
           <Field label="Temporisation (s)" hint="Durée minimale de la condition" error={error?.fieldMessage('delay_seconds')}>

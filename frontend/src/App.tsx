@@ -20,7 +20,8 @@ function FullPage({ children }: { children: ReactNode }) {
   return <div className="grid min-h-dvh place-items-center bg-page p-4">{children}</div>;
 }
 
-function ProtectedLayout() {
+/** Pages authentifiées ; `shell` : navigation et en-tête (absents en mode kiosque). */
+function ProtectedLayout({ shell = true }: { shell?: boolean }) {
   const { loading, error, canView, me } = useAuth();
   const location = useLocation();
   if (loading) {
@@ -42,15 +43,23 @@ function ProtectedLayout() {
   if (!canView) return <Navigate to="/login" replace state={{ from: location.pathname }} />;
   return (
     <RealtimeProvider enabled>
-      <AppShell>
+      {shell ? (
+        <AppShell>
+          <Outlet />
+        </AppShell>
+      ) : (
         <Outlet />
-      </AppShell>
+      )}
     </RealtimeProvider>
   );
 }
 
 const router = createBrowserRouter([
   { path: '/login', element: <LoginPage /> },
+  {
+    element: <ProtectedLayout shell={false} />,
+    children: [{ path: 'kiosk', element: page(() => import('@/pages/KioskPage'), 'KioskPage') }],
+  },
   {
     element: <ProtectedLayout />,
     children: [

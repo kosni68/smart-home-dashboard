@@ -25,7 +25,7 @@ use smart_home::{
     settings::{Section, SettingsStore},
     state::{AppState, Receivers, StateOptions},
     storage::persister,
-    weather::{WeatherData, WeatherProvider},
+    weather::{SolarPlane, WeatherData, WeatherProvider},
 };
 use sqlx::PgPool;
 use tokio_util::sync::CancellationToken;
@@ -44,7 +44,7 @@ impl WeatherProvider for OfflineWeather {
     fn attribution(&self) -> &'static str {
         "test"
     }
-    fn fetch(&self, _: f64, _: f64) -> BoxFuture<'_, Result<WeatherData, String>> {
+    fn fetch(&self, _: f64, _: f64, _: SolarPlane) -> BoxFuture<'_, Result<WeatherData, String>> {
         Box::pin(async { Err("fournisseur de test hors ligne".to_string()) })
     }
 }
@@ -1050,4 +1050,269 @@ async fn initial_seed_is_applied_once(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(outdoor, "Capteur extérieur");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn measurement_alert_rules_and_daily_extremes(pool: PgPool) {
+    let app = setup(pool).await;
+    let admin = app.admin().await;
+    let device = app
+        .create_sensor(
+            &admin,
+            "maison/chambre",
+            json!({"format": "number", "kind": "temperature"}),
+        )
+        .await;
+    for (offset, value) in [(90, 18.4), (60, 21.9), (30, 19.0)] {
+        sqlx::query(
+            "INSERT INTO measurements (device_id, kind, ts, value, unit)
+             VALUES ($1, 'temperature', now() - make_interval(secs => $2), $3, '°C')",
+        )
+        .bind(device)
+        .bind(f64::from(offset))
+        .bind(value)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    }
+    let (s, body, _) = app
+        .call(
+            Method::GET,
+            &format!("/api/measurements/extremes?kind=temperature&period=24h&device_ids={device}"),
+            Some(&admin),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    assert_eq!(body["items"][0]["min"], 18.4);
+    assert_eq!(body["items"][0]["max"], 21.9);
+    assert_eq!(body["items"][0]["count"], 3);
+    let (s, _, _) = app
+        .call(
+            Method::GET,
+            "/api/measurements/extremes?kind=temperature&period=1w",
+            Some(&admin),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let (s, rule, _) = app
+        .call(
+            Method::POST,
+            "/api/alert-rules",
+            Some(&admin),
+            Some(
+                json!({"name": "Batterie faible", "kind": "measurement_low", "measurement_kind": "battery",
+                        "threshold": 20, "hysteresis": 5, "delay_seconds": 0}),
+            ),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{rule}");
+    assert_eq!(rule["measurement_kind"], "battery");
+    assert_eq!(rule["hysteresis"], 5.0);
+    let (s, body, _) = app
+        .call(
+            Method::POST,
+            "/api/alert-rules",
+            Some(&admin),
+            Some(json!({"name": "Incomplète", "kind": "measurement_high", "threshold": 70})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(body.to_string().contains("measurement_kind"), "{body}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn push_channel_is_validated_and_token_never_exposed(pool: PgPool) {
+    let app = setup(pool).await;
+    let admin = app.admin().await;
+    let viewer = app.viewer().await;
+    let push = |server: &str| {
+        json!({"ui_enabled": true, "ui_min_severity": "warning", "email_enabled": false,
+               "push": {"enabled": true, "provider": "ntfy", "server_url": server, "topic": "maison", "min_severity": "warning"}})
+    };
+    // Adresse privée hors ALLOWED_NETWORKS (réseau Docker) : refusée.
+    let (s, body, _) = app
+        .call(
+            Method::PUT,
+            "/api/settings/notifications",
+            Some(&admin),
+            Some(push("http://172.18.0.5")),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.to_string().contains("push.server_url"));
+    let (s, body, _) = app
+        .call(
+            Method::PUT,
+            "/api/settings/notifications",
+            Some(&admin),
+            Some(push("http://192.168.1.20:8080")),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+
+    let (s, _, _) = app
+        .call(
+            Method::PUT,
+            "/api/notifications/push-token",
+            Some(&viewer),
+            Some(json!({"token": "x"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, _, _) = app
+        .call(
+            Method::PUT,
+            "/api/notifications/push-token",
+            Some(&admin),
+            Some(json!({"token": "tk_tres_secret"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (_, settings, _) = app.call(Method::GET, "/api/settings", Some(&admin), None).await;
+    assert_eq!(settings["meta"]["push_token_set"], true);
+    assert!(!settings.to_string().contains("tk_tres_secret"));
+
+    // Brouillon incomplet : erreurs par champ, aucun envoi.
+    let (s, body, _) = app
+        .call(
+            Method::POST,
+            "/api/notifications/test",
+            Some(&admin),
+            Some(json!({"push": {"provider": "telegram"}})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(body.to_string().contains("push.chat_id"), "{body}");
+
+    let (s, _, _) = app
+        .call(Method::DELETE, "/api/notifications/push-token", Some(&admin), None)
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (_, settings, _) = app.call(Method::GET, "/api/settings", Some(&admin), None).await;
+    assert_eq!(settings["meta"]["push_token_set"], false);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn recordings_require_activation_and_a_gateway(pool: PgPool) {
+    let app = setup(pool).await;
+    let admin = app.admin().await;
+    let (s, cam, _) = app
+        .call(
+            Method::POST,
+            "/api/cameras",
+            Some(&admin),
+            Some(json!({"name": "Entrée", "stream_url": "rtsp://192.168.1.196:554/stream1"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{cam}");
+    let id = cam["id"].as_str().unwrap().to_string();
+    assert!(cam["status"]["recording_until"].is_null());
+
+    let (s, _, _) = app
+        .call(
+            Method::POST,
+            &format!("/api/cameras/{id}/record"),
+            Some(&admin),
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "enregistrement désactivé par défaut");
+    let (s, body, _) = app
+        .call(
+            Method::PUT,
+            "/api/settings/cameras",
+            Some(&admin),
+            Some(
+                json!({"layout": "auto", "max_simultaneous_streams": 4, "recording_enabled": true,
+                        "recording_retention_days": 7, "recording_default_seconds": 60}),
+            ),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    let (s, _, _) = app
+        .call(
+            Method::POST,
+            &format!("/api/cameras/{id}/record"),
+            Some(&admin),
+            Some(json!({"seconds": 30})),
+        )
+        .await;
+    assert_eq!(
+        s,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "passerelle vidéo désactivée dans les tests"
+    );
+    let (s, list, _) = app.call(Method::GET, "/api/recordings", Some(&admin), None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(list["items"].as_array().unwrap().len(), 0);
+
+    let definition = |camera: &str| {
+        json!({"name": "Vidéo sur alerte", "enabled": false, "min_interval_seconds": 60, "definition": {
+            "trigger": {"type": "alert"},
+            "actions": [{"type": "record_camera", "camera_id": camera, "seconds": 120}]
+        }})
+    };
+    let (_, valid, _) = app
+        .call(
+            Method::POST,
+            "/api/automations/validate",
+            Some(&admin),
+            Some(definition(&id)),
+        )
+        .await;
+    assert_eq!(valid["valid"], true, "{valid}");
+    let (_, invalid, _) = app
+        .call(
+            Method::POST,
+            "/api/automations/validate",
+            Some(&admin),
+            Some(definition(&Uuid::new_v4().to_string())),
+        )
+        .await;
+    assert_eq!(invalid["valid"], false);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn comfort_and_energy_cost_reports(pool: PgPool) {
+    let app = setup(pool).await;
+    let admin = app.admin().await;
+    let viewer = app.viewer().await;
+    let (s, report, _) = app.call(Method::GET, "/api/comfort", Some(&viewer), None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(report["rooms"].as_array().unwrap().is_empty());
+    assert!(report["reason"].as_str().unwrap().contains("extérieure"), "{report}");
+    assert_eq!(report["settings"]["temperature_min"], 19.0);
+
+    let (s, _, _) = app
+        .call(
+            Method::PUT,
+            "/api/settings/comfort",
+            Some(&admin),
+            Some(json!({"temperature_min": 22, "temperature_max": 20})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let (s, body, _) = app
+        .call(
+            Method::PUT,
+            "/api/settings/energy",
+            Some(&admin),
+            Some(json!({"tariff": {"mode": "base", "base_price": 0.2516},
+                        "pv_system": {"peak_power_kw": 3, "tilt": 30, "azimuth": 0, "performance_ratio": 0.8}})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    let (s, summary, _) = app.call(Method::GET, "/api/energy/summary", Some(&viewer), None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(summary["tariff_mode"], "base");
+    assert!(summary["cost"].is_null());
+    assert!(
+        summary["cost_reason"].as_str().unwrap().contains("compteur"),
+        "{summary}"
+    );
+    assert!(summary["pv_forecast"].is_null(), "pas de météo dans les tests");
 }

@@ -48,6 +48,7 @@ services:
       MQTT_PASSWORD: ${MQTT_PASSWORD:-}
       MQTT_CLIENT_ID: ${MQTT_CLIENT_ID:-smart-home-dashboard}
       MEDIAMTX_API_URL: http://mediamtx:9997
+      MEDIAMTX_PLAYBACK_URL: http://mediamtx:9996
       MEDIAMTX_API_USER: ${MEDIAMTX_API_USER:?définissez MEDIAMTX_API_USER dans .env}
       MEDIAMTX_API_PASSWORD: ${MEDIAMTX_API_PASSWORD:?définissez MEDIAMTX_API_PASSWORD dans .env}
       ALLOWED_NETWORKS: ${ALLOWED_NETWORKS:-192.168.0.0/16,10.0.0.0/8}
@@ -66,6 +67,8 @@ services:
     image: bluenviron/mediamtx:1.21.3-ffmpeg
     volumes:
       - ./deploy/mediamtx/mediamtx.yml:/mediamtx.yml:ro
+      # Enregistrements vidéo sur événement (durée de conservation réglable).
+      - recordings:/recordings
     environment:
       MTX_AUTHINTERNALUSERS_2_USER: ${MEDIAMTX_API_USER}
       MTX_AUTHINTERNALUSERS_2_PASS: ${MEDIAMTX_API_PASSWORD}
@@ -104,3 +107,4 @@ networks:
 
 volumes:
   postgres-data:
+  recordings:

@@ -6,10 +6,11 @@
 
 pub mod mediamtx;
 pub mod probe;
+pub mod recording;
 
 use std::{
     collections::{BTreeMap, HashMap},
-    sync::RwLock,
+    sync::{Mutex, RwLock},
     time::Duration,
 };
 
@@ -21,7 +22,10 @@ use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use self::mediamtx::{MediaMtxClient, PathState, Transcode, build_path_specs, conf_matches};
+use self::{
+    mediamtx::{MediaMtxClient, PathState, RecordingSpec, Transcode, build_path_specs, conf_matches},
+    recording::ActiveRecording,
+};
 use crate::{
     crypto,
     error::{AppError, AppResult, Validator},
@@ -74,6 +78,8 @@ pub struct CameraStatus {
     pub source_tracks: Vec<String>,
     pub readers: usize,
     pub message: Option<String>,
+    /// Fin prévue de l'enregistrement en cours.
+    pub recording_until: Option<DateTime<Utc>>,
 }
 
 impl Default for CameraStatus {
@@ -88,6 +94,7 @@ impl Default for CameraStatus {
             source_tracks: Vec::new(),
             readers: 0,
             message: None,
+            recording_until: None,
         }
     }
 }
@@ -451,6 +458,8 @@ pub struct CameraService {
     probes: RwLock<ProbeCache>,
     gateway: RwLock<GatewayStatus>,
     sync_requested: Notify,
+    /// Enregistrements en cours, par caméra.
+    recordings: Mutex<HashMap<Uuid, ActiveRecording>>,
 }
 
 impl CameraService {
@@ -465,6 +474,7 @@ impl CameraService {
             probes: RwLock::new(HashMap::new()),
             gateway: RwLock::new(gateway),
             sync_requested: Notify::new(),
+            recordings: Mutex::new(HashMap::new()),
         }
     }
 
@@ -472,17 +482,32 @@ impl CameraService {
         self.sync_requested.notify_one();
     }
 
+    fn recording_until(&self, id: Uuid) -> Option<DateTime<Utc>> {
+        self.recordings
+            .lock()
+            .expect("verrou enregistrements")
+            .get(&id)
+            .map(|r| r.until)
+    }
+
     pub fn status(&self, id: Uuid) -> CameraStatus {
-        self.statuses
+        let mut status = self
+            .statuses
             .read()
             .expect("verrou caméras")
             .get(&id)
             .cloned()
-            .unwrap_or_default()
+            .unwrap_or_default();
+        status.recording_until = self.recording_until(id);
+        status
     }
 
     pub fn statuses(&self) -> HashMap<Uuid, CameraStatus> {
-        self.statuses.read().expect("verrou caméras").clone()
+        let mut all = self.statuses.read().expect("verrou caméras").clone();
+        for (id, status) in all.iter_mut() {
+            status.recording_until = self.recording_until(*id);
+        }
+        all
     }
 
     pub fn gateway(&self) -> GatewayStatus {
@@ -516,12 +541,24 @@ pub async fn reconcile(app: &AppState, client: &MediaMtxClient) -> Result<usize,
     let cameras = list_cameras(&app.db)
         .await
         .map_err(|e| crate::storage::describe_db_error(&e))?;
+    let display = app.settings.get().cameras;
     let mut desired: BTreeMap<String, Value> = BTreeMap::new();
     for cam in cameras.iter().filter(|c| c.enabled) {
         let transcode = Transcode::parse(&cam.transcode).unwrap_or(Transcode::None);
+        let recording = display.recording_enabled.then(|| RecordingSpec {
+            active: app.cameras.recording_until(cam.id).is_some(),
+            retention_days: display.recording_retention_days,
+        });
         match source_urls(app, cam).await {
             Ok((main, sub)) => {
-                for spec in build_path_specs(&cam.path_name, &main, sub.as_deref(), transcode, cam.always_on) {
+                for spec in build_path_specs(
+                    &cam.path_name,
+                    &main,
+                    sub.as_deref(),
+                    transcode,
+                    cam.always_on,
+                    recording,
+                ) {
                     desired.insert(spec.name, spec.conf);
                 }
             }
@@ -726,7 +763,7 @@ async fn check_cameras(app: &AppState, paths: &HashMap<String, PathState>) {
         if changed {
             app.hub.publish(
                 "camera_status",
-                &serde_json::json!({ "camera_id": cam.id, "status": status }),
+                &serde_json::json!({ "camera_id": cam.id, "status": app.cameras.status(cam.id) }),
             );
         }
     }

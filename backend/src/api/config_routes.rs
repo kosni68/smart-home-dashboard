@@ -6,10 +6,13 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::{
-    alerts::{self, AlertRule, AlertRuleInput},
+    alerts::{self, AlertRule, AlertRuleInput, Notification, NotificationKind},
     auth::{Admin, Viewer},
     automation::{self, RuleInput, RuleRow, RunRow},
-    cameras::{self, CameraInput, CameraView, probe},
+    cameras::{
+        self, CameraInput, CameraView, probe,
+        recording::{self, RecordInput, RecordingRow},
+    },
     config::Secret,
     crypto,
     devices::{self, BindingInput, BindingRow, DeviceInput, DeviceRow},
@@ -18,9 +21,10 @@ use crate::{
     events::{Category, NewEvent, Severity},
     mqtt::{self, MqttStatus, PASSWORD_SECRET_KEY, PasswordSource, diagnostics::DiagnosticsSnapshot},
     netguard::parse_stream_url,
+    push,
     rooms::{self, Room, RoomInput},
     sensors::decoder::{self, DecodeOutcome, DecoderConfig, FieldSuggestion, PayloadKind},
-    settings::{Section, Settings},
+    settings::{PushSettings, Section, Settings},
     state::AppState,
 };
 
@@ -360,6 +364,26 @@ pub async fn test_camera(
     Ok(Json(CameraTest { main, substream }))
 }
 
+pub async fn start_recording(
+    State(state): State<AppState>,
+    Admin(user): Admin,
+    ApiPath(id): ApiPath<Uuid>,
+    ApiJson(input): ApiJson<RecordInput>,
+) -> AppResult<(StatusCode, Json<RecordingRow>)> {
+    let reason = input.reason.unwrap_or_else(|| "Enregistrement manuel".into());
+    let row = recording::start(&state, id, input.seconds, &reason, &format!("user:{}", user.username)).await?;
+    Ok((StatusCode::ACCEPTED, Json(row)))
+}
+
+pub async fn stop_recording(
+    State(state): State<AppState>,
+    Admin(_): Admin,
+    ApiPath(id): ApiPath<Uuid>,
+) -> AppResult<StatusCode> {
+    recording::stop(&state, id)?;
+    Ok(StatusCode::ACCEPTED)
+}
+
 // ---------------------------------------------------------------------------
 // Paramètres
 // ---------------------------------------------------------------------------
@@ -389,6 +413,8 @@ pub async fn get_settings(State(state): State<AppState>, Viewer(user): Viewer) -
                 "allowed_networks": state.config.allowed_networks.iter().map(ToString::to_string).collect::<Vec<_>>(),
                 "cookie_secure": state.config.cookie_secure,
                 "gateway_enabled": state.config.mediamtx.enabled,
+                "push_token_set": crypto::secret_exists(&state.db, push::TOKEN_SECRET_KEY).await?,
+                "push_status": state.push.status(),
             }),
         }))
     } else {
@@ -396,6 +422,7 @@ pub async fn get_settings(State(state): State<AppState>, Viewer(user): Viewer) -
             settings: json!({
                 "general": s.general,
                 "cameras": s.cameras,
+                "comfort": s.comfort,
                 "security": { "anonymous_read": s.security.anonymous_read, "device_commands_enabled": s.security.device_commands_enabled },
                 "automation": { "emergency_stop": s.automation.emergency_stop },
             }),
@@ -443,9 +470,20 @@ pub async fn put_settings(
                 .map_err(|e| AppError::BadRequest(format!("paramètres énergie invalides : {e}")))?;
             energy::validate_roles(&state.db, &parsed.roles).await?;
         }
+        Section::Notifications => {
+            if let Some(p) = value.get("push").cloned() {
+                let p: PushSettings = serde_json::from_value(p)
+                    .map_err(|e| AppError::BadRequest(format!("paramètres push invalides : {e}")))?;
+                check_push_server(&state, &p).await?;
+            }
+        }
         _ => {}
     }
     let updated = state.settings.update(&state.db, section, value).await?;
+    if section == Section::Cameras {
+        // Création ou suppression des chemins d'enregistrement.
+        state.cameras.request_sync();
+    }
     audit(
         &state,
         &user.username,
@@ -456,6 +494,110 @@ pub async fn put_settings(
         &json!({ "entity": "settings", "section": section.as_str() }),
     );
     Ok(Json(crate::settings::section_value(&updated, section)))
+}
+
+// ---------------------------------------------------------------------------
+// Notifications push
+// ---------------------------------------------------------------------------
+
+/// Serveur ntfy/Gotify : adresse publique ou réseau autorisé (SSRF).
+async fn check_push_server(state: &AppState, p: &PushSettings) -> AppResult<()> {
+    let Some(raw) = p.server_url.as_deref().filter(|u| !u.trim().is_empty()) else {
+        return Ok(());
+    };
+    let url = push::validate_server_url(raw).map_err(|e| AppError::field("push.server_url", e))?;
+    let host = url
+        .host_str()
+        .unwrap_or_default()
+        .trim_matches(|c| c == '[' || c == ']');
+    state
+        .network
+        .resolve_outbound(host, url.port_or_known_default().unwrap_or(443))
+        .await
+        .map_err(|e| AppError::field("push.server_url", e))?;
+    Ok(())
+}
+
+#[derive(Debug, Deserialize)]
+pub struct TokenInput {
+    pub token: String,
+}
+
+pub async fn set_push_token(
+    State(state): State<AppState>,
+    Admin(user): Admin,
+    ApiJson(input): ApiJson<TokenInput>,
+) -> AppResult<StatusCode> {
+    let token = input.token.trim();
+    if token.is_empty() || token.chars().count() > 512 || token.chars().any(char::is_control) {
+        return Err(AppError::field("token", "1 à 512 caractères imprimables"));
+    }
+    crypto::put_secret(&state.db, &state.crypto, push::TOKEN_SECRET_KEY, token).await?;
+    state.events.emit(NewEvent::new(
+        Category::Security,
+        Severity::Info,
+        format!("user:{}", user.username),
+        "Jeton des notifications push modifié",
+    ));
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn clear_push_token(State(state): State<AppState>, Admin(user): Admin) -> AppResult<StatusCode> {
+    crypto::delete_secret(&state.db, push::TOKEN_SECRET_KEY).await?;
+    state.events.emit(NewEvent::new(
+        Category::Security,
+        Severity::Info,
+        format!("user:{}", user.username),
+        "Jeton des notifications push supprimé",
+    ));
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct PushTestInput {
+    /// Paramètres à tester (brouillon non enregistré) ; à défaut, ceux enregistrés.
+    #[serde(default)]
+    pub push: Option<PushSettings>,
+}
+
+/// Envoie une notification de test et renvoie le résultat immédiatement.
+pub async fn test_push(
+    State(state): State<AppState>,
+    Admin(user): Admin,
+    ApiJson(input): ApiJson<PushTestInput>,
+) -> AppResult<Json<Value>> {
+    let settings = match input.push {
+        Some(p) => {
+            let errors = push::validate_settings(&PushSettings {
+                enabled: true,
+                ..p.clone()
+            });
+            if !errors.is_empty() {
+                return Err(AppError::Validation(errors));
+            }
+            check_push_server(&state, &p).await?;
+            p
+        }
+        None => state.settings.get().notifications.push,
+    };
+    let token = push::load_token(&state).await.map_err(AppError::Unavailable)?;
+    let notification = Notification {
+        kind: NotificationKind::Alert,
+        title: "Test de notification".into(),
+        message: format!(
+            "Notification de test envoyée depuis le tableau de bord par {}.",
+            user.username
+        ),
+        severity: Severity::Info,
+        alert_id: None,
+        ts: chrono::Utc::now(),
+    };
+    Ok(Json(
+        match push::send(&state.network, &settings, token.as_deref(), &notification).await {
+            Ok(()) => json!({ "ok": true, "message": "Notification envoyée : vérifiez votre téléphone." }),
+            Err(message) => json!({ "ok": false, "message": message }),
+        },
+    ))
 }
 
 // ---------------------------------------------------------------------------

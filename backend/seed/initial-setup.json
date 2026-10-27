@@ -51,6 +51,15 @@
     { "name": "Erreur persistante de stockage", "kind": "storage_error", "delay_seconds": 60, "severity": "error" },
     { "name": "Anomalie de service", "kind": "service_anomaly", "delay_seconds": 60, "severity": "warning" },
     {
+      "name": "Batterie faible d'un capteur",
+      "kind": "measurement_low",
+      "measurement_kind": "battery",
+      "threshold": 15,
+      "hysteresis": 5,
+      "delay_seconds": 3600,
+      "severity": "warning"
+    },
+    {
       "name": "Chambre des jumeaux trop froide",
       "kind": "temperature_low",
       "enabled": false,

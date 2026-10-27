@@ -1,7 +1,8 @@
 import { useQuery } from '@tanstack/react-query';
-import { Battery, Home, PlugZap, Sun, UtilityPole } from 'lucide-react';
+import { Battery, Euro, Home, PlugZap, Sun, SunMedium, UtilityPole } from 'lucide-react';
 import { useState } from 'react';
-import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { Link } from 'react-router';
+import { Area, AreaChart, Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { api, keys } from '@/api/endpoints';
 import { PageHeader } from '@/components/PageHeader';
 import { EmptyState, ErrorState, LoadingState, NotConfigured } from '@/components/states';
@@ -9,8 +10,8 @@ import { TimeAgo } from '@/components/status';
 import { Card, CardBody, CardHeader } from '@/components/ui/card';
 import { Select } from '@/components/ui/form';
 import { colorForIndex, useChartTheme } from '@/features/charts/useChartTheme';
-import { formatEnergy, formatNumber, formatPower } from '@/lib/format';
-import type { EnergyRole, EnergySummary } from '@/types/api';
+import { formatEnergy, formatEuro, formatNumber, formatPower } from '@/lib/format';
+import type { EnergyRole, EnergySummary, PvForecast } from '@/types/api';
 
 const powerRoles: { role: EnergyRole; label: string; icon: typeof Sun }[] = [
   { role: 'pv_power', label: 'Production photovoltaïque', icon: Sun },
@@ -46,7 +47,124 @@ export function EnergyPage() {
         />
       )}
       {summary.data?.configured && <EnergyContent summary={summary.data} />}
+      {summary.data && (
+        <div className="mt-5 grid grid-cols-1 gap-5 lg:grid-cols-3">
+          <CostCard summary={summary.data} />
+          <div className="lg:col-span-2">
+            <PvForecastCard forecast={summary.data.pv_forecast ?? null} />
+          </div>
+        </div>
+      )}
     </>
+  );
+}
+
+function CostCard({ summary }: { summary: EnergySummary }) {
+  const cost = summary.cost;
+  const hpHc = cost?.mode === 'peak_offpeak';
+  return (
+    <Card>
+      <CardHeader title="Coût de l'électricité" icon={<Euro className="size-4" aria-hidden />} />
+      <CardBody className="flex flex-col gap-2 text-sm">
+        {!summary.tariff_mode || summary.tariff_mode === 'none' ? (
+          <p className="text-ink-2">
+            Renseignez votre tarif (base ou heures pleines / creuses) pour estimer le coût.{' '}
+            <Link to="/settings?tab=energy" className="text-accent hover:underline">
+              Configurer
+            </Link>
+          </p>
+        ) : !cost ? (
+          <p className="text-ink-2">Coût non calculable : {summary.cost_reason ?? 'données insuffisantes'}.</p>
+        ) : (
+          <>
+            <Row label="Aujourd'hui" value={formatEuro(cost.today.cost)} />
+            <p className="-mt-1 text-xs text-muted">
+              {formatEnergy(cost.today.energy_wh)}
+              {hpHc && ` (HP ${formatEnergy(cost.today.peak_wh)}, HC ${formatEnergy(cost.today.offpeak_wh)})`}
+            </p>
+            <Row label="Depuis le début du mois" value={formatEuro(cost.month.cost)} />
+            <p className="-mt-1 text-xs text-muted">
+              {formatEnergy(cost.month.energy_wh)}
+              {hpHc && ` (HP ${formatEnergy(cost.month.peak_wh)}, HC ${formatEnergy(cost.month.offpeak_wh)})`}
+            </p>
+            {cost.export_month !== null && (
+              <div className="mt-1 border-t border-line pt-2">
+                <Row label="Revente du surplus (mois)" value={formatEuro(cost.export_month)} />
+              </div>
+            )}
+            <p className="mt-1 text-xs text-muted">
+              Estimation TTC hors abonnement, sur le compteur {cost.basis === 'grid_import' ? "d'import réseau" : 'de consommation'}
+              {hpHc ? ' ; heures creuses réparties à l’heure près' : ''}.
+            </p>
+          </>
+        )}
+      </CardBody>
+    </Card>
+  );
+}
+
+function PvForecastCard({ forecast }: { forecast: PvForecast | null }) {
+  const theme = useChartTheme();
+  if (!forecast) {
+    return (
+      <Card>
+        <CardHeader title="Prévision photovoltaïque" icon={<SunMedium className="size-4" aria-hidden />} />
+        <CardBody>
+          <p className="text-sm text-ink-2">
+            Indiquez la puissance crête, l'inclinaison et l'orientation des panneaux (module météo requis) pour estimer la production des prochains jours.{' '}
+            <Link to="/settings?tab=energy" className="text-accent hover:underline">
+              Configurer
+            </Link>
+          </p>
+        </CardBody>
+      </Card>
+    );
+  }
+  const now = new Date();
+  // Dates des prévisions : heure locale du lieu (identique au navigateur à la maison).
+  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  const dayLabel = (d: string) =>
+    d === today ? "Aujourd'hui" : new Date(`${d}T12:00:00`).toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric' });
+  const days = forecast.days.filter((d) => d.date >= today);
+  const hourly = forecast.hourly.map((h) => ({ label: h.time.slice(11, 16), day: h.time.slice(0, 10), kw: h.power_w / 1000 }));
+  return (
+    <Card>
+      <CardHeader
+        title="Prévision photovoltaïque"
+        description={`Estimation pour ${formatNumber(forecast.peak_power_kw)} kWc d'après l'irradiance prévue (Open-Meteo).`}
+        icon={<SunMedium className="size-4" aria-hidden />}
+      />
+      <CardBody className="flex flex-col gap-4">
+        <ul className="grid grid-cols-3 gap-2 sm:grid-cols-4 lg:grid-cols-7" aria-label="Production estimée par jour">
+          {days.map((d) => (
+            <li key={d.date} className="flex flex-col rounded-lg border border-line px-2 py-1.5 text-center">
+              <span className="text-xs text-ink-2 capitalize">{dayLabel(d.date)}</span>
+              <span className="text-sm font-semibold text-ink tabular">{formatEnergy(d.energy_wh)}</span>
+            </li>
+          ))}
+        </ul>
+        {hourly.length > 0 && (
+          <div className="h-48" role="img" aria-label="Puissance estimée heure par heure sur 48 heures (kW)">
+            <ResponsiveContainer width="100%" height="100%">
+              <AreaChart data={hourly} margin={{ top: 8, right: 12, bottom: 0, left: 0 }}>
+                <CartesianGrid stroke={theme.grid} vertical={false} />
+                <XAxis dataKey="label" stroke={theme.axis} tick={{ fill: theme.ink2, fontSize: 12 }} tickLine={false} minTickGap={24} />
+                <YAxis width={48} stroke={theme.axis} tick={{ fill: theme.ink2, fontSize: 12 }} tickLine={false} axisLine={false} unit=" kW" />
+                <Tooltip
+                  formatter={(v) => [`${formatNumber(Number(v), 2)} kW`, 'Puissance estimée']}
+                  labelFormatter={(_, p) => {
+                    const row = p?.[0]?.payload as { day: string; label: string } | undefined;
+                    return row ? `${dayLabel(row.day)} ${row.label}` : '';
+                  }}
+                />
+                <Area type="monotone" dataKey="kw" stroke={colorForIndex(theme, 1)} fill={colorForIndex(theme, 1)} fillOpacity={0.2} isAnimationActive={false} />
+              </AreaChart>
+            </ResponsiveContainer>
+          </div>
+        )}
+        <p className="text-xs text-muted">Estimation indicative (ombrages, salissure et température des panneaux non modélisés finement).</p>
+      </CardBody>
+    </Card>
   );
 }
 

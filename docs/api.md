@@ -53,14 +53,17 @@ Base : `/api` (servie par le backend, relayée par nginx). Réponses JSON, dates
 | GET | `/overview` | 👁 | Données de la vue d'ensemble |
 | GET | `/sensors` | 👁 | Capteurs : état de santé, fraîcheur, dernières valeurs, liaisons et statistiques |
 | GET | `/measurements/kinds` | 👁 | Types de mesures connus (unité, plage plausible) |
-| GET | `/measurements/history?kind=temperature&range=24h\|7d\|30d\|365d[&from&to][&device_ids=a,b]` | 👁 | Séries agrégées (`bucket_seconds`, `source` = `raw` ou `hourly`) |
+| GET | `/measurements/history?kind=temperature&range=24h\|7d\|30d\|365d[&from&to][&device_ids=a,b]` | 👁 | Séries agrégées (`bucket_seconds`, `source` = `raw` ou `hourly`) ; chaque point porte `avg`, `min`, `max` |
+| GET | `/measurements/extremes?kind=temperature&period=today\|24h[&device_ids=a,b]` | 👁 | Minimum et maximum par capteur avec leurs horodatages (`today` : depuis minuit, fuseau configuré) |
+| GET | `/comfort` | 👁 | Conseil d'aération par pièce : air intérieur/extérieur (humidité absolue, point de rosée), `verdict` ∈ `open, brief, closed, neutral`, arguments `pros`/`cons` |
+| GET | `/recordings?camera_id&limit&offset` | 👁 | Enregistrements vidéo (`status` ∈ `recording, completed, failed, interrupted`) ; relecture : `/media/playback/get?path={path_name}&start&duration&format=mp4` |
 | GET | `/events?category&min_severity&device_id&camera_id&from&to&search&limit&offset` | 👁 | Journal paginé (`has_more`) |
 | GET | `/alerts?status=active\|resolved\|all&limit&offset` | 👁 | Alertes |
 | POST | `/alerts/{id}/ack` | 🔑 | Acquittement |
 | GET | `/weather` | 👁 | Instantané en cache, état du fournisseur, `stale` |
 | POST | `/weather/refresh` | 🛠 | Actualisation (une par minute au plus) |
 | GET | `/weather/geocode?q=` | 🛠 | Recherche de commune |
-| GET | `/energy/summary` | 👁 | Puissances, énergies du jour, autoconsommation (si calculable) |
+| GET | `/energy/summary` | 👁 | Puissances, énergies du jour, autoconsommation (si calculable), coût (`cost` ou `cost_reason`), prévision photovoltaïque (`pv_forecast`) |
 | GET | `/energy/history?role=pv_energy_total&period=day\|month\|year` | 👁 | Énergie par période (Wh) |
 | GET | `/shutters` | 👁 | Volets : capacités, configuration manquante, état rapporté, dernière commande |
 | GET | `/devices/{id}/commands` | 👁 | Historique des commandes |
@@ -81,13 +84,16 @@ Base : `/api` (servie par le backend, relayée par nginx). Réponses JSON, dates
 | GET / POST | `/cameras` | 👁 / 🛠 | Les URL et `has_credentials` ne sont renvoyés qu'aux administrateurs |
 | PUT / DELETE | `/cameras/{id}` | 🛠 | `{name, location?, room_id?, stream_url, substream_url?, enabled, protocol, transcode, always_on, username?, password?, clear_credentials?}` |
 | POST | `/cameras/{id}/test` | 🛠 | Test TCP + RTSP DESCRIBE (codecs) |
-| GET | `/settings` | 👁 | Tous les paramètres pour 🛠 (avec `meta`), sous-ensemble pour les lecteurs |
-| PUT | `/settings/{section}` | 🛠 | `general, weather, retention, cameras, mqtt, security, notifications, automation, energy` |
+| POST / DELETE | `/cameras/{id}/record` | 🛠 | `{seconds?, reason?}` → 202 : démarre (ou prolonge) l'enregistrement / l'arrête ; 409 si désactivé dans les paramètres caméras |
+| GET | `/settings` | 👁 | Tous les paramètres pour 🛠 (avec `meta`, dont `push_token_set` et `push_status`), sous-ensemble pour les lecteurs |
+| PUT | `/settings/{section}` | 🛠 | `general, weather, retention, cameras, mqtt, security, notifications, automation, energy, comfort` |
+| PUT / DELETE | `/notifications/push-token` | 🛠 | `{token}` : jeton ntfy, Gotify ou bot Telegram (chiffré, jamais renvoyé) / suppression |
+| POST | `/notifications/test` | 🛠 | `{push?}` (brouillon de `notifications.push`, sinon paramètres enregistrés) → `{ok, message}` |
 | GET | `/mqtt/status` | 👁 | État de connexion |
 | PUT / DELETE | `/mqtt/password` | 🛠 | `{password}` (chiffré) / retour à `MQTT_PASSWORD` |
 | POST | `/mqtt/test` | 🛠 | `{host?, port?, username?, password?}` → `{ok, message}` (réseaux autorisés uniquement) |
 | GET / DELETE | `/mqtt/diagnostics?topic=` | 🛠 | Derniers messages reçus (en mémoire) / vidage |
-| GET / POST | `/alert-rules` | 👁 / 🛠 | `{name, kind, enabled, device_id?, camera_id?, threshold?, delay_seconds, severity, renotify_after_seconds}` |
+| GET / POST | `/alert-rules` | 👁 / 🛠 | `{name, kind, enabled, device_id?, camera_id?, threshold?, measurement_kind?, hysteresis?, delay_seconds, severity, renotify_after_seconds}` ; `measurement_low` / `measurement_high` portent sur `measurement_kind` (batterie, humidité, CO₂…) ; `hysteresis` : marge de retour à la normale |
 | PUT / DELETE | `/alert-rules/{id}` | 🛠 | |
 | GET / POST | `/automations` | 👁 / 🛠 | `{name, description?, enabled, definition: {trigger, conditions, actions}, min_interval_seconds}` |
 | POST | `/automations/validate` | 🛠 | `{valid, errors}` |
@@ -120,7 +126,7 @@ Unités converties vers l'unité canonique : °F/K → °C, kW → W, kWh/MWh �
 }
 ```
 
-Déclencheurs : `measurement` (sur front montant), `schedule` (`at` HH:MM, `days` 1–7), `interval` (`minutes`), `alert` (`kind?`). Conditions : `measurement` (mesure récente uniquement), `time_between`, `weather` (`temperature, apparent_temperature, humidity, wind_speed, wind_gusts, precipitation`), `sensor_fresh`. Actions : `notify`, `log_event`, `device_command` (volets ; bloquée par l'arrêt d'urgence), `delay` (≤ 1 h au total).
+Déclencheurs : `measurement` (sur front montant), `schedule` (`at` HH:MM, `days` 1–7), `interval` (`minutes`), `alert` (`kind?`). Conditions : `measurement` (mesure récente uniquement), `time_between`, `weather` (`temperature, apparent_temperature, humidity, wind_speed, wind_gusts, precipitation`), `sensor_fresh`. Actions : `notify` (interface et notifications push), `log_event`, `device_command` (volets ; bloquée par l'arrêt d'urgence), `delay` (≤ 1 h au total), `record_camera` (`camera_id`, `seconds?` de 10 à 1800).
 
 ## Temps réel : `GET /ws` (WebSocket)
 
@@ -134,8 +140,9 @@ Authentifié par le cookie de session, origine contrôlée, session revérifiée
 | `mqtt_status` | état MQTT complet |
 | `event` | événement du journal |
 | `alert` | `{action: raised\|resolved\|acknowledged, alert}` |
-| `notification` | `{title, message, severity, alert_id, ts}` |
-| `camera_status` | `{camera_id, status}` |
+| `notification` | `{kind, title, message, severity, alert_id, ts}` |
+| `camera_status` | `{camera_id, status}` (`status.recording_until` pendant un enregistrement) |
+| `recording` | `{action: started\|extended\|finished, …}` |
 | `device_state`, `device_command` | état rapporté / commande |
 | `weather`, `automation_run`, `config_changed` | signaux d'actualisation |
 | `lagged` | `{skipped}` : client trop lent, recharger les données |

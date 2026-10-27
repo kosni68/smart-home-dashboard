@@ -20,6 +20,7 @@ const RANGES: { value: HistoryRange; label: string }[] = [
 export function TemperaturesPage() {
   const sensors = useQuery({ queryKey: keys.sensors, queryFn: api.sensors, refetchInterval: 60_000 });
   const settings = useQuery({ queryKey: keys.settings, queryFn: api.settings, staleTime: 60_000 });
+  const extremes = useQuery({ queryKey: keys.extremes('temperature'), queryFn: () => api.extremes('temperature'), staleTime: 60_000, refetchInterval: 300_000 });
   const [range, setRange] = useState<HistoryRange>('24h');
   const [kind, setKind] = useState('temperature');
   const [room, setRoom] = useState('all');
@@ -56,7 +57,13 @@ export function TemperaturesPage() {
         <div className="flex flex-col gap-5">
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
             {visible.map((s) => (
-              <SensorCard key={s.device_id} sensor={s} temperatureUnit={unit} showHumidity={settings.data?.general?.show_humidity ?? true} />
+              <SensorCard
+                key={s.device_id}
+                sensor={s}
+                temperatureUnit={unit}
+                showHumidity={settings.data?.general?.show_humidity ?? true}
+                extremes={extremes.data?.items.find((e) => e.device_id === s.device_id)}
+              />
             ))}
           </div>
 

@@ -37,24 +37,29 @@ Documentation complémentaire : [référence de l'API](docs/api.md) · [guide de
 
 | Module | Contenu |
 |---|---|
-| Vue d'ensemble | Températures des pièces et extérieure, aperçu caméras, disponibilité des capteurs, état MQTT, météo, énergie, alertes actives, derniers événements, date d'actualisation |
+| Vue d'ensemble | Températures des pièces et extérieure (min/max du jour), conseil d'aération, aperçu caméras, disponibilité des capteurs, état MQTT, météo, énergie, alertes actives, derniers événements, date d'actualisation |
+| Mode kiosque | Page `/kiosk` pour tablette murale : grande horloge, météo, températures, conseil d'aération, alertes, caméra au choix ; plein écran, écran maintenu allumé, veille de nuit (réglages propres à chaque appareil) |
 | Caméras | Grille multi-flux (disposition configurable, nombre de flux simultanés limité), plein écran, reconnexion automatique, indicateur de connexion, sous-flux basse résolution pour la grille, transcodage H.264 optionnel |
-| Températures | Valeur actuelle, humidité, batterie, fraîcheur des données (récente / ancienne / hors ligne présumé / topic muet / message invalide), historique 24 h / 7 j / 30 j filtrable par pièce et par type de mesure, vue tableau |
+| Enregistrement | Vidéo sur événement (action de scénario ou bouton « Enregistrer »), prolongée si un nouvel événement survient, vérifiée à la fin ; relecture et téléchargement dans le navigateur ; conservation réglable. La caméra n'est sollicitée que pendant l'enregistrement |
+| Températures | Valeur actuelle, humidité, batterie, min/max du jour, fraîcheur des données (récente / ancienne / hors ligne présumé / topic muet / message invalide), historique 24 h / 7 j / 30 j avec bande min–max, filtrable par pièce et par type de mesure, vue tableau |
+| Aération | Pour chaque pièce : ouvrir, aérer brièvement ou garder fermé, d'après la température et l'**humidité absolue** intérieures et extérieures (capteur extérieur, à défaut météo), la pluie et le vent ; plages de confort réglables |
 | MQTT | Connexion au broker existant, reconnexion progressive avec gigue, file bornée, décodage configurable (nombre, champs JSON, détection stricte), page de diagnostic des messages reçus |
 | Historique | Persistance PostgreSQL par lots avec reprise sur erreur, agrégation horaire, rétention configurable |
 | Configuration | Caméras, MQTT (hôte, port, identifiants, test de connexion, filtres de découverte), pièces, équipements, liaisons topic → équipement, météo, énergie, rétention, notifications, sécurité, comptes |
 | Météo | Open-Meteo : conditions actuelles, ressenti, humidité, vent, rafales, précipitations, prévisions horaires et sur 7 jours, cache serveur |
-| Alertes | Règles configurables (capteur muet, température basse/haute, caméra indisponible, perte MQTT, erreur de stockage, anomalie de service), temporisation, déduplication, rappel optionnel, acquittement, historique |
+| Alertes | Règles configurables (capteur muet, température basse/haute, seuil sur n'importe quelle mesure — batterie faible, humidité, CO₂…, caméra indisponible, perte MQTT, erreur de stockage, anomalie de service), hystérésis, temporisation, déduplication, rappel optionnel, acquittement, historique |
+| Notifications | Interface web et **notifications push** sur le téléphone via ntfy (ntfy.sh ou auto-hébergé), Gotify ou un bot Telegram : gravité minimale, résolutions, envoi de test, jeton chiffré |
+| Énergie | Coût de l'électricité (base ou heures pleines/creuses, revente du surplus) et prévision de production photovoltaïque d'après l'irradiance prévue sur le plan des panneaux |
 | Journal | Événements filtrables (catégorie, gravité, équipement, période, texte), paginés, rétention configurable |
-| Scénarios | Déclencheurs (seuil de mesure, horaire, intervalle, alerte), conditions (mesure, plage horaire, météo), actions (notification, journal, délai, commande de volet), validation avant activation, anti-boucle, plafond d'exécutions, **arrêt d'urgence** |
+| Scénarios | Déclencheurs (seuil de mesure, horaire, intervalle, alerte), conditions (mesure, plage horaire, météo), actions (notification, journal, délai, commande de volet, enregistrement vidéo), validation avant activation, anti-boucle, plafond d'exécutions, **arrêt d'urgence** |
 | Santé | API, PostgreSQL, MQTT, passerelle vidéo, enregistrement des mesures, dernière réception par capteur et par topic, caméras, erreurs récentes, version |
 | Sécurité | Comptes admin/lecteur, sessions révocables, limitation des tentatives, protection CSRF, contrôle d'accès aux flux vidéo, secrets chiffrés, protection SSRF |
 
 ### Prêtes mais en attente de matériel
 
 - **Volets roulants** : abstraction complète (capacités, topics de commande et de retour d'état, formats, délais de confirmation, anti-rebond). Aucun topic ni payload n'est présumé : à renseigner quand le matériel sera connu.
-- **Photovoltaïque et énergie** : rôles (production, consommation, import, injection, compteurs cumulés) associables à n'importe quelle mesure ; affichage « En attente de configuration » tant qu'aucune source n'est raccordée.
-- **Notifications e-mail** : interface `Notifier` prévue, adaptateur non implémenté.
+- **Photovoltaïque et énergie** : rôles (production, consommation, import, injection, compteurs cumulés) associables à n'importe quelle mesure ; affichage « En attente de configuration » tant qu'aucune source n'est raccordée. La prévision de production et le tarif sont utilisables dès maintenant ; le coût réel nécessite un compteur cumulé.
+- **Notifications e-mail** : interface `Notifier` prévue, adaptateur non implémenté (les notifications push sont disponibles).
 
 Aucune donnée fictive n'est affichée en fonctionnement normal (pas de mode démonstration).
 
@@ -230,7 +235,7 @@ WebRTC a besoin que le navigateur joigne MediaMTX directement en UDP : définiss
 | `8080` (`HTTP_PORT`) | TCP | Interface, API, WebSocket, flux relayés | réseau local uniquement |
 | `8189` (`WEBRTC_PORT`) | UDP + TCP | Transport média WebRTC | réseau local uniquement |
 
-PostgreSQL (5432), l'API MediaMTX (9997), RTSP interne (8554), WebRTC HTTP (8889) et HLS (8888) **ne sont pas publiés**. N'exposez ni le broker MQTT, ni les caméras, ni ces ports à Internet. Exemple avec `ufw` :
+PostgreSQL (5432), l'API MediaMTX (9997), RTSP interne (8554), WebRTC HTTP (8889), HLS (8888) et la relecture des enregistrements (9996) **ne sont pas publiés**. N'exposez ni le broker MQTT, ni les caméras, ni ces ports à Internet. Exemple avec `ufw` :
 
 ```bash
 sudo ufw allow from 192.168.1.0/24 to any port 8080 proto tcp
@@ -269,6 +274,7 @@ Points de santé : `GET /health` (processus vivant) et `GET /ready` (base de don
 - Les sauvegardes (format `pg_dump` personnalisé) vont dans `backups/`, ignoré par Git. Elles contiennent l'historique domestique : conservez-les en lieu sûr.
 - Une restauration nécessite la **même `APP_SECRET_KEY`** pour relire les secrets chiffrés (mots de passe MQTT/RTSP saisis dans l'interface). Conservez cette clé avec vos sauvegardes, séparément.
 - La mise à jour sauvegarde d'abord, reconstruit les images et redémarre. Le volume `postgres-data` est conservé et les migrations s'appliquent automatiquement.
+- Les vidéos enregistrées sont dans le volume `recordings` (supprimées automatiquement après la durée de conservation réglée). Elles ne font pas partie des sauvegardes de la base.
 
 Exemple de sauvegarde quotidienne (crontab) : `0 3 * * * cd /opt/smart-home-dashboard && ./deploy/scripts/backup.sh`.
 
@@ -342,7 +348,9 @@ Développement sans Rust installé, voir [docs/developpement.md](docs/developpem
 - **Lecture H.265 dans le navigateur** : selon le navigateur ; transcodage H.264 disponible et vérifié (lecture WebRTC de bout en bout constatée avec le transcodage activé).
 - **Volets roulants** : topics, payloads et retours d'état inconnus, donc rien n'est présumé. Les commandes ne sont considérées exécutées qu'après un retour d'état cohérent.
 - **Photovoltaïque** : aucune source identifiée ; adaptateur MQTT opérationnel via les rôles d'énergie. Les API fabricants restent à développer selon le matériel choisi.
-- **Notifications** : interface web uniquement ; l'adaptateur e-mail est prévu mais non implémenté.
+- **Notifications** : interface web et push (ntfy, Gotify, Telegram) ; l'adaptateur e-mail est prévu mais non implémenté. Les services push publics (ntfy.sh, Telegram) reçoivent le texte des alertes : utilisez un serveur ntfy/Gotify local pour que rien ne quitte le domicile.
+- **Enregistrement vidéo** : pas de pré-enregistrement (la vidéo commence au déclenchement, après la connexion à la caméra) ; même codec que le flux en direct (H.265 lisible selon le navigateur, sinon téléchargement ou transcodage H.264). Pas de détection de mouvement intégrée : le déclenchement vient des scénarios.
+- **Coût de l'électricité** : estimation TTC hors abonnement, répartition heures pleines / creuses à l'heure près ; Tempo non pris en charge.
 - **Audio** : le G.711 de la caméra est transmis en WebRTC sans transcodage. En HLS, il n'est disponible qu'avec le transcodage (Opus).
 - **Protection DNS rebinding** : les noms d'hôte sont résolus et vérifiés lors de l'enregistrement et des tests ; préférez des adresses IP pour les caméras.
 - **Interface en HTTP** sur le réseau local par défaut : HTTPS via un reverse proxy si nécessaire.

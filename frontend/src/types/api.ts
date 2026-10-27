@@ -121,6 +121,62 @@ export interface HistoryResponse {
   series: HistorySeries[];
 }
 
+export interface Extremes {
+  device_id: Uuid;
+  min: number;
+  min_ts: IsoDate;
+  max: number;
+  max_ts: IsoDate;
+  count: number;
+}
+
+export interface ExtremesResponse {
+  kind: string;
+  from: IsoDate;
+  to: IsoDate;
+  items: Extremes[];
+}
+
+// --- Confort et aération -------------------------------------------------------
+
+export interface AirState {
+  temperature: number;
+  humidity: number | null;
+  absolute_humidity: number | null;
+  dew_point: number | null;
+}
+
+export type Verdict = 'open' | 'brief' | 'closed' | 'neutral';
+
+export interface Advice {
+  verdict: Verdict;
+  summary: string;
+  pros: string[];
+  cons: string[];
+}
+
+export interface RoomAdvice {
+  device_id: Uuid;
+  name: string;
+  room_name: string | null;
+  indoor: AirState;
+  advice: Advice;
+}
+
+export interface ComfortSettings {
+  temperature_min: number;
+  temperature_max: number;
+  humidity_min: number;
+  humidity_max: number;
+}
+
+export interface ComfortReport {
+  settings: ComfortSettings;
+  outdoor: { source: 'sensor' | 'weather'; air: AirState; raining: boolean; wind_gusts: number | null } | null;
+  rooms: RoomAdvice[];
+  reason: string | null;
+}
+
 // --- MQTT -------------------------------------------------------------------
 
 export type MqttState = 'disabled' | 'not_configured' | 'connecting' | 'connected' | 'disconnected' | 'auth_failed';
@@ -355,6 +411,8 @@ export interface CameraStatus {
   source_tracks?: string[];
   readers: number;
   message: string | null;
+  /** Fin prévue de l'enregistrement en cours. */
+  recording_until?: IsoDate | null;
 }
 
 export interface CameraView {
@@ -399,6 +457,19 @@ export interface ProbeResult {
   message: string;
 }
 
+export interface RecordingRow {
+  id: Uuid;
+  camera_id: Uuid | null;
+  path_name: string;
+  started_at: IsoDate;
+  ends_at: IsoDate;
+  stopped_at: IsoDate | null;
+  status: 'recording' | 'completed' | 'failed' | 'interrupted';
+  reason: string;
+  source: string;
+  error: string | null;
+}
+
 export interface GatewayStatus {
   enabled: boolean;
   reachable: boolean;
@@ -441,6 +512,8 @@ export type AlertKind =
   | 'sensor_stale'
   | 'temperature_low'
   | 'temperature_high'
+  | 'measurement_low'
+  | 'measurement_high'
   | 'camera_down'
   | 'mqtt_down'
   | 'storage_error'
@@ -474,6 +547,10 @@ export interface AlertRule {
   device_id: Uuid | null;
   camera_id: Uuid | null;
   threshold: number | null;
+  /** Type de mesure surveillé (measurement_low / measurement_high). */
+  measurement_kind: string | null;
+  /** Marge de retour à la normale. */
+  hysteresis: number | null;
   delay_seconds: number;
   severity: Exclude<Severity, 'debug'>;
   renotify_after_seconds: number;
@@ -484,6 +561,7 @@ export interface AlertRule {
 export type AlertRuleInput = Omit<AlertRule, 'id' | 'created_at' | 'updated_at'>;
 
 export interface NotificationMessage {
+  kind?: 'alert' | 'reminder' | 'resolved' | 'automation';
   title: string;
   message: string;
   severity: Severity;
@@ -511,7 +589,8 @@ export type Action =
   | { type: 'notify'; severity: Severity; message: string }
   | { type: 'log_event'; message: string }
   | { type: 'device_command'; device_id: Uuid; command: ShutterCommand; value?: number | null }
-  | { type: 'delay'; seconds: number };
+  | { type: 'delay'; seconds: number }
+  | { type: 'record_camera'; camera_id: Uuid; seconds?: number | null };
 
 export interface AutomationDefinition {
   trigger: Trigger;
@@ -572,6 +651,8 @@ export interface HourlyPoint {
   precipitation: number | null;
   weather_code: number | null;
   wind_speed: number | null;
+  /** Irradiance sur le plan des panneaux (W/m²). */
+  irradiance?: number | null;
 }
 
 export interface DailyPoint {
@@ -585,6 +666,8 @@ export interface DailyPoint {
   wind_gusts_max: number | null;
   sunrise: string | null;
   sunset: string | null;
+  /** Énergie solaire reçue sur le plan des panneaux (Wh/m²). */
+  solar_irradiation?: number | null;
 }
 
 export interface WeatherSnapshot {
@@ -642,12 +725,60 @@ export interface RoleValue {
   freshness: Freshness;
 }
 
+export type TariffMode = 'none' | 'base' | 'peak_offpeak';
+
+export interface TariffSettings {
+  mode: TariffMode;
+  base_price: number | null;
+  peak_price: number | null;
+  offpeak_price: number | null;
+  offpeak_hours: { start: string; end: string }[];
+  export_price: number | null;
+}
+
+export interface PvSystem {
+  peak_power_kw: number | null;
+  tilt: number;
+  azimuth: number;
+  performance_ratio: number;
+}
+
+export interface EnergySettings {
+  roles: EnergyRoles;
+  tariff: TariffSettings;
+  pv_system: PvSystem;
+}
+
+export interface CostBreakdown {
+  energy_wh: number;
+  peak_wh: number;
+  offpeak_wh: number;
+  cost: number;
+}
+
+export interface PvForecast {
+  peak_power_kw: number;
+  days: { date: string; energy_wh: number }[];
+  hourly: { time: string; power_w: number }[];
+}
+
 export interface EnergySummary {
   configured: boolean;
   roles: EnergyRoles;
   current: RoleValue[];
   today: { pv_wh: number | null; consumption_wh: number | null; grid_import_wh: number | null; grid_export_wh: number | null };
   self_consumption: { rate: number | null; self_consumed_wh: number | null; reason: string | null };
+  tariff_mode?: TariffMode;
+  cost?: {
+    mode: TariffMode;
+    basis: 'grid_import' | 'consumption';
+    today: CostBreakdown;
+    month: CostBreakdown;
+    export_today: number | null;
+    export_month: number | null;
+  } | null;
+  cost_reason?: string | null;
+  pv_forecast?: PvForecast | null;
 }
 
 export interface EnergyHistory {
@@ -689,6 +820,9 @@ export interface RetentionSettings {
 export interface CameraDisplaySettings {
   layout: 'auto' | '1' | '2' | '3' | '4';
   max_simultaneous_streams: number;
+  recording_enabled: boolean;
+  recording_retention_days: number;
+  recording_default_seconds: number;
 }
 
 export interface MqttSettings {
@@ -709,10 +843,31 @@ export interface SecuritySettings {
   device_commands_enabled: boolean;
 }
 
+export type PushProvider = 'ntfy' | 'gotify' | 'telegram';
+
+export interface PushSettings {
+  enabled: boolean;
+  provider: PushProvider;
+  server_url: string | null;
+  topic: string | null;
+  chat_id: string | null;
+  min_severity: Severity;
+  send_resolved: boolean;
+}
+
+export interface PushStatus {
+  sent: number;
+  failed: number;
+  last_success_at: IsoDate | null;
+  last_error: string | null;
+  last_error_at: IsoDate | null;
+}
+
 export interface NotificationSettings {
   ui_enabled: boolean;
   ui_min_severity: Severity;
   email_enabled: boolean;
+  push: PushSettings;
 }
 
 export interface AutomationSettings {
@@ -729,7 +884,8 @@ export interface Settings {
   security: SecuritySettings;
   notifications: NotificationSettings;
   automation: AutomationSettings;
-  energy: { roles: EnergyRoles };
+  energy: EnergySettings;
+  comfort: ComfortSettings;
 }
 
 export interface SettingsResponse extends Partial<Settings> {
@@ -738,6 +894,8 @@ export interface SettingsResponse extends Partial<Settings> {
     allowed_networks?: string[];
     cookie_secure?: boolean;
     gateway_enabled?: boolean;
+    push_token_set?: boolean;
+    push_status?: PushStatus;
   };
 }
 

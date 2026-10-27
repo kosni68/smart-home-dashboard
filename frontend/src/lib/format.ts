@@ -23,6 +23,12 @@ export function formatPower(watts: number | null | undefined): string {
   return Math.abs(watts) >= 1000 ? `${formatNumber(watts / 1000, 2)} kW` : `${formatNumber(watts, 0)} W`;
 }
 
+/** Montant en euros (« 1,23 € »). */
+export function formatEuro(value: number | null | undefined): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) return '—';
+  return value.toLocaleString(LOCALE, { style: 'currency', currency: 'EUR', minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
 /** Énergie : Wh sous 1 kWh, kWh au-delà. */
 export function formatEnergy(wh: number | null | undefined): string {
   if (wh === null || wh === undefined || !Number.isFinite(wh)) return '—';

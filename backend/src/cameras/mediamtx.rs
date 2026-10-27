@@ -4,20 +4,40 @@
 //! et éventuellement `cam-xxxxxxxxxxxx-sub` (flux secondaire pour la grille).
 //! En mode transcodage, la source est publiée sur `…-src` et FFmpeg (à la
 //! demande uniquement) republie un flux H.264 sur le chemin consulté.
+//!
+//! Enregistrement sur événement : le chemin `…-rec` lit le flux principal via
+//! le serveur RTSP interne et l'enregistre. Il reste en veille (« à la
+//! demande », sans lecteur) et n'est activé que pendant un événement : la
+//! caméra n'est donc sollicitée que pendant l'enregistrement, et les lecteurs
+//! du flux en direct ne sont pas perturbés.
 
 use std::time::Duration;
 
-use serde::Serialize;
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::config::{MediaMtxConfig, Secret};
+
+/// Port du serveur RTSP interne de MediaMTX (`rtspAddress` de mediamtx.yml).
+pub const INTERNAL_RTSP_PORT: u16 = 8554;
+/// Dossier des enregistrements dans le conteneur MediaMTX (volume dédié).
+pub const RECORD_PATH: &str = "/recordings/%path/%Y-%m-%d_%H-%M-%S-%f";
 
 #[derive(Clone)]
 pub struct MediaMtxClient {
     http: reqwest::Client,
     base: String,
+    playback_base: String,
     user: Option<String>,
     password: Option<Secret>,
+}
+
+/// Plage enregistrée renvoyée par le serveur de relecture.
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+pub struct RecordedSpan {
+    pub start: DateTime<Utc>,
+    pub duration: f64,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -40,9 +60,30 @@ impl MediaMtxClient {
         Self {
             http,
             base: cfg.api_url.trim_end_matches('/').to_string(),
+            playback_base: cfg.playback_url.trim_end_matches('/').to_string(),
             user: cfg.api_user.clone(),
             password: cfg.api_password.clone(),
         }
+    }
+
+    /// Plages enregistrées d'un chemin sur une période (serveur de relecture).
+    pub async fn recorded_spans(
+        &self,
+        path: &str,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+    ) -> Result<Vec<RecordedSpan>, String> {
+        let req = self.http.get(format!("{}/list", self.playback_base)).query(&[
+            ("path", path.to_string()),
+            ("start", from.to_rfc3339()),
+            ("end", to.to_rfc3339()),
+        ]);
+        let resp = self.send(req).await?;
+        // 404 : aucun enregistrement sur la période.
+        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(Vec::new());
+        }
+        Self::check(resp).await?.json().await.map_err(|e| e.to_string())
     }
 
     fn request(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
@@ -261,6 +302,18 @@ fn stream_specs(path: &str, url: &str, transcode: Transcode, always_on: bool, is
     }
 }
 
+/// Enregistrement sur événement d'une caméra.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RecordingSpec {
+    /// Enregistrement en cours : la source du chemin `…-rec` est démarrée.
+    pub active: bool,
+    pub retention_days: u32,
+}
+
+pub fn recording_path(path_name: &str) -> String {
+    format!("{path_name}-rec")
+}
+
 /// Chemins MediaMTX d'une caméra (URL contenant les identifiants éventuels).
 pub fn build_path_specs(
     path_name: &str,
@@ -268,10 +321,29 @@ pub fn build_path_specs(
     sub_url: Option<&str>,
     transcode: Transcode,
     always_on: bool,
+    recording: Option<RecordingSpec>,
 ) -> Vec<PathSpec> {
     let mut specs = stream_specs(path_name, main_url, transcode, always_on, false);
     if let Some(sub) = sub_url {
         specs.extend(stream_specs(&format!("{path_name}-sub"), sub, transcode, false, true));
+    }
+    if let Some(rec) = recording {
+        // Même flux que le direct (H.264 si transcodé) : relecture dans le navigateur.
+        specs.push(PathSpec {
+            name: recording_path(path_name),
+            conf: json!({
+                "source": format!("rtsp://127.0.0.1:{INTERNAL_RTSP_PORT}/{path_name}"),
+                "rtspTransport": "tcp",
+                "sourceOnDemand": !rec.active,
+                "sourceOnDemandStartTimeout": "20s",
+                "sourceOnDemandCloseAfter": "5s",
+                "record": true,
+                "recordPath": RECORD_PATH,
+                "recordFormat": "fmp4",
+                // Format renvoyé tel quel par MediaMTX (comparaison stable).
+                "recordDeleteAfter": format!("{}d", rec.retention_days),
+            }),
+        });
     }
     specs
 }
@@ -295,6 +367,7 @@ mod tests {
             None,
             Transcode::None,
             false,
+            None,
         );
         assert_eq!(specs.len(), 1);
         assert_eq!(specs[0].conf["source"], "rtsp://192.168.1.196:554/stream1");
@@ -310,6 +383,7 @@ mod tests {
             Some("rtsp://h/stream2"),
             Transcode::None,
             true,
+            None,
         );
         assert_eq!(specs.len(), 2);
         assert_eq!(specs[0].conf["sourceOnDemand"], false);
@@ -319,7 +393,7 @@ mod tests {
 
     #[test]
     fn transcoding_publishes_h264_on_view_path() {
-        let specs = build_path_specs("cam-abc", "rtsp://h/stream1", None, Transcode::H264p720, false);
+        let specs = build_path_specs("cam-abc", "rtsp://h/stream1", None, Transcode::H264p720, false, None);
         assert_eq!(specs.len(), 2);
         assert_eq!(specs[0].name, "cam-abc-src");
         let cmd = specs[1].conf["runOnDemand"].as_str().unwrap();
@@ -327,6 +401,42 @@ mod tests {
         assert!(cmd.contains("libx264"));
         assert!(cmd.contains("scale=-2:720"));
         assert!(cmd.ends_with("$MTX_PATH"));
+    }
+
+    #[test]
+    fn recording_path_reads_the_live_view_only_during_events() {
+        let idle = RecordingSpec {
+            active: false,
+            retention_days: 7,
+        };
+        let specs = build_path_specs("cam-abc", "rtsp://h/s", None, Transcode::H264p720, false, Some(idle));
+        let rec = specs.iter().find(|s| s.name == "cam-abc-rec").unwrap();
+        assert_eq!(
+            rec.conf["source"], "rtsp://127.0.0.1:8554/cam-abc",
+            "flux H.264 transcodé"
+        );
+        assert_eq!(rec.conf["sourceOnDemand"], true, "en veille hors événement");
+        assert_eq!(rec.conf["record"], true);
+        assert_eq!(rec.conf["recordDeleteAfter"], "7d");
+        let active = build_path_specs(
+            "cam-abc",
+            "rtsp://h/s",
+            None,
+            Transcode::None,
+            false,
+            Some(RecordingSpec { active: true, ..idle }),
+        );
+        assert_eq!(active.last().unwrap().conf["sourceOnDemand"], false);
+    }
+
+    #[test]
+    fn recorded_spans_are_parsed() {
+        let spans: Vec<RecordedSpan> = serde_json::from_str(
+            r#"[{"start":"2026-10-27T13:56:21.372461Z","duration":12.199,"url":"http://x/get?path=a"}]"#,
+        )
+        .unwrap();
+        assert_eq!(spans[0].duration, 12.199);
+        assert!(spans[0].start.to_rfc3339().starts_with("2026-10-27T13:56:21.372461"));
     }
 
     #[test]

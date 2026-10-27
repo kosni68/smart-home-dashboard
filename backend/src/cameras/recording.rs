@@ -1,0 +1,374 @@
+//! Enregistrement vidéo sur événement (scénario, bouton « Enregistrer »).
+//!
+//! Un enregistrement active le chemin `…-rec` de la caméra pendant la durée
+//! demandée (voir [`super::mediamtx`]). Un nouvel événement pendant un
+//! enregistrement le prolonge au lieu d'en créer un second. À la fin, la
+//! présence effective de vidéo est vérifiée auprès du serveur de relecture.
+//! Il n'y a pas de pré-enregistrement : la vidéo commence au déclenchement,
+//! après le temps de connexion à la caméra (quelques secondes).
+
+use std::{collections::HashSet, time::Duration};
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use sqlx::{FromRow, PgPool};
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+use super::{get_camera, mediamtx::recording_path};
+use crate::{
+    error::{AppError, AppResult},
+    events::{Category, NewEvent, Page, Severity},
+    settings::MAX_RECORDING_SECONDS,
+    state::AppState,
+    storage::describe_db_error,
+};
+
+pub const MIN_RECORDING_SECONDS: u32 = 10;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActiveRecording {
+    pub id: Uuid,
+    pub started_at: DateTime<Utc>,
+    pub until: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct RecordingRow {
+    pub id: Uuid,
+    pub camera_id: Option<Uuid>,
+    /// Chemin de relecture (MediaMTX).
+    pub path_name: String,
+    pub started_at: DateTime<Utc>,
+    pub ends_at: DateTime<Utc>,
+    pub stopped_at: Option<DateTime<Utc>>,
+    pub status: String,
+    pub reason: String,
+    pub source: String,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct RecordInput {
+    #[serde(default)]
+    pub seconds: Option<u32>,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+const COLUMNS: &str = "id, camera_id, path_name, started_at, ends_at, stopped_at, status, reason, source, error";
+
+/// Durée effective : valeur demandée (ou par défaut) bornée.
+pub fn clamp_seconds(requested: Option<u32>, default: u32) -> u32 {
+    requested
+        .unwrap_or(default)
+        .clamp(MIN_RECORDING_SECONDS, MAX_RECORDING_SECONDS)
+}
+
+/// Fin prolongée, plafonnée à la durée maximale depuis le début.
+pub fn extended_until(active: &ActiveRecording, requested_until: DateTime<Utc>) -> DateTime<Utc> {
+    let cap = active.started_at + chrono::Duration::seconds(MAX_RECORDING_SECONDS.into());
+    requested_until.max(active.until).min(cap)
+}
+
+fn publish_status(app: &AppState, camera_id: Uuid) {
+    app.hub.publish(
+        "camera_status",
+        &json!({ "camera_id": camera_id, "status": app.cameras.status(camera_id) }),
+    );
+}
+
+/// Démarre (ou prolonge) l'enregistrement d'une caméra.
+pub async fn start(
+    app: &AppState,
+    camera_id: Uuid,
+    seconds: Option<u32>,
+    reason: &str,
+    source: &str,
+) -> AppResult<RecordingRow> {
+    let settings = app.settings.get().cameras;
+    if !settings.recording_enabled {
+        return Err(AppError::Conflict(
+            "l'enregistrement vidéo est désactivé (Configuration › Caméras)".into(),
+        ));
+    }
+    if app.cameras.client.is_none() {
+        return Err(AppError::Unavailable("passerelle vidéo désactivée".into()));
+    }
+    let cam = get_camera(&app.db, camera_id)
+        .await?
+        .ok_or_else(|| AppError::not_found("caméra"))?;
+    if !cam.enabled {
+        return Err(AppError::Conflict("caméra désactivée".into()));
+    }
+    let reason: String = reason.trim().chars().take(200).collect();
+    let reason = if reason.is_empty() {
+        "Enregistrement".to_string()
+    } else {
+        reason
+    };
+    let now = Utc::now();
+    let seconds = clamp_seconds(seconds, settings.recording_default_seconds);
+    let requested_until = now + chrono::Duration::seconds(seconds.into());
+
+    // Réservation sous verrou : deux événements simultanés ne créent qu'un enregistrement.
+    let (active, extended) = {
+        let mut map = app.cameras.recordings.lock().expect("verrou enregistrements");
+        match map.get_mut(&camera_id) {
+            Some(active) => {
+                active.until = extended_until(active, requested_until);
+                (*active, true)
+            }
+            None => {
+                let active = ActiveRecording {
+                    id: Uuid::new_v4(),
+                    started_at: now,
+                    until: requested_until,
+                };
+                map.insert(camera_id, active);
+                (active, false)
+            }
+        }
+    };
+
+    let row: Result<RecordingRow, sqlx::Error> = if extended {
+        sqlx::query_as(&format!(
+            "UPDATE recordings SET ends_at = $2 WHERE id = $1 RETURNING {COLUMNS}"
+        ))
+        .bind(active.id)
+        .bind(active.until)
+        .fetch_one(&app.db)
+        .await
+    } else {
+        sqlx::query_as(&format!(
+            "INSERT INTO recordings (id, camera_id, path_name, started_at, ends_at, status, reason, source)
+             VALUES ($1, $2, $3, $4, $5, 'recording', $6, $7) RETURNING {COLUMNS}"
+        ))
+        .bind(active.id)
+        .bind(camera_id)
+        .bind(recording_path(&cam.path_name))
+        .bind(active.started_at)
+        .bind(active.until)
+        .bind(&reason)
+        .bind(source)
+        .fetch_one(&app.db)
+        .await
+    };
+    let row = match row {
+        Ok(r) => r,
+        Err(e) => {
+            if !extended {
+                app.cameras
+                    .recordings
+                    .lock()
+                    .expect("verrou enregistrements")
+                    .remove(&camera_id);
+            }
+            return Err(e.into());
+        }
+    };
+
+    if !extended {
+        app.cameras.request_sync();
+        app.events.emit(
+            NewEvent::new(
+                Category::Camera,
+                Severity::Info,
+                source,
+                format!("Enregistrement de « {} » démarré ({seconds} s) : {reason}", cam.name),
+            )
+            .camera(camera_id),
+        );
+    }
+    publish_status(app, camera_id);
+    app.hub.publish(
+        "recording",
+        &json!({ "action": if extended { "extended" } else { "started" }, "recording": row }),
+    );
+    Ok(row)
+}
+
+/// Arrête l'enregistrement en cours (il sera finalisé par la tâche de fond).
+pub fn stop(app: &AppState, camera_id: Uuid) -> AppResult<()> {
+    let mut map = app.cameras.recordings.lock().expect("verrou enregistrements");
+    let active = map
+        .get_mut(&camera_id)
+        .ok_or_else(|| AppError::Conflict("aucun enregistrement en cours pour cette caméra".into()))?;
+    active.until = Utc::now();
+    Ok(())
+}
+
+pub async fn list(
+    db: &PgPool,
+    camera_id: Option<Uuid>,
+    limit: i64,
+    offset: i64,
+) -> Result<Page<RecordingRow>, sqlx::Error> {
+    let limit = limit.clamp(1, 100);
+    let offset = offset.max(0);
+    let mut items: Vec<RecordingRow> = sqlx::query_as(&format!(
+        "SELECT {COLUMNS} FROM recordings WHERE ($1::uuid IS NULL OR camera_id = $1)
+         ORDER BY started_at DESC LIMIT $2 OFFSET $3"
+    ))
+    .bind(camera_id)
+    .bind(limit + 1)
+    .bind(offset)
+    .fetch_all(db)
+    .await?;
+    let has_more = items.len() as i64 > limit;
+    items.truncate(limit as usize);
+    Ok(Page {
+        items,
+        limit,
+        offset,
+        has_more,
+    })
+}
+
+/// Vérifie la présence de vidéo puis clôt l'enregistrement en base.
+async fn finalize(app: AppState, camera_id: Uuid, active: ActiveRecording, stopped_at: DateTime<Utc>) {
+    // Laisse la passerelle clore le dernier segment.
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let path: Option<String> = sqlx::query_scalar("SELECT path_name FROM recordings WHERE id = $1")
+        .bind(active.id)
+        .fetch_optional(&app.db)
+        .await
+        .ok()
+        .flatten();
+    let verdict = match (&app.cameras.client, path) {
+        (Some(client), Some(path)) => match client
+            .recorded_spans(
+                &path,
+                active.started_at - chrono::Duration::seconds(5),
+                stopped_at + chrono::Duration::seconds(5),
+            )
+            .await
+        {
+            Ok(spans) if spans.iter().any(|s| s.duration > 0.5) => Ok(()),
+            Ok(_) => Err("aucune vidéo reçue (caméra injoignable ou flux indisponible)".to_string()),
+            Err(e) => Err(format!("vérification impossible : {e}")),
+        },
+        _ => Err("passerelle vidéo indisponible".into()),
+    };
+    let (status, error) = match &verdict {
+        Ok(()) => ("completed", None),
+        Err(e) => ("failed", Some(e.clone())),
+    };
+    let result = sqlx::query(
+        "UPDATE recordings SET status = $2, stopped_at = $3, ends_at = LEAST(ends_at, $3), error = $4 WHERE id = $1",
+    )
+    .bind(active.id)
+    .bind(status)
+    .bind(stopped_at)
+    .bind(&error)
+    .execute(&app.db)
+    .await;
+    if let Err(e) = result {
+        tracing::warn!(erreur = %describe_db_error(&e), "enregistrement non finalisé en base");
+    }
+    if let Some(error) = error {
+        app.events.emit(
+            NewEvent::new(
+                Category::Camera,
+                Severity::Warning,
+                "recording",
+                format!("Enregistrement vidéo en échec : {error}"),
+            )
+            .camera(camera_id),
+        );
+    }
+    app.hub.publish(
+        "recording",
+        &json!({ "action": "finished", "id": active.id, "camera_id": camera_id, "status": status }),
+    );
+}
+
+/// Arrête les enregistrements arrivés à échéance ; applique la rétention.
+pub async fn run_recording_watch(app: AppState, shutdown: CancellationToken) {
+    // Enregistrements interrompus par un redémarrage du backend.
+    if let Err(e) = sqlx::query(
+        "UPDATE recordings SET status = 'interrupted', stopped_at = COALESCE(stopped_at, now()),
+            error = 'interrompu par un redémarrage du service' WHERE status = 'recording'",
+    )
+    .execute(&app.db)
+    .await
+    {
+        tracing::warn!(erreur = %describe_db_error(&e), "reprise des enregistrements impossible");
+    }
+    let mut tick = tokio::time::interval(Duration::from_secs(1));
+    let mut last_purge = std::time::Instant::now() - Duration::from_secs(3600);
+    loop {
+        tokio::select! {
+            _ = tick.tick() => {}
+            _ = shutdown.cancelled() => return,
+        }
+        let now = Utc::now();
+        let disabled = !app.settings.get().cameras.recording_enabled;
+        let expired: Vec<(Uuid, ActiveRecording)> = {
+            let mut map = app.cameras.recordings.lock().expect("verrou enregistrements");
+            let ids: HashSet<Uuid> = map
+                .iter()
+                .filter(|(_, r)| disabled || r.until <= now)
+                .map(|(id, _)| *id)
+                .collect();
+            ids.into_iter()
+                .filter_map(|id| map.remove(&id).map(|r| (id, r)))
+                .collect()
+        };
+        if !expired.is_empty() {
+            app.cameras.request_sync();
+        }
+        for (camera_id, active) in expired {
+            publish_status(&app, camera_id);
+            tokio::spawn(finalize(app.clone(), camera_id, active, now));
+        }
+        if last_purge.elapsed() >= Duration::from_secs(3600) {
+            last_purge = std::time::Instant::now();
+            let days = i32::try_from(app.settings.get().cameras.recording_retention_days).unwrap_or(i32::MAX);
+            if let Err(e) = sqlx::query(
+                "DELETE FROM recordings WHERE status <> 'recording' AND started_at < now() - make_interval(days => $1)",
+            )
+            .bind(days)
+            .execute(&app.db)
+            .await
+            {
+                tracing::warn!(erreur = %describe_db_error(&e), "purge des enregistrements impossible");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn durations_are_bounded() {
+        assert_eq!(clamp_seconds(None, 60), 60);
+        assert_eq!(clamp_seconds(Some(1), 60), MIN_RECORDING_SECONDS);
+        assert_eq!(clamp_seconds(Some(99_999), 60), MAX_RECORDING_SECONDS);
+    }
+
+    #[test]
+    fn extension_never_shortens_and_is_capped() {
+        let t0 = Utc::now();
+        let active = ActiveRecording {
+            id: Uuid::new_v4(),
+            started_at: t0,
+            until: t0 + chrono::Duration::seconds(120),
+        };
+        assert_eq!(
+            extended_until(&active, t0 + chrono::Duration::seconds(60)),
+            active.until
+        );
+        assert_eq!(
+            extended_until(&active, t0 + chrono::Duration::seconds(300)),
+            t0 + chrono::Duration::seconds(300)
+        );
+        assert_eq!(
+            extended_until(&active, t0 + chrono::Duration::seconds(99_999)),
+            t0 + chrono::Duration::seconds(MAX_RECORDING_SECONDS.into())
+        );
+    }
+}

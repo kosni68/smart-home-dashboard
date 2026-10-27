@@ -42,6 +42,26 @@ pub struct HourlyPoint {
     pub precipitation: Option<f64>,
     pub weather_code: Option<i64>,
     pub wind_speed: Option<f64>,
+    /// Irradiance moyenne de l'heure écoulée sur le plan des panneaux (W/m²).
+    #[serde(default)]
+    pub irradiance: Option<f64>,
+}
+
+/// Orientation du plan sur lequel l'irradiance est demandée (panneaux
+/// photovoltaïques). Azimut : 0 = sud, -90 = est, 90 = ouest.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+pub struct SolarPlane {
+    pub tilt: f64,
+    pub azimuth: f64,
+}
+
+impl Default for SolarPlane {
+    fn default() -> Self {
+        Self {
+            tilt: 30.0,
+            azimuth: 0.0,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -56,6 +76,9 @@ pub struct DailyPoint {
     pub wind_gusts_max: Option<f64>,
     pub sunrise: Option<String>,
     pub sunset: Option<String>,
+    /// Énergie solaire reçue sur le plan des panneaux sur la journée (Wh/m²).
+    #[serde(default)]
+    pub solar_irradiation: Option<f64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -64,6 +87,9 @@ pub struct WeatherData {
     pub current: CurrentWeather,
     pub hourly: Vec<HourlyPoint>,
     pub daily: Vec<DailyPoint>,
+    /// Plan utilisé pour l'irradiance (nouvelle requête s'il change).
+    #[serde(default)]
+    pub solar_plane: Option<SolarPlane>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -92,7 +118,7 @@ pub struct WeatherStatus {
 pub trait WeatherProvider: Send + Sync {
     fn id(&self) -> &'static str;
     fn attribution(&self) -> &'static str;
-    fn fetch(&self, latitude: f64, longitude: f64) -> BoxFuture<'_, Result<WeatherData, String>>;
+    fn fetch(&self, latitude: f64, longitude: f64, plane: SolarPlane) -> BoxFuture<'_, Result<WeatherData, String>>;
 }
 
 pub struct OpenMeteo {
@@ -118,7 +144,7 @@ impl WeatherProvider for OpenMeteo {
         "Données météo : Open-Meteo.com (CC BY 4.0)"
     }
 
-    fn fetch(&self, latitude: f64, longitude: f64) -> BoxFuture<'_, Result<WeatherData, String>> {
+    fn fetch(&self, latitude: f64, longitude: f64, plane: SolarPlane) -> BoxFuture<'_, Result<WeatherData, String>> {
         Box::pin(async move {
             let url = format!("{}/v1/forecast", self.base);
             let resp = self
@@ -133,7 +159,14 @@ impl WeatherProvider for OpenMeteo {
                          wind_speed_10m,wind_gusts_10m,wind_direction_10m,is_day"
                             .into(),
                     ),
-                    ("hourly", "temperature_2m,precipitation_probability,precipitation,weather_code,wind_speed_10m".into()),
+                    (
+                        "hourly",
+                        "temperature_2m,precipitation_probability,precipitation,weather_code,wind_speed_10m,\
+                         global_tilted_irradiance"
+                            .into(),
+                    ),
+                    ("tilt", format!("{:.0}", plane.tilt)),
+                    ("azimuth", format!("{:.0}", plane.azimuth)),
                     (
                         "daily",
                         "weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max,\
@@ -156,7 +189,9 @@ impl WeatherProvider for OpenMeteo {
                 let reason = body.get("reason").and_then(Value::as_str).unwrap_or("erreur inconnue");
                 return Err(format!("fournisseur météo : {status} {reason}"));
             }
-            parse_open_meteo(&body)
+            let mut data = parse_open_meteo(&body)?;
+            data.solar_plane = Some(plane);
+            Ok(data)
         })
     }
 }
@@ -195,12 +230,21 @@ pub fn parse_open_meteo(body: &Value) -> Result<WeatherData, String> {
         is_day: current.get("is_day").and_then(Value::as_i64).map(|v| v == 1),
     };
     let mut hourly = Vec::new();
+    // Irradiation journalière (Wh/m²) : somme des moyennes horaires, heures passées comprises.
+    let mut irradiation: Vec<(String, f64)> = Vec::new();
     if let Some(h) = body.get("hourly") {
         let times = h.get("time").and_then(Value::as_array).cloned().unwrap_or_default();
         let now_hour = current.time.as_deref().map(|t| format!("{}:00", &t[..t.len().min(13)]));
         for (i, t) in times.iter().enumerate() {
             let Some(time) = t.as_str() else { continue };
-            if now_hour.as_deref().is_some_and(|n| time < n) {
+            let irradiance = arr_num(h, "global_tilted_irradiance", i);
+            if let (Some(g), Some(date)) = (irradiance, time.get(..10)) {
+                match irradiation.last_mut() {
+                    Some((d, sum)) if d == date => *sum += g.max(0.0),
+                    _ => irradiation.push((date.to_string(), g.max(0.0))),
+                }
+            }
+            if now_hour.as_deref().is_some_and(|n| time < n) || hourly.len() >= 48 {
                 continue;
             }
             hourly.push(HourlyPoint {
@@ -214,10 +258,8 @@ pub fn parse_open_meteo(body: &Value) -> Result<WeatherData, String> {
                     .and_then(|a| a.get(i))
                     .and_then(Value::as_i64),
                 wind_speed: arr_num(h, "wind_speed_10m", i),
+                irradiance,
             });
-            if hourly.len() >= 48 {
-                break;
-            }
         }
     }
     let mut daily = Vec::new();
@@ -240,6 +282,10 @@ pub fn parse_open_meteo(body: &Value) -> Result<WeatherData, String> {
                 wind_gusts_max: arr_num(d, "wind_gusts_10m_max", i),
                 sunrise: arr_str(d, "sunrise", i),
                 sunset: arr_str(d, "sunset", i),
+                solar_irradiation: irradiation
+                    .iter()
+                    .find(|(day, _)| day == date)
+                    .map(|(_, wh)| wh.round()),
             });
         }
     }
@@ -248,6 +294,7 @@ pub fn parse_open_meteo(body: &Value) -> Result<WeatherData, String> {
         current,
         hourly,
         daily,
+        solar_plane: None,
     })
 }
 
@@ -374,7 +421,8 @@ impl WeatherService {
     async fn fetch_and_store(&self, app: &AppState, location: WeatherLocation) {
         let now = Utc::now();
         self.status.write().expect("verrou météo").last_attempt_at = Some(now);
-        match self.provider.fetch(location.latitude, location.longitude).await {
+        let plane = app.settings.get().energy.pv_system.plane();
+        match self.provider.fetch(location.latitude, location.longitude, plane).await {
             Ok(data) => {
                 let snapshot = WeatherSnapshot {
                     provider: self.provider.id().into(),
@@ -439,8 +487,11 @@ pub async fn run_weather(app: AppState, shutdown: CancellationToken) {
                 longitude,
             };
             let snapshot = app.weather.snapshot();
+            let plane = app.settings.get().energy.pv_system.plane();
             let moved = snapshot.as_ref().is_none_or(|snap| {
-                (snap.location.latitude - latitude).abs() > 1e-4 || (snap.location.longitude - longitude).abs() > 1e-4
+                (snap.location.latitude - latitude).abs() > 1e-4
+                    || (snap.location.longitude - longitude).abs() > 1e-4
+                    || snap.data.solar_plane != Some(plane)
             });
             let age = snapshot
                 .as_ref()
@@ -488,7 +539,8 @@ mod tests {
                         "wind_direction_10m": 230, "is_day": 1},
             "hourly": {"time": ["2026-10-27T09:00", "2026-10-27T10:00", "2026-10-27T11:00"],
                        "temperature_2m": [11.0, 12.0, null], "precipitation_probability": [10, 20, 30],
-                       "precipitation": [0, 0.1, 0.4], "weather_code": [3, 61, 63], "wind_speed_10m": [10, 12, 15]},
+                       "precipitation": [0, 0.1, 0.4], "weather_code": [3, 61, 63], "wind_speed_10m": [10, 12, 15],
+                       "global_tilted_irradiance": [68.8, 196.7, 100.8]},
             "daily": {"time": ["2026-10-27"], "weather_code": [63], "temperature_2m_max": [14.1], "temperature_2m_min": [8.2],
                       "precipitation_sum": [4.5], "precipitation_probability_max": [80], "wind_speed_10m_max": [25],
                       "wind_gusts_10m_max": [48], "sunrise": ["2026-10-27T07:21"], "sunset": ["2026-10-27T17:39"]}
@@ -504,6 +556,12 @@ mod tests {
         );
         assert_eq!(data.daily[0].temperature_min, Some(8.2));
         assert_eq!(data.timezone.as_deref(), Some("Europe/Paris"));
+        assert_eq!(data.hourly[0].irradiance, Some(196.7));
+        assert_eq!(
+            data.daily[0].solar_irradiation,
+            Some(366.0),
+            "heures passées comprises dans le cumul journalier"
+        );
     }
 
     #[test]

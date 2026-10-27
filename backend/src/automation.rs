@@ -25,11 +25,13 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::{
-    alerts::{ALERT_KINDS, AlertRecord, Notification, dispatch},
+    alerts::{ALERT_KINDS, AlertRecord, Notification, NotificationKind, dispatch},
+    cameras::recording::{self, MIN_RECORDING_SECONDS},
     devices::shutter::{ShutterCapabilities, ShutterCommand},
     error::{AppError, AppResult, FieldError, Validator},
     events::{Category, NewEvent, Severity},
     sensors::{Freshness, compute_freshness, kinds::validate_kind_name},
+    settings::MAX_RECORDING_SECONDS,
     state::AppState,
 };
 
@@ -127,6 +129,12 @@ pub enum Action {
     Delay {
         seconds: u32,
     },
+    /// Enregistrement vidéo (durée par défaut des paramètres caméras si absente).
+    RecordCamera {
+        camera_id: Uuid,
+        #[serde(default)]
+        seconds: Option<u32>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -187,21 +195,24 @@ pub struct RunRow {
     pub error: Option<String>,
 }
 
-/// Informations nécessaires à la validation (équipements existants).
+/// Informations nécessaires à la validation (équipements et caméras existants).
 #[derive(Debug, Default)]
 pub struct ValidationContext {
     pub devices: HashMap<Uuid, (String, ShutterCapabilities)>,
+    pub cameras: HashSet<Uuid>,
 }
 
 pub async fn load_context(db: &PgPool) -> Result<ValidationContext, sqlx::Error> {
     let rows: Vec<(Uuid, String, Value)> = sqlx::query_as("SELECT id, kind, capabilities FROM devices")
         .fetch_all(db)
         .await?;
+    let cameras: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM cameras").fetch_all(db).await?;
     Ok(ValidationContext {
         devices: rows
             .into_iter()
             .map(|(id, kind, caps)| (id, (kind, serde_json::from_value(caps).unwrap_or_default())))
             .collect(),
+        cameras: cameras.into_iter().collect(),
     })
 }
 
@@ -338,6 +349,17 @@ pub fn validate_definition(def: &Definition, ctx: &ValidationContext) -> Vec<Fie
                     err(format!("{p}.seconds"), "entre 1 et 3600 secondes");
                 }
                 total_delay = total_delay.saturating_add(*seconds);
+            }
+            Action::RecordCamera { camera_id, seconds } => {
+                if !ctx.cameras.contains(camera_id) {
+                    err(format!("{p}.camera_id"), "caméra introuvable");
+                }
+                if seconds.is_some_and(|s| !(MIN_RECORDING_SECONDS..=MAX_RECORDING_SECONDS).contains(&s)) {
+                    err(
+                        format!("{p}.seconds"),
+                        &format!("entre {MIN_RECORDING_SECONDS} et {MAX_RECORDING_SECONDS} secondes"),
+                    );
+                }
             }
         }
     }
@@ -839,6 +861,7 @@ pub async fn execute(app: &AppState, rule_id: Uuid, name: &str, def: &Definition
                 dispatch(
                     app,
                     Notification {
+                        kind: NotificationKind::Automation,
                         title: name.to_string(),
                         message: message.clone(),
                         severity: *severity,
@@ -904,6 +927,18 @@ pub async fn execute(app: &AppState, rule_id: Uuid, name: &str, def: &Definition
                 tokio::time::sleep(Duration::from_secs((*seconds).into())).await;
                 results.push(json!({"action": "delay", "status": "ok"}));
             }
+            Action::RecordCamera { camera_id, seconds } => {
+                match recording::start(app, *camera_id, *seconds, &format!("Scénario « {name} »"), &source).await {
+                    Ok(row) => {
+                        ok += 1;
+                        results.push(json!({"action": "record_camera", "status": "ok", "recording_id": row.id}));
+                    }
+                    Err(e) => {
+                        failed += 1;
+                        results.push(json!({"action": "record_camera", "status": "failed", "error": e.to_string()}));
+                    }
+                }
+            }
         }
     }
     let status = match (ok, failed, blocked) {
@@ -944,7 +979,33 @@ mod tests {
                 .iter()
                 .map(|(id, k, c)| (*id, (k.to_string(), c.clone())))
                 .collect(),
+            cameras: HashSet::new(),
         }
+    }
+
+    #[test]
+    fn camera_recording_action_is_validated() {
+        let camera = Uuid::new_v4();
+        let mut ctx = ValidationContext::default();
+        ctx.cameras.insert(camera);
+        let mk = |camera_id, seconds| Definition {
+            trigger: Trigger::Alert { kind: None },
+            conditions: vec![],
+            actions: vec![Action::RecordCamera { camera_id, seconds }],
+        };
+        assert!(validate_definition(&mk(camera, None), &ctx).is_empty());
+        assert!(validate_definition(&mk(camera, Some(120)), &ctx).is_empty());
+        assert!(!validate_definition(&mk(camera, Some(2)), &ctx).is_empty());
+        assert!(!validate_definition(&mk(Uuid::new_v4(), None), &ctx).is_empty());
+        let parsed: Action =
+            serde_json::from_value(json!({"type": "record_camera", "camera_id": camera, "seconds": 30})).unwrap();
+        assert_eq!(
+            parsed,
+            Action::RecordCamera {
+                camera_id: camera,
+                seconds: Some(30)
+            }
+        );
     }
 
     #[test]

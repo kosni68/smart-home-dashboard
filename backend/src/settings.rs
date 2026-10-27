@@ -114,6 +114,12 @@ pub struct CameraDisplaySettings {
     /// `auto`, ou nombre de colonnes (`1` à `4`).
     pub layout: String,
     pub max_simultaneous_streams: u8,
+    /// Enregistrement sur événement (scénarios, bouton « Enregistrer »).
+    pub recording_enabled: bool,
+    /// Durée de conservation des vidéos par la passerelle.
+    pub recording_retention_days: u32,
+    /// Durée d'un enregistrement lancé sans durée explicite.
+    pub recording_default_seconds: u32,
 }
 
 impl Default for CameraDisplaySettings {
@@ -121,9 +127,15 @@ impl Default for CameraDisplaySettings {
         Self {
             layout: "auto".into(),
             max_simultaneous_streams: 4,
+            recording_enabled: false,
+            recording_retention_days: 7,
+            recording_default_seconds: 60,
         }
     }
 }
+
+/// Durée maximale d'un enregistrement (prolongations comprises).
+pub const MAX_RECORDING_SECONDS: u32 = 1800;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
@@ -180,6 +192,47 @@ pub struct SecuritySettings {
     pub device_commands_enabled: bool,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum PushProvider {
+    #[default]
+    Ntfy,
+    Gotify,
+    Telegram,
+}
+
+/// Notifications push vers le téléphone. Le jeton d'accès (ntfy, Gotify ou
+/// bot Telegram) est un secret chiffré, jamais renvoyé par l'API.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct PushSettings {
+    pub enabled: bool,
+    pub provider: PushProvider,
+    /// Serveur ntfy ou Gotify (ex. : https://ntfy.sh).
+    pub server_url: Option<String>,
+    /// Sujet ntfy.
+    pub topic: Option<String>,
+    /// Destinataire Telegram : identifiant numérique ou @canal.
+    pub chat_id: Option<String>,
+    pub min_severity: Severity,
+    /// Prévenir aussi lorsqu'une alerte est résolue.
+    pub send_resolved: bool,
+}
+
+impl Default for PushSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            provider: PushProvider::Ntfy,
+            server_url: None,
+            topic: None,
+            chat_id: None,
+            min_severity: Severity::Warning,
+            send_resolved: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct NotificationSettings {
@@ -187,6 +240,7 @@ pub struct NotificationSettings {
     pub ui_min_severity: Severity,
     /// Réservé à un futur adaptateur e-mail (non disponible dans cette version).
     pub email_enabled: bool,
+    pub push: PushSettings,
 }
 
 impl Default for NotificationSettings {
@@ -195,6 +249,28 @@ impl Default for NotificationSettings {
             ui_enabled: true,
             ui_min_severity: Severity::Warning,
             email_enabled: false,
+            push: PushSettings::default(),
+        }
+    }
+}
+
+/// Plages de confort utilisées par le conseil d'aération.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ComfortSettings {
+    pub temperature_min: f64,
+    pub temperature_max: f64,
+    pub humidity_min: f64,
+    pub humidity_max: f64,
+}
+
+impl Default for ComfortSettings {
+    fn default() -> Self {
+        Self {
+            temperature_min: 19.0,
+            temperature_max: 24.0,
+            humidity_min: 35.0,
+            humidity_max: 60.0,
         }
     }
 }
@@ -229,6 +305,7 @@ pub struct Settings {
     pub notifications: NotificationSettings,
     pub automation: AutomationSettings,
     pub energy: EnergySettings,
+    pub comfort: ComfortSettings,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -243,10 +320,11 @@ pub enum Section {
     Notifications,
     Automation,
     Energy,
+    Comfort,
 }
 
 impl Section {
-    pub const ALL: [Section; 9] = [
+    pub const ALL: [Section; 10] = [
         Self::General,
         Self::Weather,
         Self::Retention,
@@ -256,6 +334,7 @@ impl Section {
         Self::Notifications,
         Self::Automation,
         Self::Energy,
+        Self::Comfort,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -269,6 +348,7 @@ impl Section {
             Self::Notifications => "notifications",
             Self::Automation => "automation",
             Self::Energy => "energy",
+            Self::Comfort => "comfort",
         }
     }
 }
@@ -294,6 +374,7 @@ pub fn section_value(settings: &Settings, section: Section) -> Value {
         Section::Notifications => serde_json::to_value(&settings.notifications),
         Section::Automation => serde_json::to_value(&settings.automation),
         Section::Energy => serde_json::to_value(&settings.energy),
+        Section::Comfort => serde_json::to_value(&settings.comfort),
     };
     value.unwrap_or(Value::Null)
 }
@@ -309,6 +390,7 @@ pub fn apply_section(settings: &mut Settings, section: Section, value: Value) ->
         Section::Notifications => settings.notifications = serde_json::from_value(value)?,
         Section::Automation => settings.automation = serde_json::from_value(value)?,
         Section::Energy => settings.energy = serde_json::from_value(value)?,
+        Section::Comfort => settings.comfort = serde_json::from_value(value)?,
     }
     Ok(())
 }
@@ -404,6 +486,16 @@ pub fn validate_section(settings: &Settings, section: Section) -> AppResult<()> 
                 "max_simultaneous_streams",
                 "entre 1 et 16 flux",
             );
+            v.check(
+                (1..=90).contains(&c.recording_retention_days),
+                "recording_retention_days",
+                "entre 1 et 90 jours",
+            );
+            v.check(
+                (10..=MAX_RECORDING_SECONDS).contains(&c.recording_default_seconds),
+                "recording_default_seconds",
+                format!("entre 10 et {MAX_RECORDING_SECONDS} secondes"),
+            );
         }
         Section::Mqtt => {
             let m = &settings.mqtt;
@@ -468,6 +560,7 @@ pub fn validate_section(settings: &Settings, section: Section) -> AppResult<()> 
                 "ui_min_severity",
                 "niveau trop bas",
             );
+            v.extend(crate::push::validate_settings(&settings.notifications.push));
         }
         Section::Automation => {
             v.check(
@@ -476,7 +569,32 @@ pub fn validate_section(settings: &Settings, section: Section) -> AppResult<()> 
                 "entre 1 et 600 exécutions par minute",
             );
         }
-        Section::Energy => {}
+        Section::Energy => {
+            v.extend(crate::energy::validate_settings(&settings.energy));
+        }
+        Section::Comfort => {
+            let c = &settings.comfort;
+            v.check(
+                c.temperature_min.is_finite() && (5.0..=35.0).contains(&c.temperature_min),
+                "temperature_min",
+                "entre 5 et 35 °C",
+            );
+            v.check(
+                c.temperature_max.is_finite() && c.temperature_max > c.temperature_min && c.temperature_max <= 35.0,
+                "temperature_max",
+                "supérieure au minimum, 35 °C au plus",
+            );
+            v.check(
+                c.humidity_min.is_finite() && (0.0..=100.0).contains(&c.humidity_min),
+                "humidity_min",
+                "entre 0 et 100 %",
+            );
+            v.check(
+                c.humidity_max.is_finite() && c.humidity_max > c.humidity_min && c.humidity_max <= 100.0,
+                "humidity_max",
+                "supérieure au minimum, 100 % au plus",
+            );
+        }
     }
     v.finish()
 }
@@ -630,6 +748,34 @@ mod tests {
         let mut s = Settings::default();
         s.notifications.email_enabled = true;
         assert!(validate_section(&s, Section::Notifications).is_err());
+    }
+
+    #[test]
+    fn push_channel_requires_provider_fields() {
+        let mut s = Settings::default();
+        s.notifications.push.enabled = true;
+        assert!(
+            validate_section(&s, Section::Notifications).is_err(),
+            "serveur et sujet ntfy requis"
+        );
+        s.notifications.push.server_url = Some("https://ntfy.sh".into());
+        s.notifications.push.topic = Some("maison-alertes".into());
+        validate_section(&s, Section::Notifications).unwrap();
+        s.notifications.push.provider = PushProvider::Telegram;
+        assert!(
+            validate_section(&s, Section::Notifications).is_err(),
+            "destinataire Telegram requis"
+        );
+        s.notifications.push.chat_id = Some("-1001234567890".into());
+        validate_section(&s, Section::Notifications).unwrap();
+    }
+
+    #[test]
+    fn comfort_ranges_must_be_ordered() {
+        let mut s = Settings::default();
+        validate_section(&s, Section::Comfort).unwrap();
+        s.comfort.temperature_max = 18.0;
+        assert!(validate_section(&s, Section::Comfort).is_err());
     }
 
     #[test]

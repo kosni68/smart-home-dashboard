@@ -4,6 +4,10 @@
 //! Une alerte active est unique par clé de déduplication (index partiel en
 //! base) : une condition persistante ne génère donc qu'une seule
 //! notification, éventuellement répétée selon `renotify_after_seconds`.
+//!
+//! Les règles à seuil acceptent une hystérésis : une alerte active ne se
+//! résout qu'une fois la valeur revenue au-delà du seuil augmenté de cette
+//! marge, ce qui évite les alternances déclenchement/résolution autour du seuil.
 
 use std::collections::{HashMap, HashSet};
 
@@ -19,15 +23,21 @@ use crate::{
     events::{Category, NewEvent, Page, Severity},
     hub::Hub,
     mqtt::{MqttState, MqttStatus},
-    sensors::{SensorHealth, SensorView},
+    sensors::{
+        SensorHealth, SensorView,
+        kinds::{kind_info, validate_kind_name},
+    },
+    settings::NotificationSettings,
     state::AppState,
     storage::{describe_db_error, persister::PersistStatsView},
 };
 
-pub const ALERT_KINDS: [&str; 7] = [
+pub const ALERT_KINDS: [&str; 9] = [
     "sensor_stale",
     "temperature_low",
     "temperature_high",
+    "measurement_low",
+    "measurement_high",
     "camera_down",
     "mqtt_down",
     "storage_error",
@@ -44,6 +54,9 @@ pub struct AlertRule {
     pub device_id: Option<Uuid>,
     pub camera_id: Option<Uuid>,
     pub threshold: Option<f64>,
+    /// Type de mesure surveillé (`measurement_low` / `measurement_high`).
+    pub measurement_kind: Option<String>,
+    pub hysteresis: Option<f64>,
     pub delay_seconds: i32,
     pub severity: String,
     pub renotify_after_seconds: i32,
@@ -63,6 +76,10 @@ pub struct AlertRuleInput {
     pub camera_id: Option<Uuid>,
     #[serde(default)]
     pub threshold: Option<f64>,
+    #[serde(default)]
+    pub measurement_kind: Option<String>,
+    #[serde(default)]
+    pub hysteresis: Option<f64>,
     #[serde(default)]
     pub delay_seconds: i32,
     #[serde(default = "default_severity")]
@@ -122,8 +139,9 @@ pub fn validate_rule(input: &AlertRuleInput) -> AppResult<()> {
         "renotify_after_seconds",
         "0 (jamais) ou entre 300 secondes et 7 jours",
     );
-    let needs_threshold = matches!(input.kind.as_str(), "temperature_low" | "temperature_high");
-    if needs_threshold {
+    let is_temperature = matches!(input.kind.as_str(), "temperature_low" | "temperature_high");
+    let is_measurement = matches!(input.kind.as_str(), "measurement_low" | "measurement_high");
+    if is_temperature {
         v.check(
             input
                 .threshold
@@ -131,6 +149,28 @@ pub fn validate_rule(input: &AlertRuleInput) -> AppResult<()> {
             "threshold",
             "seuil de température requis (entre -60 et 100 °C)",
         );
+    } else if is_measurement {
+        match input.measurement_kind.as_deref() {
+            None => {
+                v.add("measurement_kind", "type de mesure requis");
+            }
+            Some(kind) => {
+                if let Err(e) = validate_kind_name(kind) {
+                    v.add("measurement_kind", e);
+                }
+                let range = kind_info(kind).map(|k| (k.min, k.max));
+                v.check(
+                    input
+                        .threshold
+                        .is_some_and(|t| t.is_finite() && range.is_none_or(|(min, max)| (min..=max).contains(&t))),
+                    "threshold",
+                    match range {
+                        Some((min, max)) => format!("seuil requis, entre {min} et {max}"),
+                        None => "seuil numérique requis".into(),
+                    },
+                );
+            }
+        }
     } else {
         v.check(
             input.threshold.is_none(),
@@ -139,11 +179,34 @@ pub fn validate_rule(input: &AlertRuleInput) -> AppResult<()> {
         );
     }
     v.check(
-        input.device_id.is_none()
-            || matches!(
-                input.kind.as_str(),
-                "sensor_stale" | "temperature_low" | "temperature_high"
-            ),
+        input.measurement_kind.is_none() || is_measurement,
+        "measurement_kind",
+        "ce type d'alerte ne porte pas sur un type de mesure",
+    );
+    match input.hysteresis {
+        None => {}
+        Some(h) if !(is_temperature || is_measurement) => {
+            v.check(h == 0.0, "hysteresis", "ce type d'alerte n'utilise pas d'hystérésis");
+        }
+        Some(h) => {
+            let kind = if is_temperature {
+                Some("temperature")
+            } else {
+                input.measurement_kind.as_deref()
+            };
+            let max = kind
+                .and_then(kind_info)
+                .map(|k| (k.max - k.min) / 4.0)
+                .unwrap_or(f64::MAX);
+            v.check(
+                h.is_finite() && (0.0..=max).contains(&h),
+                "hysteresis",
+                "valeur positive ou nulle, au plus un quart de la plage de mesure",
+            );
+        }
+    }
+    v.check(
+        input.device_id.is_none() || is_temperature || is_measurement || input.kind == "sensor_stale",
         "device_id",
         "ce type d'alerte ne concerne pas un capteur",
     );
@@ -155,8 +218,8 @@ pub fn validate_rule(input: &AlertRuleInput) -> AppResult<()> {
     v.finish()
 }
 
-const SELECT_RULE: &str = "SELECT id, name, kind, enabled, device_id, camera_id, threshold, delay_seconds, severity,
-    renotify_after_seconds, created_at, updated_at FROM alert_rules";
+const RULE_COLUMNS: &str = "id, name, kind, enabled, device_id, camera_id, threshold, measurement_kind, hysteresis,
+    delay_seconds, severity, renotify_after_seconds, created_at, updated_at";
 const SELECT_ALERT: &str = "SELECT id, rule_id, dedup_key, kind, severity, source, device_id, camera_id, message, value,
     started_at, last_seen_at, resolved_at, acknowledged_at, acknowledged_by, notification_count, last_notified_at FROM alerts";
 const RETURNING_ALERT: &str =
@@ -164,18 +227,19 @@ const RETURNING_ALERT: &str =
     started_at, last_seen_at, resolved_at, acknowledged_at, acknowledged_by, notification_count, last_notified_at";
 
 pub async fn list_rules(db: &PgPool) -> Result<Vec<AlertRule>, sqlx::Error> {
-    sqlx::query_as(&format!("{SELECT_RULE} ORDER BY kind, name"))
+    sqlx::query_as(&format!("SELECT {RULE_COLUMNS} FROM alert_rules ORDER BY kind, name"))
         .fetch_all(db)
         .await
 }
 
 pub async fn create_rule(db: &PgPool, input: AlertRuleInput) -> AppResult<AlertRule> {
     validate_rule(&input)?;
-    Ok(sqlx::query_as(
-        "INSERT INTO alert_rules (id, name, kind, enabled, device_id, camera_id, threshold, delay_seconds, severity, renotify_after_seconds)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-         RETURNING id, name, kind, enabled, device_id, camera_id, threshold, delay_seconds, severity, renotify_after_seconds, created_at, updated_at",
-    )
+    Ok(sqlx::query_as(&format!(
+        "INSERT INTO alert_rules (id, name, kind, enabled, device_id, camera_id, threshold, measurement_kind, hysteresis,
+            delay_seconds, severity, renotify_after_seconds)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+         RETURNING {RULE_COLUMNS}"
+    ))
     .bind(Uuid::new_v4())
     .bind(input.name.trim())
     .bind(&input.kind)
@@ -183,6 +247,8 @@ pub async fn create_rule(db: &PgPool, input: AlertRuleInput) -> AppResult<AlertR
     .bind(input.device_id)
     .bind(input.camera_id)
     .bind(input.threshold)
+    .bind(&input.measurement_kind)
+    .bind(input.hysteresis.filter(|h| *h > 0.0))
     .bind(input.delay_seconds)
     .bind(&input.severity)
     .bind(input.renotify_after_seconds)
@@ -192,12 +258,13 @@ pub async fn create_rule(db: &PgPool, input: AlertRuleInput) -> AppResult<AlertR
 
 pub async fn update_rule(db: &PgPool, id: Uuid, input: AlertRuleInput) -> AppResult<AlertRule> {
     validate_rule(&input)?;
-    sqlx::query_as(
+    sqlx::query_as(&format!(
         "UPDATE alert_rules SET name = $2, kind = $3, enabled = $4, device_id = $5, camera_id = $6, threshold = $7,
-            delay_seconds = $8, severity = $9, renotify_after_seconds = $10, updated_at = now()
+            measurement_kind = $8, hysteresis = $9, delay_seconds = $10, severity = $11, renotify_after_seconds = $12,
+            updated_at = now()
          WHERE id = $1
-         RETURNING id, name, kind, enabled, device_id, camera_id, threshold, delay_seconds, severity, renotify_after_seconds, created_at, updated_at",
-    )
+         RETURNING {RULE_COLUMNS}"
+    ))
     .bind(id)
     .bind(input.name.trim())
     .bind(&input.kind)
@@ -205,6 +272,8 @@ pub async fn update_rule(db: &PgPool, id: Uuid, input: AlertRuleInput) -> AppRes
     .bind(input.device_id)
     .bind(input.camera_id)
     .bind(input.threshold)
+    .bind(&input.measurement_kind)
+    .bind(input.hysteresis.filter(|h| *h > 0.0))
     .bind(input.delay_seconds)
     .bind(&input.severity)
     .bind(input.renotify_after_seconds)
@@ -285,6 +354,8 @@ pub struct Snapshot {
     pub gateway: GatewayStatus,
     /// Messages MQTT abandonnés depuis la précédente évaluation.
     pub new_mqtt_drops: u64,
+    /// Clés de déduplication des alertes actives (hystérésis).
+    pub active_keys: HashSet<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -313,11 +384,43 @@ pub fn format_duration(seconds: i64) -> String {
     }
 }
 
+/// Type de mesure surveillé et sens (`true` : alerte sous le seuil).
+fn threshold_target(rule: &AlertRule) -> Option<(&str, bool)> {
+    match rule.kind.as_str() {
+        "temperature_low" => Some(("temperature", true)),
+        "temperature_high" => Some(("temperature", false)),
+        "measurement_low" => Some((rule.measurement_kind.as_deref()?, true)),
+        "measurement_high" => Some((rule.measurement_kind.as_deref()?, false)),
+        _ => None,
+    }
+}
+
+/// Seuil franchi ? Une alerte déjà active reste active tant que la valeur n'a
+/// pas dépassé le seuil de plus de l'hystérésis (dans le sens du retour à la
+/// normale).
+pub fn threshold_crossed(value: f64, threshold: f64, low: bool, hysteresis: f64, active: bool) -> bool {
+    let margin = if active { hysteresis.max(0.0) } else { 0.0 };
+    if low {
+        value < threshold + margin
+    } else {
+        value > threshold - margin
+    }
+}
+
+fn format_measure(value: f64, unit: &str) -> String {
+    let decimals = if value.abs() >= 100.0 || unit == "%" { 0 } else { 1 };
+    format!("{value:.decimals$} {unit}")
+}
+
+fn dedup_key(rule: &AlertRule, suffix: &str) -> String {
+    format!("{}:{}:{suffix}", rule.kind, rule.id)
+}
+
 pub fn evaluate(rules: &[AlertRule], snap: &Snapshot) -> Vec<Candidate> {
     let mut out = Vec::new();
     for rule in rules.iter().filter(|r| r.enabled) {
         let mk = |suffix: String, source: &str, device_id, camera_id, message: String, value| Candidate {
-            dedup_key: format!("{}:{}:{suffix}", rule.kind, rule.id),
+            dedup_key: dedup_key(rule, &suffix),
             rule_id: rule.id,
             kind: rule.kind.clone(),
             severity: rule.severity.clone(),
@@ -367,31 +470,43 @@ pub fn evaluate(rules: &[AlertRule], snap: &Snapshot) -> Vec<Candidate> {
                     }
                 }
             }
-            "temperature_low" | "temperature_high" => {
-                let Some(threshold) = rule.threshold else { continue };
-                let low = rule.kind == "temperature_low";
+            "temperature_low" | "temperature_high" | "measurement_low" | "measurement_high" => {
+                let (Some(threshold), Some((kind, low))) = (rule.threshold, threshold_target(rule)) else {
+                    continue;
+                };
+                let hysteresis = rule.hysteresis.unwrap_or(0.0);
                 for s in sensors {
-                    let Some(r) = s.readings.iter().find(|r| r.reading.kind == "temperature") else {
+                    let Some(r) = s.readings.iter().find(|r| r.reading.kind == kind) else {
                         continue;
                     };
                     if r.freshness != crate::sensors::Freshness::Fresh {
                         continue;
                     }
                     let v = r.reading.value;
-                    if (low && v < threshold) || (!low && v > threshold) {
-                        out.push(mk(
-                            s.device_id.to_string(),
-                            "sensor",
-                            Some(s.device_id),
-                            None,
-                            format!(
-                                "Température {} — {} : {v:.1} °C (seuil {threshold:.1} °C)",
-                                if low { "trop basse" } else { "trop élevée" },
-                                sensor_label(s)
-                            ),
-                            Some(v),
-                        ));
+                    let suffix = s.device_id.to_string();
+                    let active = snap.active_keys.contains(&dedup_key(rule, &suffix));
+                    if !threshold_crossed(v, threshold, low, hysteresis, active) {
+                        continue;
                     }
+                    let message = if kind == "temperature" {
+                        format!(
+                            "Température {} — {} : {v:.1} °C (seuil {threshold:.1} °C)",
+                            if low { "trop basse" } else { "trop élevée" },
+                            sensor_label(s)
+                        )
+                    } else {
+                        let (label, unit) = kind_info(kind)
+                            .map(|k| (k.label, k.unit))
+                            .unwrap_or((kind, r.reading.unit.as_str()));
+                        format!(
+                            "{label} : valeur {} — {} : {} (seuil {})",
+                            if low { "basse" } else { "élevée" },
+                            sensor_label(s),
+                            format_measure(v, unit),
+                            format_measure(threshold, unit)
+                        )
+                    };
+                    out.push(mk(suffix, "sensor", Some(s.device_id), None, message, Some(v)));
                 }
             }
             "camera_down" => {
@@ -529,8 +644,18 @@ impl DelayTracker {
 // Notifications
 // ---------------------------------------------------------------------------
 
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum NotificationKind {
+    Alert,
+    Reminder,
+    Resolved,
+    Automation,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Notification {
+    pub kind: NotificationKind,
     pub title: String,
     pub message: String,
     pub severity: Severity,
@@ -538,10 +663,12 @@ pub struct Notification {
     pub ts: DateTime<Utc>,
 }
 
-/// Canal de notification. Seule l'interface web est disponible ; un
-/// adaptateur e-mail pourra implémenter ce trait.
+/// Canal de notification : interface web, notifications push
+/// ([`crate::push`]) ; un adaptateur e-mail pourra implémenter ce trait.
 pub trait Notifier: Send + Sync {
     fn name(&self) -> &'static str;
+    /// Filtre propre au canal (activation, gravité minimale...).
+    fn accepts(&self, prefs: &NotificationSettings, notification: &Notification) -> bool;
     fn notify(&self, notification: &Notification);
 }
 
@@ -551,6 +678,12 @@ impl Notifier for UiNotifier {
     fn name(&self) -> &'static str {
         "interface"
     }
+    fn accepts(&self, prefs: &NotificationSettings, notification: &Notification) -> bool {
+        // Les résolutions sont déjà visibles dans l'interface (événements « alert »).
+        prefs.ui_enabled
+            && notification.kind != NotificationKind::Resolved
+            && notification.severity >= prefs.ui_min_severity
+    }
     fn notify(&self, notification: &Notification) {
         self.0.publish("notification", notification);
     }
@@ -558,10 +691,7 @@ impl Notifier for UiNotifier {
 
 pub fn dispatch(app: &AppState, notification: Notification) {
     let prefs = app.settings.get().notifications;
-    if !prefs.ui_enabled || notification.severity < prefs.ui_min_severity {
-        return;
-    }
-    for notifier in &app.notifiers {
+    for notifier in app.notifiers.iter().filter(|n| n.accepts(&prefs, &notification)) {
         notifier.notify(&notification);
     }
 }
@@ -574,11 +704,9 @@ async fn sync_alerts(
     app: &AppState,
     ready: Vec<(Candidate, DateTime<Utc>)>,
     rules: &[AlertRule],
+    active: &[AlertRecord],
     now: DateTime<Utc>,
 ) -> Result<(), sqlx::Error> {
-    let active: Vec<AlertRecord> = sqlx::query_as(&format!("{SELECT_ALERT} WHERE resolved_at IS NULL"))
-        .fetch_all(&app.db)
-        .await?;
     let ready_keys: HashSet<&str> = ready.iter().map(|(c, _)| c.dedup_key.as_str()).collect();
 
     for (c, started) in &ready {
@@ -611,6 +739,7 @@ async fn sync_alerts(
                     dispatch(
                         app,
                         Notification {
+                            kind: NotificationKind::Reminder,
                             title: "Rappel d'alerte".into(),
                             message: c.message.clone(),
                             severity: severity_of(&c.severity),
@@ -657,6 +786,7 @@ async fn sync_alerts(
                     dispatch(
                         app,
                         Notification {
+                            kind: NotificationKind::Alert,
                             title: "Nouvelle alerte".into(),
                             message: c.message.clone(),
                             severity: severity_of(&c.severity),
@@ -689,6 +819,21 @@ async fn sync_alerts(
             app.events.emit(ev);
             app.hub
                 .publish("alert", &serde_json::json!({ "action": "resolved", "alert": record }));
+            dispatch(
+                app,
+                Notification {
+                    kind: NotificationKind::Resolved,
+                    title: "Alerte résolue".into(),
+                    message: format!(
+                        "{} (durée {})",
+                        record.message,
+                        format_duration((now - record.started_at).num_seconds())
+                    ),
+                    severity: severity_of(&record.severity),
+                    alert_id: Some(record.id),
+                    ts: now,
+                },
+            );
         }
     }
     Ok(())
@@ -704,10 +849,17 @@ pub async fn run_alert_evaluator(app: AppState, shutdown: CancellationToken) {
             _ = interval.tick() => {}
             _ = shutdown.cancelled() => return,
         }
-        let rules = match sqlx::query_as::<_, AlertRule>(&format!("{SELECT_RULE} WHERE enabled"))
-            .fetch_all(&app.db)
-            .await
-        {
+        let loaded = async {
+            let rules =
+                sqlx::query_as::<_, AlertRule>(&format!("SELECT {RULE_COLUMNS} FROM alert_rules WHERE enabled"))
+                    .fetch_all(&app.db)
+                    .await?;
+            let active: Vec<AlertRecord> = sqlx::query_as(&format!("{SELECT_ALERT} WHERE resolved_at IS NULL"))
+                .fetch_all(&app.db)
+                .await?;
+            Ok::<_, sqlx::Error>((rules, active))
+        };
+        let (rules, active) = match loaded.await {
             Ok(r) => {
                 storage_alerted = false;
                 r
@@ -746,10 +898,11 @@ pub async fn run_alert_evaluator(app: AppState, shutdown: CancellationToken) {
             storage: app.persister.stats(),
             gateway: app.cameras.gateway(),
             new_mqtt_drops,
+            active_keys: active.iter().map(|a| a.dedup_key.clone()).collect(),
         };
         let candidates = evaluate(&rules, &snapshot);
         let ready = tracker.filter(candidates, &rules, now);
-        if let Err(e) = sync_alerts(&app, ready, &rules, now).await {
+        if let Err(e) = sync_alerts(&app, ready, &rules, &active, now).await {
             tracing::warn!(erreur = %describe_db_error(&e), "mise à jour des alertes impossible");
         }
     }
@@ -770,11 +923,31 @@ mod tests {
             device_id: None,
             camera_id: None,
             threshold,
+            measurement_kind: None,
+            hysteresis: None,
             delay_seconds: delay,
             severity: "warning".into(),
             renotify_after_seconds: 0,
             created_at: Utc::now(),
             updated_at: Utc::now(),
+        }
+    }
+
+    fn reading(kind: &str, value: f64, unit: &str, now: DateTime<Utc>) -> ReadingView {
+        ReadingView {
+            reading: Reading {
+                kind: kind.into(),
+                value,
+                unit: unit.into(),
+                ts: now,
+                ts_source: TsSource::Reception,
+                received_at: now,
+                binding_id: None,
+                topic: None,
+            },
+            label: None,
+            age_seconds: 0,
+            freshness: Freshness::Fresh,
         }
     }
 
@@ -794,23 +967,7 @@ mod tests {
             offline_after_seconds: 10800,
             monitoring_since: now - Duration::hours(5),
             readings: temp
-                .map(|v| {
-                    vec![ReadingView {
-                        reading: Reading {
-                            kind: "temperature".into(),
-                            value: v,
-                            unit: "°C".into(),
-                            ts: now,
-                            ts_source: TsSource::Reception,
-                            received_at: now,
-                            binding_id: None,
-                            topic: None,
-                        },
-                        label: None,
-                        age_seconds: 0,
-                        freshness: Freshness::Fresh,
-                    }]
-                })
+                .map(|v| vec![reading("temperature", v, "°C", now)])
                 .unwrap_or_default(),
             bindings: vec![],
         }
@@ -828,6 +985,7 @@ mod tests {
             storage: crate::storage::persister::PersistStats::default().view(),
             gateway: GatewayStatus::default(),
             new_mqtt_drops: 0,
+            active_keys: HashSet::new(),
         }
     }
 
@@ -843,6 +1001,56 @@ mod tests {
         assert_eq!(c[0].kind, "temperature_low");
         assert!(c[0].message.contains("16.2"));
         assert!(evaluate(&rules, &snapshot(vec![sensor(SensorHealth::Ok, Some(21.0), now)])).is_empty());
+    }
+
+    #[test]
+    fn any_measurement_kind_can_be_monitored() {
+        let now = Utc::now();
+        let mut battery = rule("measurement_low", Some(20.0), 0);
+        battery.measurement_kind = Some("battery".into());
+        let mut humid = rule("measurement_high", Some(70.0), 0);
+        humid.measurement_kind = Some("humidity".into());
+        let mut s = sensor(SensorHealth::Ok, Some(20.0), now);
+        s.readings.push(reading("battery", 12.0, "%", now));
+        s.readings.push(reading("humidity", 65.0, "%", now));
+        let c = evaluate(&[battery.clone(), humid.clone()], &snapshot(vec![s.clone()]));
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].kind, "measurement_low");
+        assert_eq!(c[0].value, Some(12.0));
+        assert!(c[0].message.starts_with("Batterie : valeur basse"), "{}", c[0].message);
+        assert!(c[0].message.contains("12 %") && c[0].message.contains("seuil 20 %"));
+        // Capteur sans la mesure concernée : aucune alerte.
+        s.readings.retain(|r| r.reading.kind == "temperature");
+        assert!(evaluate(&[battery, humid], &snapshot(vec![s])).is_empty());
+    }
+
+    #[test]
+    fn hysteresis_keeps_active_alerts_until_clear_recovery() {
+        assert!(threshold_crossed(16.9, 17.0, true, 0.5, false));
+        assert!(!threshold_crossed(17.2, 17.0, true, 0.5, false), "pas encore d'alerte");
+        assert!(
+            threshold_crossed(17.2, 17.0, true, 0.5, true),
+            "alerte active : marge de 0,5"
+        );
+        assert!(
+            !threshold_crossed(17.6, 17.0, true, 0.5, true),
+            "retour franc à la normale"
+        );
+        assert!(threshold_crossed(69.0, 70.0, false, 3.0, true));
+        assert!(!threshold_crossed(66.5, 70.0, false, 3.0, true));
+
+        let now = Utc::now();
+        let mut r = rule("temperature_low", Some(17.0), 0);
+        r.hysteresis = Some(0.5);
+        let s = sensor(SensorHealth::Ok, Some(17.2), now);
+        let mut snap = snapshot(vec![s.clone()]);
+        assert!(evaluate(std::slice::from_ref(&r), &snap).is_empty());
+        snap.active_keys.insert(dedup_key(&r, &s.device_id.to_string()));
+        assert_eq!(
+            evaluate(&[r], &snap).len(),
+            1,
+            "l'alerte active n'est pas résolue dans la marge"
+        );
     }
 
     #[test]
@@ -908,11 +1116,52 @@ mod tests {
             device_id: None,
             camera_id: None,
             threshold: Some(17.0),
+            measurement_kind: None,
+            hysteresis: Some(0.5),
             delay_seconds: 300,
             severity: "warning".into(),
             renotify_after_seconds: 0,
         };
         assert!(validate_rule(&base).is_ok());
+        let battery = AlertRuleInput {
+            kind: "measurement_low".into(),
+            measurement_kind: Some("battery".into()),
+            threshold: Some(20.0),
+            hysteresis: Some(5.0),
+            ..base.clone()
+        };
+        assert!(validate_rule(&battery).is_ok());
+        for invalid in [
+            AlertRuleInput {
+                measurement_kind: None,
+                ..battery.clone()
+            },
+            AlertRuleInput {
+                threshold: Some(150.0),
+                ..battery.clone()
+            },
+            AlertRuleInput {
+                measurement_kind: Some("Pas Valide".into()),
+                ..battery.clone()
+            },
+            AlertRuleInput {
+                hysteresis: Some(-1.0),
+                ..battery.clone()
+            },
+            AlertRuleInput {
+                kind: "temperature_low".into(),
+                ..battery.clone()
+            },
+            AlertRuleInput {
+                kind: "mqtt_down".into(),
+                threshold: None,
+                measurement_kind: None,
+                hysteresis: Some(2.0),
+                ..battery.clone()
+            },
+        ] {
+            assert!(validate_rule(&invalid).is_err(), "{invalid:?}");
+        }
         assert!(
             validate_rule(&AlertRuleInput {
                 threshold: None,

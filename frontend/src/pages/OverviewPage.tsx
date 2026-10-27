@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { BellRing, CloudSun, Cpu, ListChecks, RefreshCw, Thermometer, Video, Zap } from 'lucide-react';
+import { BellRing, CloudSun, Cpu, ListChecks, MonitorPlay, RefreshCw, Thermometer, Video, Wind, Zap } from 'lucide-react';
 import { Link } from 'react-router';
 import { api, keys } from '@/api/endpoints';
 import { PageHeader } from '@/components/PageHeader';
@@ -9,6 +9,7 @@ import { StatusBadge, TimeAgo, cameraStatus, mqttStatus, sensorHealthStatus, sev
 import { Button } from '@/components/ui/button';
 import { Card, CardBody, CardHeader } from '@/components/ui/card';
 import { CameraPlayer } from '@/features/cameras/CameraPlayer';
+import { VentilationAdvice } from '@/features/comfort/VentilationAdvice';
 import { SensorCard } from '@/features/sensors/SensorCard';
 import { useNow } from '@/hooks/useNow';
 import { cn } from '@/lib/cn';
@@ -33,9 +34,16 @@ export function OverviewPage() {
           ) : undefined
         }
         actions={
-          <Button size="sm" onClick={() => void overview.refetch()} loading={overview.isFetching}>
-            <RefreshCw className="size-4" aria-hidden /> Actualiser
-          </Button>
+          <>
+            <Link to="/kiosk">
+              <Button size="sm" variant="ghost">
+                <MonitorPlay className="size-4" aria-hidden /> Mode kiosque
+              </Button>
+            </Link>
+            <Button size="sm" onClick={() => void overview.refetch()} loading={overview.isFetching}>
+              <RefreshCw className="size-4" aria-hidden /> Actualiser
+            </Button>
+          </>
         }
       />
       {overview.isLoading && <LoadingState rows={4} />}
@@ -67,6 +75,7 @@ function OverviewContent({
   outdoorId: string | null;
 }) {
   const now = useNow();
+  const extremes = useQuery({ queryKey: keys.extremes('temperature'), queryFn: () => api.extremes('temperature'), staleTime: 60_000, refetchInterval: 300_000 });
   const healthOf = (s: Overview['sensors'][number]) =>
     liveHealth(s.health, freshnessOf(s.last_update, s.readings[0]?.ts_source, now, s.stale_after_seconds, s.offline_after_seconds));
   const available = data.sensors.filter((s) => healthOf(s) === 'ok').length;
@@ -145,11 +154,27 @@ function OverviewContent({
         ) : (
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
             {[...indoor, ...(outdoor ? [outdoor] : [])].map((s) => (
-              <SensorCard key={s.device_id} sensor={s} temperatureUnit={unit} showHumidity={showHumidity} compact />
+              <SensorCard
+                key={s.device_id}
+                sensor={s}
+                temperatureUnit={unit}
+                showHumidity={showHumidity}
+                compact
+                extremes={extremes.data?.items.find((e) => e.device_id === s.device_id)}
+              />
             ))}
           </div>
         )}
       </section>
+
+      {data.sensors.length > 0 && (
+        <Card>
+          <CardHeader title="Aération" description="Faut-il ouvrir les fenêtres ? Comparaison de l'air intérieur et extérieur." icon={<Wind className="size-4" aria-hidden />} />
+          <CardBody>
+            <VentilationAdvice unit={unit} />
+          </CardBody>
+        </Card>
+      )}
 
       <div className="grid grid-cols-1 gap-5 xl:grid-cols-3">
         {/* Caméras */}

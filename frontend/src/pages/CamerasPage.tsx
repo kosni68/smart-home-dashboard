@@ -8,9 +8,10 @@ import { PageHeader } from '@/components/PageHeader';
 import { ErrorState, LoadingState, NotConfigured } from '@/components/states';
 import { StatusBadge, TimeAgo, cameraStatus } from '@/components/status';
 import { Button } from '@/components/ui/button';
-import { Card } from '@/components/ui/card';
+import { Card, CardBody, CardHeader } from '@/components/ui/card';
 import { Select } from '@/components/ui/form';
 import { CameraPlayer } from '@/features/cameras/CameraPlayer';
+import { RecordButton, RecordingBadge, RecordingsList } from '@/features/cameras/Recordings';
 import { cn } from '@/lib/cn';
 import type { CameraView } from '@/types/api';
 
@@ -45,6 +46,7 @@ export function CamerasPage() {
 
   const display = settings.data?.cameras;
   const maxStreams = display?.max_simultaneous_streams ?? 4;
+  const recordingEnabled = display?.recording_enabled ?? false;
   const list = (cameras.data ?? []).filter((c) => c.enabled || !focused);
   const enabledCount = list.filter((c) => c.enabled).length;
   const effective = layout === 'default' ? (display?.layout && display.layout !== 'auto' ? display.layout : autoLayout(enabledCount)) : layout;
@@ -100,11 +102,16 @@ export function CamerasPage() {
 
       {focusedCamera ? (
         <div className="flex flex-col gap-3">
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="text-base font-semibold text-ink">{focusedCamera.name}</h2>
-            <Button size="sm" onClick={() => setFocused(null)}>
-              <Shrink className="size-4" aria-hidden /> Retour à la grille
-            </Button>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="flex items-center gap-2 text-base font-semibold text-ink">
+              {focusedCamera.name} <RecordingBadge camera={focusedCamera} />
+            </h2>
+            <div className="flex gap-2">
+              <RecordButton camera={focusedCamera} enabled={recordingEnabled} />
+              <Button size="sm" onClick={() => setFocused(null)}>
+                <Shrink className="size-4" aria-hidden /> Retour à la grille
+              </Button>
+            </div>
           </div>
           <CameraPlayer camera={focusedCamera} />
           <CameraMeta camera={focusedCamera} />
@@ -116,13 +123,32 @@ export function CamerasPage() {
               <CameraPlayer camera={camera} useSubstream={gridSubstream} autoPlay={index < maxStreams} />
               <div className="flex items-center justify-between gap-2 px-1 pb-1">
                 <CameraMeta camera={camera} />
-                <Button size="sm" variant="ghost" onClick={() => setFocused(camera.id)} aria-label={`Agrandir ${camera.name}`}>
-                  <Expand className="size-4" aria-hidden /> Agrandir
-                </Button>
+                <div className="flex shrink-0 gap-1">
+                  <RecordButton camera={camera} enabled={recordingEnabled} />
+                  <Button size="sm" variant="ghost" onClick={() => setFocused(camera.id)} aria-label={`Agrandir ${camera.name}`}>
+                    <Expand className="size-4" aria-hidden /> Agrandir
+                  </Button>
+                </div>
               </div>
             </Card>
           ))}
         </div>
+      )}
+
+      {cameras.data && cameras.data.length > 0 && (
+        <Card className="mt-5">
+          <CardHeader
+            title="Enregistrements"
+            description={
+              recordingEnabled
+                ? `Vidéos déclenchées par les scénarios ou manuellement, conservées ${display?.recording_retention_days ?? 7} jours.`
+                : 'Enregistrement sur événement désactivé (Configuration › Caméras).'
+            }
+          />
+          <CardBody>
+            <RecordingsList cameras={cameras.data} />
+          </CardBody>
+        </Card>
       )}
     </>
   );
@@ -132,6 +158,7 @@ function CameraMeta({ camera }: { camera: CameraView }) {
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs text-ink-2">
       <StatusBadge def={cameraStatus(camera.status.state)} />
+      <RecordingBadge camera={camera} />
       {camera.transcode !== 'none' ? (
         <span>
           Transcodage {camera.status.source_tracks?.join(', ') || 'source'} → H.264

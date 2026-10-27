@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
-import { Table2, LineChart as LineIcon } from 'lucide-react';
+import { ChartArea, Table2, LineChart as LineIcon } from 'lucide-react';
 import { useMemo, useState } from 'react';
-import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { Area, CartesianGrid, ComposedChart, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { api, keys } from '@/api/endpoints';
 import { EmptyState, ErrorState, Skeleton } from '@/components/states';
 import { Button } from '@/components/ui/button';
@@ -18,13 +18,19 @@ export interface ChartSeries {
 
 export type HistoryRange = '24h' | '7d' | '30d';
 
-type Row = { ts: number } & Record<string, number | null>;
+/**
+ * Une ligne par horodatage : moyenne sous l'identifiant de la série, et
+ * `<id>__min`, `<id>__max`, `<id>__range` ([min, max], bande du graphique).
+ */
+type Row = { ts: number } & Record<string, number | [number, number] | null>;
 
 interface TooltipLikeProps {
   active?: boolean;
   label?: unknown;
-  payload?: ReadonlyArray<{ dataKey?: unknown; value?: unknown; color?: string }>;
+  payload?: ReadonlyArray<{ dataKey?: unknown; value?: unknown; color?: string; payload?: Row }>;
 }
+
+const round2 = (v: number) => Math.round(v * 100) / 100;
 
 export function mergeSeries(history: HistoryResponse | undefined, series: ChartSeries[]): Row[] {
   if (!history) return [];
@@ -34,12 +40,20 @@ export function mergeSeries(history: HistoryResponse | undefined, series: ChartS
     for (const p of s.points) {
       const ts = new Date(p.ts).getTime();
       const row = byTs.get(ts) ?? ({ ts } as Row);
-      row[s.device_id] = Math.round(p.avg * 100) / 100;
+      row[s.device_id] = round2(p.avg);
+      row[`${s.device_id}__min`] = round2(p.min);
+      row[`${s.device_id}__max`] = round2(p.max);
+      row[`${s.device_id}__range`] = [round2(p.min), round2(p.max)];
       byTs.set(ts, row);
     }
   }
   return [...byTs.values()].sort((a, b) => a.ts - b.ts);
 }
+
+const numberAt = (row: Row | undefined, key: string): number | undefined => {
+  const v = row?.[key];
+  return typeof v === 'number' ? v : undefined;
+};
 
 function tickFormatter(range: HistoryRange) {
   return (ts: number) => {
@@ -53,6 +67,9 @@ function tickFormatter(range: HistoryRange) {
 export function HistoryChart({ kind, range, series }: { kind: string; range: HistoryRange; series: ChartSeries[] }) {
   const theme = useChartTheme();
   const [showTable, setShowTable] = useState(false);
+  // Bande min–max : lisible pour une seule série, sur demande au-delà.
+  const [rangeChoice, setRangeChoice] = useState<boolean | null>(null);
+  const showRange = rangeChoice ?? series.length === 1;
   const ids = series.map((s) => s.id);
   const query = useQuery({
     queryKey: keys.history(kind, range, ids.join(',')),
@@ -86,13 +103,21 @@ export function HistoryChart({ kind, range, series }: { kind: string; range: His
         <p className="mb-1 font-medium text-ink">{new Date(Number(label)).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' })}</p>
         {payload.map((p) => {
           const s = series.find((x) => x.id === p.dataKey);
+          if (!s) return null;
+          const min = numberAt(p.payload, `${s.id}__min`);
+          const max = numberAt(p.payload, `${s.id}__max`);
           return (
             <p key={String(p.dataKey)} className="flex items-center gap-2 text-ink-2">
               <span className="inline-block h-0.5 w-3 rounded" style={{ background: p.color }} aria-hidden />
-              <span>{s?.label}</span>
+              <span>{s.label}</span>
               <span className="ml-auto pl-3 font-medium text-ink tabular">
                 {formatNumber(Number(p.value))} {unit}
               </span>
+              {showRange && min !== undefined && max !== undefined && min !== max && (
+                <span className="text-muted tabular">
+                  ({formatNumber(min)} – {formatNumber(max)})
+                </span>
+              )}
             </p>
           );
         })}
@@ -113,10 +138,15 @@ export function HistoryChart({ kind, range, series }: { kind: string; range: His
             ))}
           </ul>
         )}
-        <Button size="sm" variant="ghost" className="ml-auto" onClick={() => setShowTable((v) => !v)} aria-pressed={showTable}>
-          {showTable ? <LineIcon className="size-4" aria-hidden /> : <Table2 className="size-4" aria-hidden />}
-          {showTable ? 'Graphique' : 'Tableau'}
-        </Button>
+        <div className="ml-auto flex gap-1">
+          <Button size="sm" variant="ghost" onClick={() => setRangeChoice(!showRange)} aria-pressed={showRange} title="Afficher les minimums et maximums de chaque intervalle">
+            <ChartArea className="size-4" aria-hidden /> Min/max
+          </Button>
+          <Button size="sm" variant="ghost" onClick={() => setShowTable((v) => !v)} aria-pressed={showTable}>
+            {showTable ? <LineIcon className="size-4" aria-hidden /> : <Table2 className="size-4" aria-hidden />}
+            {showTable ? 'Graphique' : 'Tableau'}
+          </Button>
+        </div>
       </div>
 
       {showTable ? (
@@ -127,7 +157,7 @@ export function HistoryChart({ kind, range, series }: { kind: string; range: His
                 <th className="px-3 py-2 font-medium">Horodatage</th>
                 {series.map((s) => (
                   <th key={s.id} className="px-3 py-2 text-right font-medium">
-                    {s.label} ({unit})
+                    {s.label} ({unit}){showRange && <span className="block font-normal text-muted">moy. (min – max)</span>}
                   </th>
                 ))}
               </tr>
@@ -136,11 +166,21 @@ export function HistoryChart({ kind, range, series }: { kind: string; range: His
               {[...rows].reverse().map((r) => (
                 <tr key={r.ts} className="border-t border-line">
                   <td className="px-3 py-1.5 text-ink-2 tabular">{new Date(r.ts).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' })}</td>
-                  {series.map((s) => (
-                    <td key={s.id} className="px-3 py-1.5 text-right text-ink tabular">
-                      {r[s.id] === undefined || r[s.id] === null ? '—' : formatNumber(r[s.id] as number)}
-                    </td>
-                  ))}
+                  {series.map((s) => {
+                    const avg = numberAt(r, s.id);
+                    const min = numberAt(r, `${s.id}__min`);
+                    const max = numberAt(r, `${s.id}__max`);
+                    return (
+                      <td key={s.id} className="px-3 py-1.5 text-right text-ink tabular">
+                        {avg === undefined ? '—' : formatNumber(avg)}
+                        {showRange && min !== undefined && max !== undefined && (
+                          <span className="ml-1 text-xs text-muted">
+                            ({formatNumber(min)} – {formatNumber(max)})
+                          </span>
+                        )}
+                      </td>
+                    );
+                  })}
                 </tr>
               ))}
             </tbody>
@@ -149,7 +189,7 @@ export function HistoryChart({ kind, range, series }: { kind: string; range: His
       ) : (
         <div className="h-72 w-full" role="img" aria-label={`Historique ${kindLabel(kind)} (${unit})`}>
           <ResponsiveContainer width="100%" height="100%">
-            <LineChart data={rows} margin={{ top: 8, right: 12, bottom: 0, left: 0 }}>
+            <ComposedChart data={rows} margin={{ top: 8, right: 12, bottom: 0, left: 0 }}>
               <CartesianGrid stroke={theme.grid} strokeWidth={1} vertical={false} />
               <XAxis
                 dataKey="ts"
@@ -173,6 +213,22 @@ export function HistoryChart({ kind, range, series }: { kind: string; range: His
                 unit={unit === '°C' || unit === '%' ? ` ${unit}` : ''}
               />
               <Tooltip content={CustomTooltip} cursor={{ stroke: theme.axis, strokeDasharray: '3 3' }} />
+              {showRange &&
+                series.map((s) => (
+                  <Area
+                    key={`${s.id}-range`}
+                    type="monotone"
+                    dataKey={`${s.id}__range`}
+                    stroke="none"
+                    fill={colorForIndex(theme, s.colorIndex)}
+                    fillOpacity={series.length === 1 ? 0.18 : 0.1}
+                    activeDot={false}
+                    isAnimationActive={false}
+                    connectNulls={false}
+                    legendType="none"
+                    tooltipType="none"
+                  />
+                ))}
               {series.map((s) => (
                 <Line
                   key={s.id}
@@ -187,14 +243,15 @@ export function HistoryChart({ kind, range, series }: { kind: string; range: His
                   connectNulls={false}
                 />
               ))}
-            </LineChart>
+            </ComposedChart>
           </ResponsiveContainer>
         </div>
       )}
       {query.data && (
         <p className="text-xs text-muted">
           Moyennes par intervalle de {Math.round(query.data.bucket_seconds / 60)} min
-          {query.data.source === 'hourly' ? ' (agrégats horaires)' : ''}.
+          {query.data.source === 'hourly' ? ' (agrégats horaires)' : ''}
+          {showRange ? ' ; zone colorée : minimum et maximum de chaque intervalle' : ''}.
         </p>
       )}
     </div>

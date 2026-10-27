@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Search, Trash2, UserPlus } from 'lucide-react';
+import { Plus, Search, Send, Trash2, UserPlus } from 'lucide-react';
 import { useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { ApiError, errorMessage } from '@/api/client';
@@ -22,7 +22,7 @@ import { useAuth } from '@/hooks/useAuth';
 import { useTheme } from '@/hooks/useTheme';
 import { useToast } from '@/hooks/useToast';
 import { kindLabel } from '@/lib/format';
-import type { EnergyRole, GeoResult, MetricRef } from '@/types/api';
+import type { EnergyRole, GeoResult, MetricRef, PushProvider, PushSettings, Severity, TariffMode } from '@/types/api';
 
 const adminTabs = [
   ['general', 'Général'],
@@ -71,6 +71,7 @@ export function SettingsPage() {
           <div className="flex flex-col gap-4">
             <ThemeCard />
             <GeneralSettings />
+            <ComfortSettings />
           </div>
         </TabsContent>
         <TabsContent value="weather">
@@ -269,10 +270,11 @@ function EnergySettings() {
     const metric: MetricRef | null = value ? (JSON.parse(value) as MetricRef) : null;
     s.update({ roles: { ...d.roles, [role]: metric } });
   };
+  const num = (v: string) => (v === '' ? null : Number(v));
   return (
     <SectionCard
-      title="Sources énergétiques"
-      description="Associez chaque grandeur à une mesure d'un équipement (onduleur, compteur...). Seules les mesures déjà reçues sont proposées."
+      title="Énergie"
+      description="Sources de mesure, tarif d'électricité et installation photovoltaïque."
       loading={s.query.isLoading}
       dirty={s.dirty}
       saving={s.saving}
@@ -281,27 +283,146 @@ function EnergySettings() {
       onReset={s.reset}
     >
       {d && (
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-          {(Object.keys(energyRoleLabels) as EnergyRole[]).map((role) => {
-            const current = d.roles[role] ?? null;
-            return (
-              <Field key={role} label={energyRoleLabels[role]}>
-                {(p) => (
-                  <Select {...p} value={current ? JSON.stringify({ device_id: current.device_id, kind: current.kind }) : ''} onChange={(e) => setRole(role, e.target.value)}>
-                    <option value="">Non configuré</option>
-                    {current && !metrics.some((m) => m.device_id === current.device_id && m.kind === current.kind) && (
-                      <option value={JSON.stringify({ device_id: current.device_id, kind: current.kind })}>Mesure configurée (aucune donnée reçue)</option>
+        <>
+          <fieldset className="flex flex-col gap-3 rounded-xl border border-line p-3">
+            <legend className="px-1 text-sm font-medium text-ink">Sources de mesure</legend>
+            <p className="text-xs text-muted">Associez chaque grandeur à une mesure d'un équipement (onduleur, compteur...). Seules les mesures déjà reçues sont proposées.</p>
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              {(Object.keys(energyRoleLabels) as EnergyRole[]).map((role) => {
+                const current = d.roles[role] ?? null;
+                return (
+                  <Field key={role} label={energyRoleLabels[role]}>
+                    {(p) => (
+                      <Select {...p} value={current ? JSON.stringify({ device_id: current.device_id, kind: current.kind }) : ''} onChange={(e) => setRole(role, e.target.value)}>
+                        <option value="">Non configuré</option>
+                        {current && !metrics.some((m) => m.device_id === current.device_id && m.kind === current.kind) && (
+                          <option value={JSON.stringify({ device_id: current.device_id, kind: current.kind })}>Mesure configurée (aucune donnée reçue)</option>
+                        )}
+                        {metrics.map((m) => (
+                          <option key={`${m.device_id}-${m.kind}`} value={JSON.stringify({ device_id: m.device_id, kind: m.kind })}>
+                            {m.label}
+                          </option>
+                        ))}
+                      </Select>
                     )}
-                    {metrics.map((m) => (
-                      <option key={`${m.device_id}-${m.kind}`} value={JSON.stringify({ device_id: m.device_id, kind: m.kind })}>
-                        {m.label}
-                      </option>
-                    ))}
+                  </Field>
+                );
+              })}
+            </div>
+          </fieldset>
+
+          <fieldset className="flex flex-col gap-3 rounded-xl border border-line p-3">
+            <legend className="px-1 text-sm font-medium text-ink">Tarif d'électricité (TTC)</legend>
+            <p className="text-xs text-muted">Coût calculé sur le compteur d'import réseau (à défaut, de consommation). Répartition heures pleines / creuses à l'heure près.</p>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <Field label="Formule">
+                {(p) => (
+                  <Select {...p} value={d.tariff.mode} onChange={(e) => s.update({ tariff: { ...d.tariff, mode: e.target.value as TariffMode } })}>
+                    <option value="none">Non renseignée</option>
+                    <option value="base">Base (prix unique)</option>
+                    <option value="peak_offpeak">Heures pleines / heures creuses</option>
                   </Select>
                 )}
               </Field>
-            );
-          })}
+              {d.tariff.mode === 'base' && (
+                <Field label="Prix du kWh (€)" error={s.fieldError('tariff.base_price')}>
+                  {(p) => <Input {...p} type="number" step="0.0001" min={0} value={d.tariff.base_price ?? ''} onChange={(e) => s.update({ tariff: { ...d.tariff, base_price: num(e.target.value) } })} />}
+                </Field>
+              )}
+              {d.tariff.mode === 'peak_offpeak' && (
+                <>
+                  <Field label="Heures pleines (€/kWh)" error={s.fieldError('tariff.peak_price')}>
+                    {(p) => <Input {...p} type="number" step="0.0001" min={0} value={d.tariff.peak_price ?? ''} onChange={(e) => s.update({ tariff: { ...d.tariff, peak_price: num(e.target.value) } })} />}
+                  </Field>
+                  <Field label="Heures creuses (€/kWh)" error={s.fieldError('tariff.offpeak_price')}>
+                    {(p) => <Input {...p} type="number" step="0.0001" min={0} value={d.tariff.offpeak_price ?? ''} onChange={(e) => s.update({ tariff: { ...d.tariff, offpeak_price: num(e.target.value) } })} />}
+                  </Field>
+                </>
+              )}
+              <Field label="Rachat du surplus (€/kWh)" hint="Facultatif" error={s.fieldError('tariff.export_price')}>
+                {(p) => <Input {...p} type="number" step="0.0001" min={0} value={d.tariff.export_price ?? ''} onChange={(e) => s.update({ tariff: { ...d.tariff, export_price: num(e.target.value) } })} />}
+              </Field>
+            </div>
+            {d.tariff.mode === 'peak_offpeak' && (
+              <div className="flex flex-col gap-2">
+                <span className="text-sm font-medium text-ink">Plages d'heures creuses</span>
+                {d.tariff.offpeak_hours.map((r, i) => {
+                  const setRange = (patch: Partial<typeof r>) =>
+                    s.update({ tariff: { ...d.tariff, offpeak_hours: d.tariff.offpeak_hours.map((x, j) => (j === i ? { ...x, ...patch } : x)) } });
+                  return (
+                    <div key={i} className="flex items-center gap-2">
+                      <Input aria-label={`Début de la plage ${i + 1}`} type="time" className="w-32" value={r.start} onChange={(e) => setRange({ start: e.target.value })} />
+                      <span className="text-sm text-ink-2">à</span>
+                      <Input aria-label={`Fin de la plage ${i + 1}`} type="time" className="w-32" value={r.end} onChange={(e) => setRange({ end: e.target.value })} />
+                      <Button size="icon" variant="ghost" aria-label={`Retirer la plage ${i + 1}`} disabled={d.tariff.offpeak_hours.length <= 1} onClick={() => s.update({ tariff: { ...d.tariff, offpeak_hours: d.tariff.offpeak_hours.filter((_, j) => j !== i) } })}>
+                        <Trash2 className="size-4" />
+                      </Button>
+                    </div>
+                  );
+                })}
+                {s.fieldError('tariff.offpeak_hours') && <FormError message={s.fieldError('tariff.offpeak_hours')} />}
+                {d.tariff.offpeak_hours.length < 4 && (
+                  <div>
+                    <Button size="sm" onClick={() => s.update({ tariff: { ...d.tariff, offpeak_hours: [...d.tariff.offpeak_hours, { start: '12:00', end: '14:00' }] } })}>
+                      <Plus className="size-4" aria-hidden /> Ajouter une plage
+                    </Button>
+                  </div>
+                )}
+              </div>
+            )}
+          </fieldset>
+
+          <fieldset className="flex flex-col gap-3 rounded-xl border border-line p-3">
+            <legend className="px-1 text-sm font-medium text-ink">Installation photovoltaïque (prévision)</legend>
+            <p className="text-xs text-muted">Production estimée à partir de l'irradiance prévue par Open-Meteo sur le plan des panneaux. Nécessite le module météo.</p>
+            <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+              <Field label="Puissance crête (kWc)" hint="Vide : pas de prévision" error={s.fieldError('pv_system.peak_power_kw')}>
+                {(p) => <Input {...p} type="number" step="0.1" min={0} value={d.pv_system.peak_power_kw ?? ''} onChange={(e) => s.update({ pv_system: { ...d.pv_system, peak_power_kw: num(e.target.value) } })} />}
+              </Field>
+              <Field label="Inclinaison (°)" hint="0 = à plat" error={s.fieldError('pv_system.tilt')}>
+                {(p) => <Input {...p} type="number" min={0} max={90} value={d.pv_system.tilt} onChange={(e) => s.update({ pv_system: { ...d.pv_system, tilt: Number(e.target.value) } })} />}
+              </Field>
+              <Field label="Orientation (°)" hint="0 = sud, -90 = est, 90 = ouest" error={s.fieldError('pv_system.azimuth')}>
+                {(p) => <Input {...p} type="number" min={-180} max={180} value={d.pv_system.azimuth} onChange={(e) => s.update({ pv_system: { ...d.pv_system, azimuth: Number(e.target.value) } })} />}
+              </Field>
+              <Field label="Rendement global" hint="0,75 à 0,85 en général" error={s.fieldError('pv_system.performance_ratio')}>
+                {(p) => <Input {...p} type="number" step="0.01" min={0.5} max={1} value={d.pv_system.performance_ratio} onChange={(e) => s.update({ pv_system: { ...d.pv_system, performance_ratio: Number(e.target.value) } })} />}
+              </Field>
+            </div>
+          </fieldset>
+        </>
+      )}
+    </SectionCard>
+  );
+}
+
+function ComfortSettings() {
+  const s = useSection('comfort');
+  const d = s.draft;
+  const fields: [keyof NonNullable<typeof d>, string, string][] = [
+    ['temperature_min', 'Température minimale (°C)', 'En dessous : pièce trop fraîche'],
+    ['temperature_max', 'Température maximale (°C)', 'Au-dessus : pièce trop chaude'],
+    ['humidity_min', 'Humidité minimale (%)', 'Air trop sec en dessous'],
+    ['humidity_max', 'Humidité maximale (%)', 'Risque de condensation au-dessus'],
+  ];
+  return (
+    <SectionCard
+      title="Confort et aération"
+      description="Plages utilisées par le conseil d'aération (vue d'ensemble, mode kiosque)."
+      loading={s.query.isLoading}
+      dirty={s.dirty}
+      saving={s.saving}
+      error={s.rawError}
+      onSave={s.save}
+      onReset={s.reset}
+    >
+      {d && (
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          {fields.map(([key, label, hint]) => (
+            <Field key={key} label={label} hint={hint} error={s.fieldError(key)}>
+              {(p) => <Input {...p} type="number" step="0.5" value={d[key]} onChange={(e) => s.update({ [key]: Number(e.target.value) } as Partial<typeof d>)} />}
+            </Field>
+          ))}
         </div>
       )}
     </SectionCard>
@@ -334,28 +455,169 @@ function RetentionSettings() {
   );
 }
 
+function SeveritySelect({ value, onChange, ...props }: { value: Severity; onChange: (v: Severity) => void; id?: string }) {
+  return (
+    <Select {...props} value={value} onChange={(e) => onChange(e.target.value as Severity)}>
+      <option value="info">Info</option>
+      <option value="warning">Avertissement</option>
+      <option value="error">Erreur</option>
+      <option value="critical">Critique</option>
+    </Select>
+  );
+}
+
+const pushProviders: Record<PushProvider, { label: string; token: string; tokenHint: string }> = {
+  ntfy: {
+    label: 'ntfy (ntfy.sh ou serveur auto-hébergé)',
+    token: "Jeton d'accès (facultatif)",
+    tokenHint: 'Jeton « tk_… » ou « utilisateur:mot de passe », uniquement si le sujet est protégé.',
+  },
+  gotify: { label: 'Gotify (auto-hébergé)', token: "Jeton d'application", tokenHint: 'Créé dans Gotify › Apps.' },
+  telegram: { label: 'Telegram (bot)', token: 'Jeton du bot', tokenHint: 'Fourni par @BotFather (format 123456:ABC…).' },
+};
+
 function NotificationSettings() {
   const s = useSection('notifications');
   const d = s.draft;
   return (
-    <SectionCard title="Notifications" loading={s.query.isLoading} dirty={s.dirty} saving={s.saving} error={s.rawError} onSave={s.save} onReset={s.reset}>
-      {d && (
-        <>
-          <Switch checked={d.ui_enabled} onCheckedChange={(ui_enabled) => s.update({ ui_enabled })} label="Notifications dans l'interface" />
-          <Field label="Gravité minimale notifiée">
-            {(p) => (
-              <Select {...p} value={d.ui_min_severity} onChange={(e) => s.update({ ui_min_severity: e.target.value as 'warning' })}>
-                <option value="info">Info</option>
-                <option value="warning">Avertissement</option>
-                <option value="error">Erreur</option>
-                <option value="critical">Critique</option>
-              </Select>
-            )}
+    <div className="flex flex-col gap-4">
+      <SectionCard title="Notifications" loading={s.query.isLoading} dirty={s.dirty} saving={s.saving} error={s.rawError} onSave={s.save} onReset={s.reset}>
+        {d && (
+          <>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <Switch checked={d.ui_enabled} onCheckedChange={(ui_enabled) => s.update({ ui_enabled })} label="Notifications dans l'interface" />
+              <Field label="Gravité minimale (interface)">{(p) => <SeveritySelect {...p} value={d.ui_min_severity} onChange={(ui_min_severity) => s.update({ ui_min_severity })} />}</Field>
+            </div>
+            <PushFields s={s} />
+            <Switch checked={false} onCheckedChange={() => undefined} disabled label="Notifications par e-mail" description="Adaptateur prévu, non disponible dans cette version." />
+          </>
+        )}
+      </SectionCard>
+      <PushTokenCard draft={d?.push} />
+    </div>
+  );
+}
+
+function PushFields({ s }: { s: ReturnType<typeof useSection<'notifications'>> }) {
+  const d = s.draft!;
+  const p = d.push;
+  const set = (patch: Partial<PushSettings>) => s.update({ push: { ...p, ...patch } });
+  const status = s.meta?.push_status;
+  return (
+    <fieldset className="flex flex-col gap-3 rounded-xl border border-line p-3">
+      <legend className="px-1 text-sm font-medium text-ink">Notifications push (téléphone)</legend>
+      <Switch
+        checked={p.enabled}
+        onCheckedChange={(enabled) => set({ enabled })}
+        label="Envoyer les alertes sur le téléphone"
+        description="Alertes, rappels et notifications de scénarios, même quand le tableau de bord est fermé."
+      />
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <Field label="Service">
+          {(fp) => (
+            <Select {...fp} value={p.provider} onChange={(e) => set({ provider: e.target.value as PushProvider })}>
+              {(Object.keys(pushProviders) as PushProvider[]).map((k) => (
+                <option key={k} value={k}>
+                  {pushProviders[k].label}
+                </option>
+              ))}
+            </Select>
+          )}
+        </Field>
+        <Field label="Gravité minimale (push)" error={s.fieldError('push.min_severity')}>
+          {(fp) => <SeveritySelect {...fp} value={p.min_severity} onChange={(min_severity) => set({ min_severity })} />}
+        </Field>
+        {p.provider !== 'telegram' && (
+          <Field label="Adresse du serveur" hint={p.provider === 'ntfy' ? 'https://ntfy.sh ou votre serveur' : 'ex. : http://192.168.1.20:8070'} error={s.fieldError('push.server_url')}>
+            {(fp) => <Input {...fp} value={p.server_url ?? ''} onChange={(e) => set({ server_url: e.target.value || null })} placeholder={p.provider === 'ntfy' ? 'https://ntfy.sh' : 'http://'} autoComplete="off" />}
           </Field>
-          <Switch checked={false} onCheckedChange={() => undefined} disabled label="Notifications par e-mail" description="Adaptateur prévu, non disponible dans cette version." />
-        </>
+        )}
+        {p.provider === 'ntfy' && (
+          <Field label="Sujet" hint="Choisissez un nom difficile à deviner sur ntfy.sh (sujets publics)." error={s.fieldError('push.topic')}>
+            {(fp) => <Input {...fp} value={p.topic ?? ''} onChange={(e) => set({ topic: e.target.value || null })} placeholder="maison-alertes-7f3k" autoComplete="off" />}
+          </Field>
+        )}
+        {p.provider === 'telegram' && (
+          <Field label="Destinataire" hint="Identifiant numérique de la conversation, ou @nom_du_canal." error={s.fieldError('push.chat_id')}>
+            {(fp) => <Input {...fp} value={p.chat_id ?? ''} onChange={(e) => set({ chat_id: e.target.value || null })} placeholder="123456789" autoComplete="off" />}
+          </Field>
+        )}
+      </div>
+      <Switch checked={p.send_resolved} onCheckedChange={(send_resolved) => set({ send_resolved })} label="Prévenir aussi quand une alerte est résolue" />
+      {status && (status.last_error || status.last_success_at) && (
+        <p className={status.last_error ? 'text-sm text-critical' : 'text-sm text-ink-2'}>
+          {status.last_error ? (
+            <>
+              Dernier échec <TimeAgo iso={status.last_error_at} /> : {status.last_error}
+            </>
+          ) : (
+            <>
+              Dernier envoi réussi <TimeAgo iso={status.last_success_at} /> ({status.sent} envoyée{status.sent > 1 ? 's' : ''})
+            </>
+          )}
+        </p>
       )}
-    </SectionCard>
+    </fieldset>
+  );
+}
+
+function PushTokenCard({ draft }: { draft: PushSettings | undefined }) {
+  const qc = useQueryClient();
+  const { push } = useToast();
+  const settings = useQuery({ queryKey: keys.settings, queryFn: api.settings });
+  const [token, setToken] = useState('');
+  const [result, setResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const tokenSet = settings.data?.meta.push_token_set ?? false;
+  const provider = pushProviders[draft?.provider ?? 'ntfy'];
+  const refresh = () => void qc.invalidateQueries({ queryKey: keys.settings });
+  const save = useMutation({
+    mutationFn: () => api.setPushToken(token),
+    onSuccess: () => {
+      setToken('');
+      push({ title: 'Jeton enregistré', message: 'Il est chiffré côté serveur et ne sera plus affiché.', tone: 'success' });
+      refresh();
+    },
+  });
+  const clear = useMutation({ mutationFn: api.clearPushToken, onSuccess: refresh });
+  const test = useMutation({ mutationFn: () => api.testPush(draft), onSuccess: setResult, onError: (e) => setResult({ ok: false, message: errorMessage(e) }) });
+  const error = save.error instanceof ApiError ? save.error : null;
+  return (
+    <Card>
+      <CardHeader title={provider.token} description={`${provider.tokenHint} Stocké chiffré ; jamais renvoyé au navigateur.`} />
+      <CardBody className="flex flex-col gap-3">
+        <p className="text-sm text-ink-2">{tokenSet ? 'Un jeton est enregistré.' : 'Aucun jeton enregistré.'}</p>
+        <form
+          className="flex flex-col gap-2 sm:flex-row sm:items-end"
+          onSubmit={(e) => {
+            e.preventDefault();
+            save.mutate();
+          }}
+        >
+          <Field label={tokenSet ? 'Remplacer le jeton' : 'Jeton'} error={error?.fieldMessage('token')} className="flex-1">
+            {(p) => <Input {...p} type="password" value={token} onChange={(e) => setToken(e.target.value)} autoComplete="off" />}
+          </Field>
+          <Button type="submit" variant="primary" loading={save.isPending} disabled={!token.trim()}>
+            Enregistrer le jeton
+          </Button>
+          {tokenSet && (
+            <Button onClick={() => clear.mutate()} loading={clear.isPending}>
+              Supprimer
+            </Button>
+          )}
+        </form>
+        <div className="flex flex-col gap-2 border-t border-line pt-3 sm:flex-row sm:items-center">
+          <Button onClick={() => test.mutate()} loading={test.isPending} disabled={!draft}>
+            <Send className="size-4" aria-hidden /> Envoyer une notification de test
+          </Button>
+          <span className="text-xs text-muted">Utilise les réglages affichés ci-dessus, même non enregistrés.</span>
+        </div>
+        {result && (
+          <p role="status" className={result.ok ? 'rounded-lg bg-good-soft p-2 text-sm text-ink' : 'rounded-lg bg-critical-soft p-2 text-sm text-ink'}>
+            {result.message}
+          </p>
+        )}
+      </CardBody>
+    </Card>
   );
 }
 

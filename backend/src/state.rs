@@ -8,7 +8,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    alerts::{Notifier, UiNotifier},
+    alerts::{Notification, Notifier, UiNotifier},
     auth::LoginLimiter,
     automation::{AutomationHandle, Signal},
     cameras::{CameraService, mediamtx::MediaMtxClient},
@@ -19,6 +19,7 @@ use crate::{
     hub::Hub,
     mqtt::{MqttControl, MqttHandle, diagnostics::Diagnostics},
     netguard::NetworkPolicy,
+    push::{PushNotifier, PushService},
     sensors::SensorRegistry,
     settings::SettingsStore,
     storage::persister::{MeasurementRow, Persister},
@@ -41,6 +42,7 @@ pub struct AppStateInner {
     pub devices: DeviceService,
     pub automation: AutomationHandle,
     pub weather: WeatherService,
+    pub push: Arc<PushService>,
     pub notifiers: Vec<Box<dyn Notifier>>,
     pub login_limiter: LoginLimiter,
     pub started_at: DateTime<Utc>,
@@ -63,6 +65,7 @@ pub struct Receivers {
     pub mqtt_control: mpsc::Receiver<MqttControl>,
     pub measurements: mpsc::Receiver<MeasurementRow>,
     pub automation: mpsc::Receiver<Signal>,
+    pub push: mpsc::Receiver<Notification>,
 }
 
 /// Dépendances remplaçables (doubles de test).
@@ -81,6 +84,8 @@ impl AppState {
         let (mqtt, mqtt_rx) = MqttHandle::new();
         let (persister, measurements_rx) = Persister::new();
         let (automation, automation_rx) = AutomationHandle::new();
+        let (push, push_rx) = PushService::new();
+        let push = Arc::new(push);
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(10))
             .user_agent(concat!("smart-home-dashboard/", env!("CARGO_PKG_VERSION")))
@@ -97,7 +102,8 @@ impl AppState {
         let inner = AppStateInner {
             crypto: SecretBox::new(config.secret_key.expose()),
             network: NetworkPolicy::new(config.allowed_networks.clone()),
-            notifiers: vec![Box::new(UiNotifier(hub.clone()))],
+            notifiers: vec![Box::new(UiNotifier(hub.clone())), Box::new(PushNotifier(push.clone()))],
+            push,
             hub,
             events,
             settings,
@@ -126,6 +132,7 @@ impl AppState {
                 mqtt_control: mqtt_rx,
                 measurements: measurements_rx,
                 automation: automation_rx,
+                push: push_rx,
             },
         ))
     }

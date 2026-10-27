@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use axum::{Json, extract::State, http::StatusCode};
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration, NaiveTime, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -9,7 +9,11 @@ use uuid::Uuid;
 use crate::{
     alerts::{self, AlertRecord},
     auth::{Admin, Authenticated, Viewer},
-    cameras::{self, CameraView, GatewayStatus},
+    cameras::{
+        self, CameraView, GatewayStatus,
+        recording::{self, RecordingRow},
+    },
+    comfort::{self, ComfortReport},
     devices::{
         self, CommandRecord, DeviceStateView,
         shutter::{ShutterCapabilities, ShutterCommand, ShutterConfig},
@@ -89,7 +93,18 @@ pub async fn history(
 ) -> AppResult<Json<history::HistoryResponse>> {
     validate_kind_name(&q.kind).map_err(|e| AppError::field("kind", e))?;
     let (from, to) = resolve_range(q.range.as_deref(), q.from, q.to, Utc::now())?;
-    let ids: Vec<Uuid> = match q.device_ids.as_deref().filter(|s| !s.is_empty()) {
+    let ids = sensor_ids(&state, q.device_ids.as_deref())?;
+    if ids.len() > 20 {
+        return Err(AppError::field("device_ids", "20 séries maximum"));
+    }
+    let raw_days = state.settings.get().retention.raw_measurements_days;
+    Ok(Json(
+        history::query_history(&state.db, &ids, &q.kind, from, to, raw_days).await?,
+    ))
+}
+
+fn sensor_ids(state: &AppState, list: Option<&str>) -> AppResult<Vec<Uuid>> {
+    let ids: Vec<Uuid> = match list.filter(|s| !s.is_empty()) {
         Some(list) => list
             .split(',')
             .map(|s| s.trim().parse::<Uuid>())
@@ -102,12 +117,91 @@ pub async fn history(
             .map(|v| v.device_id)
             .collect(),
     };
-    if ids.len() > 20 {
-        return Err(AppError::field("device_ids", "20 séries maximum"));
+    if ids.len() > 50 {
+        return Err(AppError::field("device_ids", "50 capteurs maximum"));
     }
-    let raw_days = state.settings.get().retention.raw_measurements_days;
+    Ok(ids)
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ExtremesQuery {
+    pub kind: String,
+    /// `today` (depuis minuit, heure locale) ou `24h`.
+    #[serde(default)]
+    pub period: Option<String>,
+    #[serde(default)]
+    pub device_ids: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ExtremesResponse {
+    pub kind: String,
+    pub from: DateTime<Utc>,
+    pub to: DateTime<Utc>,
+    pub items: Vec<history::Extremes>,
+}
+
+pub async fn extremes(
+    State(state): State<AppState>,
+    Viewer(_): Viewer,
+    ApiQuery(q): ApiQuery<ExtremesQuery>,
+) -> AppResult<Json<ExtremesResponse>> {
+    validate_kind_name(&q.kind).map_err(|e| AppError::field("kind", e))?;
+    let now = Utc::now();
+    let from = match q.period.as_deref().unwrap_or("today") {
+        "24h" => now - Duration::hours(24),
+        "today" => {
+            let tz: chrono_tz::Tz = state
+                .settings
+                .get()
+                .general
+                .timezone
+                .parse()
+                .unwrap_or(chrono_tz::Europe::Paris);
+            let midnight = now.with_timezone(&tz).date_naive().and_time(NaiveTime::MIN);
+            tz.from_local_datetime(&midnight)
+                .earliest()
+                .map(|d| d.with_timezone(&Utc))
+                .unwrap_or(now - Duration::hours(24))
+        }
+        other => {
+            return Err(AppError::field(
+                "period",
+                format!("période « {other} » inconnue (today, 24h)"),
+            ));
+        }
+    };
+    let ids = sensor_ids(&state, q.device_ids.as_deref())?;
+    let items = history::query_extremes(&state.db, &ids, &q.kind, from, now).await?;
+    Ok(Json(ExtremesResponse {
+        kind: q.kind,
+        from,
+        to: now,
+        items,
+    }))
+}
+
+pub async fn comfort_report(State(state): State<AppState>, Viewer(_): Viewer) -> Json<ComfortReport> {
+    Json(comfort::report(&state))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RecordingsQuery {
+    #[serde(default)]
+    pub camera_id: Option<Uuid>,
+    #[serde(default)]
+    pub limit: Option<i64>,
+    #[serde(default)]
+    pub offset: Option<i64>,
+}
+
+pub async fn recordings(
+    State(state): State<AppState>,
+    Viewer(_): Viewer,
+    ApiQuery(q): ApiQuery<RecordingsQuery>,
+) -> AppResult<Json<Page<RecordingRow>>> {
     Ok(Json(
-        history::query_history(&state.db, &ids, &q.kind, from, to, raw_days).await?,
+        recording::list(&state.db, q.camera_id, q.limit.unwrap_or(20), q.offset.unwrap_or(0)).await?,
     ))
 }
 
@@ -217,12 +311,14 @@ pub async fn geocode(
 
 pub async fn energy_summary(State(state): State<AppState>, Viewer(_): Viewer) -> Json<energy::EnergySummary> {
     let settings = state.settings.get();
+    let weather = state.weather.snapshot().filter(|_| settings.weather.enabled);
     Json(
         energy::summary(
             &state.db,
             &state.sensors,
-            &settings.energy.roles,
+            &settings.energy,
             &settings.general.timezone,
+            weather.as_ref().map(|w| &w.data),
         )
         .await,
     )

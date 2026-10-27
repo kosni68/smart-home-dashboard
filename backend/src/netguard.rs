@@ -29,24 +29,7 @@ impl NetworkPolicy {
     }
 
     pub fn check_ip(&self, ip: IpAddr) -> Result<(), String> {
-        let ip = match ip {
-            IpAddr::V6(v6) => v6.to_ipv4_mapped().map(IpAddr::V4).unwrap_or(IpAddr::V6(v6)),
-            v4 => v4,
-        };
-        if ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() {
-            return Err(format!(
-                "l'adresse {ip} est interdite (boucle locale, multicast ou non spécifiée)"
-            ));
-        }
-        match ip {
-            IpAddr::V4(v4) if v4.is_link_local() || v4.is_broadcast() => {
-                return Err(format!("l'adresse {ip} est interdite (link-local ou diffusion)"));
-            }
-            IpAddr::V6(v6) if (v6.segments()[0] & 0xffc0) == 0xfe80 => {
-                return Err(format!("l'adresse {ip} est interdite (link-local)"));
-            }
-            _ => {}
-        }
+        let ip = reject_dangerous(ip)?;
         if self.allowed.iter().any(|net| net.contains(&ip)) {
             Ok(())
         } else {
@@ -56,10 +39,38 @@ impl NetworkPolicy {
         }
     }
 
+    /// Destination sortante vers un service Internet (notifications push) :
+    /// adresse publique, ou réseau autorisé pour un serveur auto-hébergé. Les
+    /// autres adresses privées (réseau Docker...) restent refusées.
+    pub fn check_outbound_ip(&self, ip: IpAddr) -> Result<(), String> {
+        let ip = reject_dangerous(ip)?;
+        if self.allowed.iter().any(|net| net.contains(&ip)) || is_public(ip) {
+            Ok(())
+        } else {
+            Err(format!(
+                "l'adresse {ip} est privée et n'appartient à aucun réseau autorisé (variable ALLOWED_NETWORKS)"
+            ))
+        }
+    }
+
     /// Résout un nom d'hôte (ou une IP littérale) et vérifie chaque adresse.
     pub async fn resolve_and_check(&self, host: &str, port: u16) -> Result<Vec<SocketAddr>, String> {
+        self.resolve_with(host, port, Self::check_ip).await
+    }
+
+    /// Comme [`Self::resolve_and_check`], selon [`Self::check_outbound_ip`].
+    pub async fn resolve_outbound(&self, host: &str, port: u16) -> Result<Vec<SocketAddr>, String> {
+        self.resolve_with(host, port, Self::check_outbound_ip).await
+    }
+
+    async fn resolve_with(
+        &self,
+        host: &str,
+        port: u16,
+        check: fn(&Self, IpAddr) -> Result<(), String>,
+    ) -> Result<Vec<SocketAddr>, String> {
         if let Ok(ip) = host.trim_matches(|c| c == '[' || c == ']').parse::<IpAddr>() {
-            self.check_ip(ip)?;
+            check(self, ip)?;
             return Ok(vec![SocketAddr::new(ip, port)]);
         }
         if !is_valid_hostname(host) {
@@ -75,9 +86,58 @@ impl NetworkPolicy {
             return Err(format!("aucune adresse trouvée pour « {host} »"));
         }
         for addr in &addrs {
-            self.check_ip(addr.ip())?;
+            check(self, addr.ip())?;
         }
         Ok(addrs)
+    }
+}
+
+/// Refuse les adresses jamais légitimes (boucle locale, link-local dont
+/// 169.254.169.254, multicast, diffusion, non spécifiée) ; normalise les
+/// adresses IPv4 encapsulées en IPv6.
+fn reject_dangerous(ip: IpAddr) -> Result<IpAddr, String> {
+    let ip = match ip {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map(IpAddr::V4).unwrap_or(IpAddr::V6(v6)),
+        v4 => v4,
+    };
+    if ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() {
+        return Err(format!(
+            "l'adresse {ip} est interdite (boucle locale, multicast ou non spécifiée)"
+        ));
+    }
+    match ip {
+        IpAddr::V4(v4) if v4.is_link_local() || v4.is_broadcast() => {
+            Err(format!("l'adresse {ip} est interdite (link-local ou diffusion)"))
+        }
+        IpAddr::V6(v6) if (v6.segments()[0] & 0xffc0) == 0xfe80 => {
+            Err(format!("l'adresse {ip} est interdite (link-local)"))
+        }
+        _ => Ok(ip),
+    }
+}
+
+/// Adresse unicast publique (hors plages privées, partagées, réservées et de
+/// documentation).
+pub fn is_public(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let [a, b, c, _] = v4.octets();
+            !(v4.is_private()
+                || v4.is_loopback()
+                || v4.is_link_local()
+                || v4.is_broadcast()
+                || v4.is_documentation()
+                || v4.is_unspecified()
+                || a == 0
+                || (a == 100 && (64..128).contains(&b))
+                || (a == 192 && b == 0 && c == 0)
+                || (a == 198 && (18..20).contains(&b))
+                || a >= 224)
+        }
+        IpAddr::V6(v6) => {
+            let s = v6.segments();
+            (s[0] & 0xe000) == 0x2000 && !(s[0] == 0x2001 && s[1] == 0x0db8)
+        }
     }
 }
 
@@ -196,6 +256,26 @@ mod tests {
                 open.check_ip(ip.parse().unwrap()).is_err(),
                 "{ip} aurait dû être refusée"
             );
+        }
+    }
+
+    #[test]
+    fn outbound_destinations_are_public_or_allowed() {
+        let p = lan_policy();
+        for ok in ["8.8.8.8", "159.69.10.1", "192.168.1.50", "2a01:4f8::1"] {
+            assert!(p.check_outbound_ip(ok.parse().unwrap()).is_ok(), "{ok}");
+        }
+        for ko in [
+            "172.18.0.3",
+            "10.0.0.2",
+            "192.168.2.1",
+            "100.64.0.1",
+            "127.0.0.1",
+            "169.254.169.254",
+            "fd00::1",
+            "::ffff:10.0.0.1",
+        ] {
+            assert!(p.check_outbound_ip(ko.parse().unwrap()).is_err(), "{ko}");
         }
     }
 

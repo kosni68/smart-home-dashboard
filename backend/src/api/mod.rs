@@ -55,6 +55,9 @@ pub fn router(state: AppState) -> Router {
         .route("/sensors", get(data_routes::sensors))
         .route("/measurements/kinds", get(data_routes::kinds))
         .route("/measurements/history", get(data_routes::history))
+        .route("/measurements/extremes", get(data_routes::extremes))
+        .route("/comfort", get(data_routes::comfort_report))
+        .route("/recordings", get(data_routes::recordings))
         .route("/events", get(data_routes::events))
         .route("/alerts", get(data_routes::alerts))
         .route("/alerts/{id}/ack", post(data_routes::ack_alert))
@@ -106,6 +109,15 @@ pub fn router(state: AppState) -> Router {
             put(config_routes::update_camera).delete(config_routes::delete_camera),
         )
         .route("/cameras/{id}/test", post(config_routes::test_camera))
+        .route(
+            "/cameras/{id}/record",
+            post(config_routes::start_recording).delete(config_routes::stop_recording),
+        )
+        .route(
+            "/notifications/push-token",
+            put(config_routes::set_push_token).delete(config_routes::clear_push_token),
+        )
+        .route("/notifications/test", post(config_routes::test_push))
         .route("/settings", get(config_routes::get_settings))
         .route("/settings/{section}", put(config_routes::put_settings))
         .route("/mqtt/status", get(config_routes::mqtt_status))

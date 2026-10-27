@@ -220,6 +220,28 @@ export function CameraSettings() {
                 <Input {...p} type="number" min={1} max={16} value={display.draft!.max_simultaneous_streams} onChange={(e) => display.update({ max_simultaneous_streams: Number(e.target.value) })} />
               )}
             </Field>
+            <fieldset className="flex flex-col gap-3 rounded-xl border border-line p-3 sm:col-span-2">
+              <legend className="px-1 text-sm font-medium text-ink">Enregistrement sur événement</legend>
+              <Switch
+                checked={display.draft.recording_enabled}
+                onCheckedChange={(recording_enabled) => display.update({ recording_enabled })}
+                disabled={display.meta?.gateway_enabled === false}
+                label="Autoriser l'enregistrement vidéo"
+                description="Déclenché par un scénario (action « Enregistrer la caméra ») ou par le bouton « Enregistrer ». La caméra n'est sollicitée que pendant l'enregistrement ; pas de pré-enregistrement."
+              />
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <Field label="Durée par défaut (secondes)" hint="Prolongée si un nouvel événement survient pendant l'enregistrement" error={display.fieldError('recording_default_seconds')}>
+                  {(p) => (
+                    <Input {...p} type="number" min={10} max={1800} value={display.draft!.recording_default_seconds} onChange={(e) => display.update({ recording_default_seconds: Number(e.target.value) })} />
+                  )}
+                </Field>
+                <Field label="Conservation des vidéos (jours)" hint="Suppression automatique par la passerelle vidéo" error={display.fieldError('recording_retention_days')}>
+                  {(p) => (
+                    <Input {...p} type="number" min={1} max={90} value={display.draft!.recording_retention_days} onChange={(e) => display.update({ recording_retention_days: Number(e.target.value) })} />
+                  )}
+                </Field>
+              </div>
+            </fieldset>
           </div>
         )}
       </SectionCard>

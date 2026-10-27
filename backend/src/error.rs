@@ -179,6 +179,11 @@ impl Validator {
         self.errors.is_empty()
     }
 
+    /// Erreurs accumulées (validation partielle intégrée à une autre).
+    pub fn into_errors(self) -> Vec<FieldError> {
+        self.errors
+    }
+
     pub fn finish(self) -> AppResult<()> {
         if self.errors.is_empty() {
             Ok(())

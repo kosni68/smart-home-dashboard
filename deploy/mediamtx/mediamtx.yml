@@ -11,13 +11,15 @@ writeTimeout: 10s
 
 authMethod: internal
 authInternalUsers:
-  # Lecture des flux : uniquement joignable depuis le réseau Docker (le
-  # reverse proxy contrôle la session avant de relayer WebRTC/HLS).
+  # Lecture des flux et des enregistrements : uniquement joignable depuis le
+  # réseau Docker (le reverse proxy contrôle la session avant de relayer
+  # WebRTC/HLS/relecture).
   - user: any
     pass:
     ips: []
     permissions:
       - action: read
+      - action: playback
   # Publication locale : transcodage FFmpeg lancé par MediaMTX lui-même.
   - user: any
     pass:
@@ -36,9 +38,16 @@ api: true
 apiAddress: :9997
 metrics: false
 pprof: false
-playback: false
 
-# Serveur RTSP interne (non publié) : utilisé par le transcodage.
+# Relecture des enregistrements sur événement (réseau interne, relayée par
+# nginx après contrôle de session). Les chemins « cam-…-rec » et leur durée de
+# conservation sont configurés par le backend ; les fichiers sont dans le
+# volume « recordings ».
+playback: true
+playbackAddress: :9996
+
+# Serveur RTSP interne (non publié) : utilisé par le transcodage et par
+# l'enregistrement (lecture du flux en direct).
 rtsp: true
 rtspTransports: [tcp]
 rtspAddress: :8554

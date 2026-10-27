@@ -1,21 +1,24 @@
-import { BatteryMedium, Droplets, Info } from 'lucide-react';
+import { ArrowDown, ArrowUp, BatteryMedium, Droplets, Info } from 'lucide-react';
 import { StatusBadge, TimeAgo, sensorHealthStatus } from '@/components/status';
 import { Card } from '@/components/ui/card';
 import { useNow } from '@/hooks/useNow';
 import { cn } from '@/lib/cn';
-import { formatDuration, formatReading, freshnessOf, kindLabel, liveHealth } from '@/lib/format';
-import type { SensorView } from '@/types/api';
+import { formatDuration, formatReading, formatTemperature, formatTime, freshnessOf, kindLabel, liveHealth } from '@/lib/format';
+import type { Extremes, SensorView } from '@/types/api';
 
 export function SensorCard({
   sensor,
   temperatureUnit = 'celsius',
   showHumidity = true,
   compact = false,
+  extremes,
 }: {
   sensor: SensorView;
   temperatureUnit?: 'celsius' | 'fahrenheit';
   showHumidity?: boolean;
   compact?: boolean;
+  /** Minimum et maximum de température de la journée. */
+  extremes?: Extremes;
 }) {
   const now = useNow();
   const temperature = sensor.readings.find((r) => r.kind === 'temperature');
@@ -62,6 +65,22 @@ export function SensorCard({
       ) : (
         <p className="text-sm text-ink-2">
           Aucune mesure reçue — surveillance depuis {formatDuration((now - new Date(sensor.monitoring_since).getTime()) / 1000)}.
+        </p>
+      )}
+
+      {extremes && temperature && extremes.count > 1 && (
+        <p className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-ink-2" aria-label="Minimum et maximum du jour">
+          <span className="text-muted">Aujourd'hui</span>
+          <span className="inline-flex items-center gap-0.5" title={`Minimum à ${formatTime(extremes.min_ts)}`}>
+            <ArrowDown className="size-3 text-accent" aria-hidden />
+            <span className="text-ink tabular">{formatTemperature(extremes.min, temperatureUnit)}</span>
+            <span className="text-muted">({formatTime(extremes.min_ts)})</span>
+          </span>
+          <span className="inline-flex items-center gap-0.5" title={`Maximum à ${formatTime(extremes.max_ts)}`}>
+            <ArrowUp className="size-3 text-serious" aria-hidden />
+            <span className="text-ink tabular">{formatTemperature(extremes.max, temperatureUnit)}</span>
+            <span className="text-muted">({formatTime(extremes.max_ts)})</span>
+          </span>
         </p>
       )}
 
