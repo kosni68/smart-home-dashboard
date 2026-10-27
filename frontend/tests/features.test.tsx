@@ -4,13 +4,15 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { AdviceContent } from '@/features/comfort/VentilationAdvice';
 import { playbackUrl, recordingDuration } from '@/features/cameras/Recordings';
 import { isWithin, loadKioskPrefs, saveKioskPrefs, defaultKioskPrefs } from '@/features/kiosk/kiosk';
+import { defaultOverviewLayout, loadOverviewLayout, moveWidget, stepSize, type OverviewLayout } from '@/features/overview/layout';
 import { mergeSeries } from '@/features/sensors/HistoryChart';
 import { SensorCard } from '@/features/sensors/SensorCard';
 import { formatEuro } from '@/lib/format';
 import { AlertsPage } from '@/pages/AlertsPage';
 import { EnergyPage } from '@/pages/EnergyPage';
+import { OverviewPage } from '@/pages/OverviewPage';
 import { SettingsPage } from '@/pages/SettingsPage';
-import type { ComfortReport, EnergySummary, HistoryResponse, KindInfo } from '@/types/api';
+import type { ComfortReport, EnergySummary, HistoryResponse, KindInfo, Overview } from '@/types/api';
 import { mockFetch, renderWithProviders, sensor } from './utils';
 
 afterEach(() => localStorage.clear());
@@ -142,6 +144,91 @@ describe('styles d’affichage', () => {
     localStorage.setItem('shd-style', 'fluo');
     renderWithProviders(<SettingsPage />, { role: 'viewer' });
     expect(document.documentElement.dataset.style).toBe('classic');
+  });
+});
+
+describe('vue d’ensemble personnalisable', () => {
+  const ids = (layout: OverviewLayout) => layout.map((w) => w.id);
+
+  it('valide la disposition enregistrée et y ajoute les blocs manquants', () => {
+    expect(loadOverviewLayout()).toEqual(defaultOverviewLayout);
+    localStorage.setItem(
+      'shd-overview-layout',
+      JSON.stringify({
+        version: 1,
+        widgets: [
+          { id: 'events', size: 'half', hidden: true },
+          { id: 'inconnu', size: 'full', hidden: false },
+          { id: 'events', size: 'full', hidden: false },
+          { id: 'cameras', size: 'géante', hidden: 'non' },
+        ],
+      }),
+    );
+    const layout = loadOverviewLayout();
+    expect(layout).toHaveLength(defaultOverviewLayout.length);
+    expect(layout.find((w) => w.id === 'events')).toEqual({ id: 'events', size: 'half', hidden: true });
+    expect(layout.find((w) => w.id === 'cameras')).toEqual({ id: 'cameras', size: 'two-thirds', hidden: false });
+    expect(ids(layout).indexOf('events')).toBeLessThan(ids(layout).indexOf('cameras'));
+    // Un bloc absent reprend sa place après son prédécesseur par défaut.
+    expect(ids(layout)[0]).toBe('stat-outdoor');
+    expect(ids(layout).indexOf('alerts')).toBe(ids(layout).indexOf('cameras') + 1);
+
+    localStorage.setItem('shd-overview-layout', JSON.stringify({ version: 99, widgets: [] }));
+    expect(loadOverviewLayout()).toEqual(defaultOverviewLayout);
+    localStorage.setItem('shd-overview-layout', '{pas du json');
+    expect(loadOverviewLayout()).toEqual(defaultOverviewLayout);
+  });
+
+  it('déplace un bloc et borne sa largeur', () => {
+    const forward = ids(moveWidget(defaultOverviewLayout, 'stat-outdoor', 'temperatures'));
+    expect(forward.slice(0, 5)).toEqual(['stat-weather', 'stat-sensors', 'stat-alerts', 'temperatures', 'stat-outdoor']);
+    const backward = ids(moveWidget(defaultOverviewLayout, 'events', 'stat-outdoor'));
+    expect(backward.slice(0, 2)).toEqual(['events', 'stat-outdoor']);
+    expect(moveWidget(defaultOverviewLayout, 'events', 'events')).toBe(defaultOverviewLayout);
+    expect(stepSize('quarter', -1)).toBe('quarter');
+    expect(stepSize('third', 1)).toBe('half');
+    expect(stepSize('full', 1)).toBe('full');
+  });
+
+  it('masque, élargit et réinitialise les blocs depuis la page', async () => {
+    const overview = {
+      server_time: new Date().toISOString(),
+      sensors: [],
+      mqtt: { state: 'connected', last_message_at: null },
+      cameras: [],
+      weather: { enabled: false, configured: false, location_name: null, refresh_minutes: 15, snapshot: null, status: { last_attempt_at: null, last_error: null, last_error_at: null }, stale: false },
+      energy_configured: false,
+      active_alerts: [],
+      active_alert_count: 0,
+      recent_events: [],
+      gateway: { enabled: false, reachable: false, version: null, last_check_at: null, last_error: null, last_sync_at: null, managed_paths: 0 },
+    } as unknown as Overview;
+    mockFetch({ '/overview': overview, '/settings': { meta: {} }, '/measurements/extremes': { items: [] } });
+    renderWithProviders(<OverviewPage />, { role: 'viewer' });
+    expect(await screen.findByRole('heading', { name: 'Énergie' })).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Personnaliser' }));
+    expect(screen.getByRole('button', { name: /disposition par défaut/i })).toBeDisabled();
+    // Rien à afficher sans capteur : le bloc Aération reste disponible en personnalisation.
+    expect(screen.getByRole('button', { name: 'Déplacer le bloc « Aération »' })).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Masquer le bloc « Énergie »' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Élargir le bloc « Système »' }));
+    const tray = screen.getByRole('region', { name: 'Blocs masqués' });
+    expect(within(tray).getByRole('button', { name: 'Afficher le bloc « Énergie »' })).toBeInTheDocument();
+    expect(loadOverviewLayout().find((w) => w.id === 'energy')?.hidden).toBe(true);
+    expect(loadOverviewLayout().find((w) => w.id === 'system')?.size).toBe('half');
+
+    await userEvent.click(screen.getByRole('button', { name: 'Terminer' }));
+    expect(screen.queryByRole('heading', { name: 'Énergie' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Aération' })).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Système' })).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Personnaliser' }));
+    await userEvent.click(screen.getByRole('button', { name: /disposition par défaut/i }));
+    await userEvent.click(screen.getByRole('button', { name: 'Terminer' }));
+    expect(screen.getByRole('heading', { name: 'Énergie' })).toBeInTheDocument();
+    expect(loadOverviewLayout()).toEqual(defaultOverviewLayout);
   });
 });
 

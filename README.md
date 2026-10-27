@@ -37,7 +37,7 @@ Documentation complémentaire : [référence de l'API](docs/api.md) · [guide de
 
 | Module | Contenu |
 |---|---|
-| Vue d'ensemble | Températures des pièces et extérieure (min/max du jour), conseil d'aération, aperçu caméras, disponibilité des capteurs, état MQTT, météo, énergie, alertes actives, derniers événements, date d'actualisation |
+| Vue d'ensemble | Températures des pièces et extérieure (min/max du jour), conseil d'aération, aperçu caméras, disponibilité des capteurs, état MQTT, météo, énergie, alertes actives, derniers événements, date d'actualisation ; disposition personnalisable sur chaque appareil (ordre par glisser-déposer, souris, tactile ou clavier ; largeur ; blocs masqués) |
 | Mode kiosque | Page `/kiosk` pour tablette murale : grande horloge, météo, températures, conseil d'aération, alertes, caméra au choix ; plein écran, écran maintenu allumé, veille de nuit (réglages propres à chaque appareil) |
 | Caméras | Grille multi-flux (disposition configurable, nombre de flux simultanés limité), plein écran, reconnexion automatique, indicateur de connexion, sous-flux basse résolution pour la grille, transcodage H.264 optionnel |
 | Enregistrement | Vidéo sur événement (action de scénario ou bouton « Enregistrer »), prolongée si un nouvel événement survient, vérifiée à la fin ; relecture et téléchargement dans le navigateur ; conservation réglable. La caméra n'est sollicitée que pendant l'enregistrement |

@@ -1,6 +1,6 @@
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { BellRing, CloudSun, Cpu, ListChecks, MonitorPlay, RefreshCw, Thermometer, Video, Wind, Zap } from 'lucide-react';
+import { BellRing, Check, CloudSun, Cpu, LayoutGrid, ListChecks, MonitorPlay, RefreshCw, RotateCcw, Thermometer, Video, Wind, Zap } from 'lucide-react';
 import { Link } from 'react-router';
 import { api, keys } from '@/api/endpoints';
 import { PageHeader } from '@/components/PageHeader';
@@ -10,6 +10,8 @@ import { Button } from '@/components/ui/button';
 import { Card, CardBody, CardHeader } from '@/components/ui/card';
 import { CameraPlayer } from '@/features/cameras/CameraPlayer';
 import { VentilationAdvice } from '@/features/comfort/VentilationAdvice';
+import { OverviewGrid } from '@/features/overview/OverviewGrid';
+import { defaultOverviewLayout, loadOverviewLayout, saveOverviewLayout, type OverviewLayout, type WidgetId } from '@/features/overview/layout';
 import { SensorCard } from '@/features/sensors/SensorCard';
 import { useNow } from '@/hooks/useNow';
 import { cn } from '@/lib/cn';
@@ -21,6 +23,14 @@ export function OverviewPage() {
   const overview = useQuery({ queryKey: keys.overview, queryFn: api.overview, refetchInterval: 60_000 });
   const settings = useQuery({ queryKey: keys.settings, queryFn: api.settings, staleTime: 60_000 });
   const general = settings.data?.general;
+  const [layout, setLayout] = useState<OverviewLayout>(loadOverviewLayout);
+  const [editing, setEditing] = useState(false);
+  const isDefault = JSON.stringify(layout) === JSON.stringify(defaultOverviewLayout);
+
+  const updateLayout = (next: OverviewLayout) => {
+    setLayout(next);
+    saveOverviewLayout(next);
+  };
 
   return (
     <>
@@ -34,18 +44,38 @@ export function OverviewPage() {
           ) : undefined
         }
         actions={
-          <>
-            <Link to="/kiosk">
-              <Button size="sm" variant="ghost">
-                <MonitorPlay className="size-4" aria-hidden /> Mode kiosque
+          editing ? (
+            <>
+              <Button size="sm" variant="ghost" onClick={() => updateLayout(defaultOverviewLayout)} disabled={isDefault}>
+                <RotateCcw className="size-4" aria-hidden /> Disposition par défaut
               </Button>
-            </Link>
-            <Button size="sm" onClick={() => void overview.refetch()} loading={overview.isFetching}>
-              <RefreshCw className="size-4" aria-hidden /> Actualiser
-            </Button>
-          </>
+              <Button size="sm" variant="primary" onClick={() => setEditing(false)}>
+                <Check className="size-4" aria-hidden /> Terminer
+              </Button>
+            </>
+          ) : (
+            <>
+              <Link to="/kiosk">
+                <Button size="sm" variant="ghost">
+                  <MonitorPlay className="size-4" aria-hidden /> Mode kiosque
+                </Button>
+              </Link>
+              <Button size="sm" variant="ghost" onClick={() => setEditing(true)}>
+                <LayoutGrid className="size-4" aria-hidden /> Personnaliser
+              </Button>
+              <Button size="sm" onClick={() => void overview.refetch()} loading={overview.isFetching}>
+                <RefreshCw className="size-4" aria-hidden /> Actualiser
+              </Button>
+            </>
+          )
         }
       />
+      {editing && (
+        <p role="status" className="mb-4 rounded-xl border border-accent/40 bg-accent-soft px-4 py-3 text-sm text-ink">
+          <strong>Personnalisation :</strong> glissez un bloc par sa poignée pour le déplacer (au clavier : Espace, puis les flèches). Les boutons − et + changent sa
+          largeur sur grand écran, l'œil le masque. La disposition est enregistrée sur cet appareil.
+        </p>
+      )}
       {overview.isLoading && <LoadingState rows={4} />}
       {overview.isError && <ErrorState error={overview.error} onRetry={() => void overview.refetch()} />}
       {overview.data && (
@@ -55,6 +85,9 @@ export function OverviewPage() {
           showHumidity={general?.show_humidity ?? true}
           previews={general?.dashboard_camera_previews ?? 2}
           outdoorId={general?.outdoor_device_id ?? null}
+          layout={layout}
+          editing={editing}
+          onLayoutChange={updateLayout}
         />
       )}
     </>
@@ -67,12 +100,18 @@ function OverviewContent({
   showHumidity,
   previews,
   outdoorId,
+  layout,
+  editing,
+  onLayoutChange,
 }: {
   data: Overview;
   unit: 'celsius' | 'fahrenheit';
   showHumidity: boolean;
   previews: number;
   outdoorId: string | null;
+  layout: OverviewLayout;
+  editing: boolean;
+  onLayoutChange: (layout: OverviewLayout) => void;
 }) {
   const now = useNow();
   const extremes = useQuery({ queryKey: keys.extremes('temperature'), queryFn: () => api.extremes('temperature'), staleTime: 60_000, refetchInterval: 300_000 });
@@ -85,61 +124,55 @@ function OverviewContent({
   const weather = data.weather.snapshot?.data.current;
   const cameras = data.cameras.filter((c) => c.enabled).slice(0, previews);
 
-  return (
-    <div className="flex flex-col gap-5">
-      {/* Indicateurs clés */}
-      <section aria-label="Indicateurs clés" className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <StatTile
-          icon={<Thermometer className="size-4" aria-hidden />}
-          label="Extérieur (capteur)"
-          value={outdoorTemp ? formatTemperature(outdoorTemp.value, unit) : '—'}
-          hint={outdoor ? (outdoorTemp ? <TimeAgo iso={outdoorTemp.ts} /> : 'aucune mesure reçue') : 'capteur extérieur non défini'}
-        />
-        <StatTile
-          icon={<CloudSun className="size-4" aria-hidden />}
-          label="Météo"
-          value={weather?.temperature !== null && weather?.temperature !== undefined ? formatTemperature(weather.temperature, unit) : '—'}
-          hint={
-            data.weather.snapshot ? (
-              <>
-                {describeWeather(weather?.weather_code, weather?.is_day ?? true).label} · <TimeAgo iso={data.weather.snapshot.fetched_at} />
-              </>
-            ) : data.weather.configured ? (
-              'en attente des premières données'
-            ) : (
-              'non configurée'
-            )
-          }
-        />
-        <StatTile
-          icon={<Cpu className="size-4" aria-hidden />}
-          label="Capteurs à jour"
-          value={`${available} / ${data.sensors.length}`}
-          hint={
-            <span className="inline-flex items-center gap-1.5">
-              MQTT <StatusBadge def={mqttStatus(data.mqtt.state)} />
-            </span>
-          }
-        />
-        <StatTile
-          icon={<BellRing className="size-4" aria-hidden />}
-          label="Alertes actives"
-          value={String(data.active_alert_count)}
-          hint={data.active_alert_count === 0 ? 'aucune alerte' : <Link to="/alerts" className="text-accent hover:underline">voir les alertes</Link>}
-        />
-      </section>
+  const widgets: Record<WidgetId, ReactNode> = {
+    'stat-outdoor': (
+      <StatTile
+        icon={<Thermometer className="size-4" aria-hidden />}
+        label="Extérieur (capteur)"
+        value={outdoorTemp ? formatTemperature(outdoorTemp.value, unit) : '—'}
+        hint={outdoor ? (outdoorTemp ? <TimeAgo iso={outdoorTemp.ts} /> : 'aucune mesure reçue') : 'capteur extérieur non défini'}
+      />
+    ),
+    'stat-weather': (
+      <StatTile
+        icon={<CloudSun className="size-4" aria-hidden />}
+        label="Météo"
+        value={weather?.temperature !== null && weather?.temperature !== undefined ? formatTemperature(weather.temperature, unit) : '—'}
+        hint={
+          data.weather.snapshot ? (
+            <>
+              {describeWeather(weather?.weather_code, weather?.is_day ?? true).label} · <TimeAgo iso={data.weather.snapshot.fetched_at} />
+            </>
+          ) : data.weather.configured ? (
+            'en attente des premières données'
+          ) : (
+            'non configurée'
+          )
+        }
+      />
+    ),
+    'stat-sensors': (
+      <StatTile
+        icon={<Cpu className="size-4" aria-hidden />}
+        label="Capteurs à jour"
+        value={`${available} / ${data.sensors.length}`}
+        hint={
+          <span className="inline-flex items-center gap-1.5">
+            MQTT <StatusBadge def={mqttStatus(data.mqtt.state)} />
+          </span>
+        }
+      />
+    ),
+    'stat-alerts': (
+      <StatTile
+        icon={<BellRing className="size-4" aria-hidden />}
+        label="Alertes actives"
+        value={String(data.active_alert_count)}
+        hint={data.active_alert_count === 0 ? 'aucune alerte' : <Link to="/alerts" className="text-accent hover:underline">voir les alertes</Link>}
+      />
+    ),
 
-      {data.mqtt.state !== 'connected' && (
-        <div role="status" className="rounded-xl border border-warning/50 bg-warning-soft px-4 py-3 text-sm text-ink">
-          <strong>Broker MQTT : {mqttStatus(data.mqtt.state).label.toLowerCase()}.</strong>{' '}
-          {data.mqtt.detail ?? data.mqtt.last_error ?? ''} Les températures affichées sont les dernières valeurs connues.{' '}
-          <Link to="/health" className="text-accent hover:underline">
-            Diagnostic
-          </Link>
-        </div>
-      )}
-
-      {/* Températures */}
+    temperatures: (
       <section aria-labelledby="temps-title">
         <div className="mb-3 flex items-center justify-between">
           <h2 id="temps-title" className="text-base font-semibold text-ink">
@@ -152,7 +185,7 @@ function OverviewContent({
         {data.sensors.length === 0 ? (
           <NotConfigured description="Aucun capteur n'est configuré." link={{ to: '/rooms', label: 'Ajouter un capteur' }} />
         ) : (
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
+          <div className="grid grid-cols-1 gap-3 @xl:grid-cols-2 @4xl:grid-cols-3">
             {[...indoor, ...(outdoor ? [outdoor] : [])].map((s) => (
               <SensorCard
                 key={s.device_id}
@@ -166,138 +199,145 @@ function OverviewContent({
           </div>
         )}
       </section>
+    ),
 
-      {data.sensors.length > 0 && (
+    ventilation:
+      data.sensors.length > 0 ? (
         <Card>
           <CardHeader title="Aération" description="Faut-il ouvrir les fenêtres ? Comparaison de l'air intérieur et extérieur." icon={<Wind className="size-4" aria-hidden />} />
           <CardBody>
             <VentilationAdvice unit={unit} />
           </CardBody>
         </Card>
-      )}
+      ) : null,
 
-      <div className="grid grid-cols-1 gap-5 xl:grid-cols-3">
-        {/* Caméras */}
-        <Card className="xl:col-span-2">
-          <CardHeader
-            title="Caméras"
-            icon={<Video className="size-4" aria-hidden />}
-            actions={
-              <Link to="/cameras" className="text-sm text-accent hover:underline">
-                Toutes les caméras →
-              </Link>
-            }
-          />
-          <CardBody>
-            {data.cameras.length === 0 ? (
-              <NotConfigured description="Aucune caméra configurée." link={{ to: '/settings?tab=cameras', label: 'Ajouter une caméra' }} />
-            ) : previews === 0 ? (
-              <ul className="flex flex-col gap-2">
-                {data.cameras.map((c) => (
-                  <li key={c.id} className="flex items-center justify-between text-sm">
-                    <span className="text-ink">{c.name}</span>
-                    <StatusBadge def={cameraStatus(c.status.state)} />
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <div className={cn('grid grid-cols-1 gap-3', cameras.length > 1 && 'md:grid-cols-2')}>
-                {cameras.map((c) => (
-                  <CameraPlayer key={c.id} camera={c} useSubstream={cameras.length > 1} />
-                ))}
-              </div>
-            )}
-            {!data.gateway.reachable && data.gateway.enabled && data.gateway.last_check_at && (
-              <p className="mt-3 text-sm text-critical">Passerelle vidéo injoignable : {data.gateway.last_error}</p>
-            )}
-          </CardBody>
-        </Card>
-
-        {/* Alertes */}
-        <Card>
-          <CardHeader title="Alertes actives" icon={<BellRing className="size-4" aria-hidden />} />
-          <CardBody>
-            {data.active_alerts.length === 0 ? (
-              <EmptyState title="Aucune alerte active" />
-            ) : (
-              <ul className="flex flex-col gap-3">
-                {data.active_alerts.map((a) => (
-                  <li key={a.id} className="flex flex-col gap-1 border-b border-line pb-3 last:border-0 last:pb-0">
-                    <div className="flex items-center justify-between gap-2">
-                      <StatusBadge def={severityStatus(a.severity)} />
-                      <span className="text-xs text-muted">
-                        <TimeAgo iso={a.started_at} />
-                      </span>
-                    </div>
-                    <p className="text-sm text-ink">{a.message}</p>
-                    {a.acknowledged_at && <p className="text-xs text-muted">Acquittée par {a.acknowledged_by}</p>}
-                  </li>
-                ))}
-              </ul>
-            )}
-          </CardBody>
-        </Card>
-      </div>
-
-      <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
-        <Card>
-          <CardHeader title="Système" icon={<Cpu className="size-4" aria-hidden />} actions={<Link to="/health" className="text-sm text-accent hover:underline">Détails →</Link>} />
-          <CardBody className="flex flex-col gap-3 text-sm">
-            <Row label="Broker MQTT" value={<StatusBadge def={mqttStatus(data.mqtt.state)} />} />
-            <Row label="Dernier message MQTT" value={<TimeAgo iso={data.mqtt.last_message_at} />} />
-            <Row
-              label="Passerelle vidéo"
-              value={
-                <StatusBadge
-                  def={
-                    !data.gateway.enabled
-                      ? { tone: 'neutral', icon: Video, label: 'Désactivée' }
-                      : data.gateway.reachable
-                        ? cameraStatus('online')
-                        : data.gateway.last_check_at
-                          ? cameraStatus('unreachable')
-                          : cameraStatus('unknown')
-                  }
-                />
-              }
-            />
-            <Row label="Disponibilité des capteurs" value={`${available} / ${data.sensors.length} à jour`} />
-            <ul className="flex flex-col gap-1.5">
-              {data.sensors.map((s) => (
-                <li key={s.device_id} className="flex items-center justify-between gap-2">
-                  <span className="truncate text-ink-2">{s.room_name ?? s.name}</span>
-                  <StatusBadge def={sensorHealthStatus(healthOf(s))} />
+    cameras: (
+      <Card>
+        <CardHeader
+          title="Caméras"
+          icon={<Video className="size-4" aria-hidden />}
+          actions={
+            <Link to="/cameras" className="text-sm text-accent hover:underline">
+              Toutes les caméras →
+            </Link>
+          }
+        />
+        <CardBody>
+          {data.cameras.length === 0 ? (
+            <NotConfigured description="Aucune caméra configurée." link={{ to: '/settings?tab=cameras', label: 'Ajouter une caméra' }} />
+          ) : previews === 0 ? (
+            <ul className="flex flex-col gap-2">
+              {data.cameras.map((c) => (
+                <li key={c.id} className="flex items-center justify-between text-sm">
+                  <span className="text-ink">{c.name}</span>
+                  <StatusBadge def={cameraStatus(c.status.state)} />
                 </li>
               ))}
             </ul>
-          </CardBody>
-        </Card>
+          ) : (
+            <div className={cn('grid grid-cols-1 gap-3', cameras.length > 1 && '@xl:grid-cols-2')}>
+              {cameras.map((c) => (
+                <CameraPlayer key={c.id} camera={c} useSubstream={cameras.length > 1} />
+              ))}
+            </div>
+          )}
+          {!data.gateway.reachable && data.gateway.enabled && data.gateway.last_check_at && (
+            <p className="mt-3 text-sm text-critical">Passerelle vidéo injoignable : {data.gateway.last_error}</p>
+          )}
+        </CardBody>
+      </Card>
+    ),
 
-        <Card>
-          <CardHeader title="Météo actuelle" icon={<CloudSun className="size-4" aria-hidden />} actions={<Link to="/weather" className="text-sm text-accent hover:underline">Prévisions →</Link>} />
-          <CardBody>
-            {!data.weather.configured || !data.weather.enabled ? (
-              <NotConfigured description="Choisissez une localisation pour afficher la météo." link={{ to: '/settings?tab=weather', label: 'Configurer la météo' }} />
-            ) : !weather ? (
-              <EmptyState title="Météo en attente" description={data.weather.status.last_error ?? 'Première récupération en cours.'} />
-            ) : (
-              <WeatherMini data={data} unit={unit} />
-            )}
-          </CardBody>
-        </Card>
+    alerts: (
+      <Card>
+        <CardHeader title="Alertes actives" icon={<BellRing className="size-4" aria-hidden />} />
+        <CardBody>
+          {data.active_alerts.length === 0 ? (
+            <EmptyState title="Aucune alerte active" />
+          ) : (
+            <ul className="flex flex-col gap-3">
+              {data.active_alerts.map((a) => (
+                <li key={a.id} className="flex flex-col gap-1 border-b border-line pb-3 last:border-0 last:pb-0">
+                  <div className="flex items-center justify-between gap-2">
+                    <StatusBadge def={severityStatus(a.severity)} />
+                    <span className="text-xs text-muted">
+                      <TimeAgo iso={a.started_at} />
+                    </span>
+                  </div>
+                  <p className="text-sm text-ink">{a.message}</p>
+                  {a.acknowledged_at && <p className="text-xs text-muted">Acquittée par {a.acknowledged_by}</p>}
+                </li>
+              ))}
+            </ul>
+          )}
+        </CardBody>
+      </Card>
+    ),
 
-        <Card>
-          <CardHeader title="Énergie" icon={<Zap className="size-4" aria-hidden />} actions={<Link to="/energy" className="text-sm text-accent hover:underline">Détails →</Link>} />
-          <CardBody>
-            {data.energy_configured ? (
-              <p className="text-sm text-ink-2">Sources configurées : consultez la page Énergie pour le détail.</p>
-            ) : (
-              <NotConfigured title="En attente de configuration" description="Aucune source photovoltaïque ou compteur n'est encore raccordé." />
-            )}
-          </CardBody>
-        </Card>
-      </div>
+    system: (
+      <Card>
+        <CardHeader title="Système" icon={<Cpu className="size-4" aria-hidden />} actions={<Link to="/health" className="text-sm text-accent hover:underline">Détails →</Link>} />
+        <CardBody className="flex flex-col gap-3 text-sm">
+          <Row label="Broker MQTT" value={<StatusBadge def={mqttStatus(data.mqtt.state)} />} />
+          <Row label="Dernier message MQTT" value={<TimeAgo iso={data.mqtt.last_message_at} />} />
+          <Row
+            label="Passerelle vidéo"
+            value={
+              <StatusBadge
+                def={
+                  !data.gateway.enabled
+                    ? { tone: 'neutral', icon: Video, label: 'Désactivée' }
+                    : data.gateway.reachable
+                      ? cameraStatus('online')
+                      : data.gateway.last_check_at
+                        ? cameraStatus('unreachable')
+                        : cameraStatus('unknown')
+                }
+              />
+            }
+          />
+          <Row label="Disponibilité des capteurs" value={`${available} / ${data.sensors.length} à jour`} />
+          <ul className="flex flex-col gap-1.5">
+            {data.sensors.map((s) => (
+              <li key={s.device_id} className="flex items-center justify-between gap-2">
+                <span className="truncate text-ink-2">{s.room_name ?? s.name}</span>
+                <StatusBadge def={sensorHealthStatus(healthOf(s))} />
+              </li>
+            ))}
+          </ul>
+        </CardBody>
+      </Card>
+    ),
 
+    weather: (
+      <Card>
+        <CardHeader title="Météo actuelle" icon={<CloudSun className="size-4" aria-hidden />} actions={<Link to="/weather" className="text-sm text-accent hover:underline">Prévisions →</Link>} />
+        <CardBody>
+          {!data.weather.configured || !data.weather.enabled ? (
+            <NotConfigured description="Choisissez une localisation pour afficher la météo." link={{ to: '/settings?tab=weather', label: 'Configurer la météo' }} />
+          ) : !weather ? (
+            <EmptyState title="Météo en attente" description={data.weather.status.last_error ?? 'Première récupération en cours.'} />
+          ) : (
+            <WeatherMini data={data} unit={unit} />
+          )}
+        </CardBody>
+      </Card>
+    ),
+
+    energy: (
+      <Card>
+        <CardHeader title="Énergie" icon={<Zap className="size-4" aria-hidden />} actions={<Link to="/energy" className="text-sm text-accent hover:underline">Détails →</Link>} />
+        <CardBody>
+          {data.energy_configured ? (
+            <p className="text-sm text-ink-2">Sources configurées : consultez la page Énergie pour le détail.</p>
+          ) : (
+            <NotConfigured title="En attente de configuration" description="Aucune source photovoltaïque ou compteur n'est encore raccordé." />
+          )}
+        </CardBody>
+      </Card>
+    ),
+
+    events: (
       <Card>
         <CardHeader title="Derniers événements" icon={<ListChecks className="size-4" aria-hidden />} actions={<Link to="/alerts?tab=events" className="text-sm text-accent hover:underline">Journal complet →</Link>} />
         <CardBody>
@@ -306,11 +346,11 @@ function OverviewContent({
           ) : (
             <ul className="flex flex-col divide-y divide-line">
               {data.recent_events.map((e, i) => (
-                <li key={e.id ?? i} className="flex flex-col gap-1 py-2 sm:flex-row sm:items-center sm:gap-3">
+                <li key={e.id ?? i} className="flex flex-col gap-1 py-2 @lg:flex-row @lg:items-center @lg:gap-3">
                   <span className="w-28 shrink-0 text-xs text-muted">
                     <TimeAgo iso={e.ts} />
                   </span>
-                  <StatusBadge def={severityStatus(e.severity)} className="self-start sm:self-auto" />
+                  <StatusBadge def={severityStatus(e.severity)} className="self-start @lg:self-auto" />
                   <span className="min-w-0 text-sm break-words text-ink">{e.message}</span>
                 </li>
               ))}
@@ -318,6 +358,21 @@ function OverviewContent({
           )}
         </CardBody>
       </Card>
+    ),
+  };
+
+  return (
+    <div className="flex flex-col gap-4">
+      {data.mqtt.state !== 'connected' && (
+        <div role="status" className="rounded-xl border border-warning/50 bg-warning-soft px-4 py-3 text-sm text-ink">
+          <strong>Broker MQTT : {mqttStatus(data.mqtt.state).label.toLowerCase()}.</strong>{' '}
+          {data.mqtt.detail ?? data.mqtt.last_error ?? ''} Les températures affichées sont les dernières valeurs connues.{' '}
+          <Link to="/health" className="text-accent hover:underline">
+            Diagnostic
+          </Link>
+        </div>
+      )}
+      <OverviewGrid layout={layout} widgets={widgets} editing={editing} onChange={onLayoutChange} />
     </div>
   );
 }
