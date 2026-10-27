@@ -1,0 +1,805 @@
+// Types de l'API, alignés sur les structures sérialisées par le backend Rust.
+
+export type Uuid = string;
+export type IsoDate = string;
+
+export type Role = 'admin' | 'viewer';
+
+export interface AuthUser {
+  id: Uuid;
+  username: string;
+  role: Role;
+}
+
+export interface MeResponse {
+  user: AuthUser | null;
+  anonymous_read: boolean;
+  setup_required: boolean;
+  version: string;
+}
+
+export interface FieldError {
+  field: string;
+  message: string;
+}
+
+export interface Page<T> {
+  items: T[];
+  limit: number;
+  offset: number;
+  has_more: boolean;
+}
+
+// --- Capteurs ---------------------------------------------------------------
+
+export type TsSource = 'payload' | 'reception' | 'retained_undated';
+export type Freshness = 'fresh' | 'stale' | 'offline' | 'no_data' | 'undated';
+export type SensorHealth = 'ok' | 'stale' | 'offline' | 'no_data' | 'invalid' | 'disabled';
+
+export interface Reading {
+  kind: string;
+  value: number;
+  unit: string;
+  ts: IsoDate;
+  ts_source: TsSource;
+  received_at: IsoDate;
+  binding_id: Uuid | null;
+  topic: string | null;
+  label?: string | null;
+  age_seconds?: number;
+  freshness?: Freshness;
+}
+
+export interface BindingView {
+  id: Uuid;
+  topic: string;
+  filter: string;
+  include_subtopics: boolean;
+  enabled: boolean;
+  decoder_format: string | null;
+  decoder_error: string | null;
+  stale_after_seconds: number;
+  offline_after_seconds: number;
+  message_count: number;
+  valid_count: number;
+  ignored_count: number;
+  error_count: number;
+  last_message_at: IsoDate | null;
+  last_topic: string | null;
+  last_valid_at: IsoDate | null;
+  last_error: string | null;
+  last_error_at: IsoDate | null;
+  last_ignored_reason: string | null;
+}
+
+export interface SensorView {
+  device_id: Uuid;
+  name: string;
+  device_kind: string;
+  room_id: Uuid | null;
+  room_name: string | null;
+  enabled: boolean;
+  health: SensorHealth;
+  freshness: Freshness;
+  last_update: IsoDate | null;
+  age_seconds: number | null;
+  stale_after_seconds: number;
+  offline_after_seconds: number;
+  monitoring_since: IsoDate;
+  readings: Reading[];
+  bindings: BindingView[];
+}
+
+export interface KindInfo {
+  key: string;
+  label: string;
+  unit: string;
+  min: number;
+  max: number;
+}
+
+export interface HistoryPoint {
+  ts: IsoDate;
+  avg: number;
+  min: number;
+  max: number;
+  count: number;
+}
+
+export interface HistorySeries {
+  device_id: Uuid;
+  unit: string | null;
+  points: HistoryPoint[];
+}
+
+export interface HistoryResponse {
+  kind: string;
+  from: IsoDate;
+  to: IsoDate;
+  bucket_seconds: number;
+  source: 'raw' | 'hourly';
+  series: HistorySeries[];
+}
+
+// --- MQTT -------------------------------------------------------------------
+
+export type MqttState = 'disabled' | 'not_configured' | 'connecting' | 'connected' | 'disconnected' | 'auth_failed';
+export type PasswordSource = 'none' | 'environment' | 'interface';
+
+export interface MqttStatus {
+  state: MqttState;
+  broker: string | null;
+  username: string | null;
+  password_source: PasswordSource;
+  detail: string | null;
+  connected_since: IsoDate | null;
+  last_connected_at: IsoDate | null;
+  last_disconnected_at: IsoDate | null;
+  last_error: string | null;
+  last_error_at: IsoDate | null;
+  reconnect_attempts: number;
+  next_retry_at: IsoDate | null;
+  messages_received: number;
+  messages_dropped: number;
+  last_message_at: IsoDate | null;
+  subscriptions: string[];
+}
+
+export type DecoderConfig =
+  | { format: 'auto'; kind?: string | null }
+  | {
+      format: 'number';
+      kind: string;
+      unit?: string | null;
+      scale?: number | null;
+      offset?: number | null;
+      min?: number | null;
+      max?: number | null;
+    }
+  | { format: 'json'; fields: FieldMapping[]; timestamp_path?: string | null }
+  | { format: 'ignore' };
+
+export interface FieldMapping {
+  path: string;
+  kind: string;
+  unit?: string | null;
+  scale?: number | null;
+  offset?: number | null;
+  min?: number | null;
+  max?: number | null;
+  optional?: boolean;
+}
+
+export interface DecodedValue {
+  kind: string;
+  value: number;
+  unit: string;
+  source_path: string | null;
+}
+
+export interface FieldSuggestion {
+  path: string;
+  value: number;
+  suggested_kind: string | null;
+}
+
+export type PayloadKind = 'empty' | 'number' | 'json' | 'text' | 'binary';
+
+export interface BindingResult {
+  binding_id: Uuid;
+  device_id: Uuid;
+  device_name: string;
+  status: 'ok' | 'ignored' | 'error';
+  values: DecodedValue[];
+  message: string | null;
+  timestamp_source: TsSource | null;
+}
+
+export interface DiagnosticEntry {
+  id: number;
+  topic: string;
+  received_at: IsoDate;
+  retained: boolean;
+  qos: number;
+  payload_kind: PayloadKind;
+  payload_size: number;
+  payload_preview: string;
+  truncated: boolean;
+  results: BindingResult[];
+  suggestions: FieldSuggestion[];
+}
+
+export interface DiagnosticsResponse {
+  status: MqttStatus;
+  recent: DiagnosticEntry[];
+  topics: DiagnosticEntry[];
+  total_recorded: number;
+}
+
+export interface DecodeOutcome {
+  values: DecodedValue[];
+  payload_timestamp: IsoDate | null;
+  warnings: string[];
+  ignored_reason: string | null;
+}
+
+export interface PreviewResult {
+  payload_kind: PayloadKind;
+  config_errors: FieldError[];
+  outcome: DecodeOutcome | null;
+  error: string | null;
+  suggestions: FieldSuggestion[];
+}
+
+// --- Pièces et équipements --------------------------------------------------
+
+export interface Room {
+  id: Uuid;
+  name: string;
+  icon: string | null;
+  sort_order: number;
+  created_at: IsoDate;
+  updated_at: IsoDate;
+}
+
+export type DeviceKind = 'sensor' | 'shutter' | 'switch' | 'energy_meter' | 'other';
+
+export interface Device {
+  id: Uuid;
+  room_id: Uuid | null;
+  name: string;
+  kind: DeviceKind;
+  enabled: boolean;
+  capabilities: Record<string, unknown>;
+  config: Record<string, unknown>;
+  created_at: IsoDate;
+  updated_at: IsoDate;
+}
+
+export interface Binding {
+  id: Uuid;
+  device_id: Uuid;
+  topic: string;
+  include_subtopics: boolean;
+  enabled: boolean;
+  decoder: DecoderConfig;
+  stale_after_seconds: number;
+  offline_after_seconds: number;
+  created_at: IsoDate;
+  updated_at: IsoDate;
+}
+
+export interface BindingInput {
+  topic: string;
+  include_subtopics: boolean;
+  enabled: boolean;
+  decoder: DecoderConfig;
+  stale_after_seconds: number;
+  offline_after_seconds: number;
+}
+
+// --- Volets -----------------------------------------------------------------
+
+export type ShutterCommand = 'open' | 'close' | 'stop' | 'set_position';
+export type PhysicalState = 'open' | 'closed' | 'opening' | 'closing' | 'stopped';
+
+export interface ShutterCapabilities {
+  open: boolean;
+  close: boolean;
+  stop: boolean;
+  position: boolean;
+}
+
+export interface ShutterConfig {
+  command_topic: string | null;
+  payloads: { open: string | null; close: string | null; stop: string | null; position: string | null };
+  state_topic: string | null;
+  state_format: 'text' | 'json';
+  state_path: string | null;
+  position_path: string | null;
+  state_values: Record<PhysicalState, string[]>;
+  invert_position: boolean;
+  confirmation_timeout_seconds: number;
+  min_command_interval_ms: number;
+  qos: number;
+  retain: boolean;
+}
+
+export interface CommandRecord {
+  id: Uuid;
+  device_id: Uuid;
+  command: ShutterCommand;
+  value: number | null;
+  status: 'pending' | 'sent' | 'confirmed' | 'timeout' | 'failed' | 'rejected' | 'unconfirmable';
+  source: string;
+  error: string | null;
+  requested_at: IsoDate;
+  sent_at: IsoDate | null;
+  confirmed_at: IsoDate | null;
+}
+
+export interface DeviceStateView {
+  device_id: Uuid;
+  state: PhysicalState | null;
+  position: number | null;
+  reported_at: IsoDate;
+}
+
+export interface ShutterView {
+  id: Uuid;
+  name: string;
+  room_id: Uuid | null;
+  enabled: boolean;
+  capabilities: ShutterCapabilities;
+  configured: boolean;
+  has_feedback: boolean;
+  missing: string[];
+  state: DeviceStateView | null;
+  last_command: CommandRecord | null;
+  pending_command: Uuid | null;
+}
+
+// --- Caméras ----------------------------------------------------------------
+
+export type CameraState = 'unknown' | 'online' | 'unreachable' | 'disabled';
+
+export interface CameraStatus {
+  state: CameraState;
+  reachable: boolean | null;
+  last_check_at: IsoDate | null;
+  last_reachable_at: IsoDate | null;
+  gateway_ready: boolean;
+  /** Codecs servis au navigateur (H.264 après transcodage). */
+  tracks: string[];
+  /** Codecs émis par la caméra. */
+  source_tracks?: string[];
+  readers: number;
+  message: string | null;
+}
+
+export interface CameraView {
+  id: Uuid;
+  name: string;
+  location: string | null;
+  room_id: Uuid | null;
+  enabled: boolean;
+  protocol: 'auto' | 'webrtc' | 'hls';
+  transcode: 'none' | 'h264_720p' | 'h264_1080p';
+  always_on: boolean;
+  sort_order: number;
+  path_name: string;
+  sub_path_name: string | null;
+  stream_url?: string;
+  substream_url?: string | null;
+  has_credentials?: boolean;
+  status: CameraStatus;
+  created_at: IsoDate;
+  updated_at: IsoDate;
+}
+
+export interface CameraInput {
+  name: string;
+  location: string | null;
+  room_id: Uuid | null;
+  stream_url: string;
+  substream_url: string | null;
+  enabled: boolean;
+  protocol: CameraView['protocol'];
+  transcode: CameraView['transcode'];
+  always_on: boolean;
+  username?: string | null;
+  password?: string | null;
+  clear_credentials?: boolean;
+}
+
+export interface ProbeResult {
+  tcp_reachable: boolean;
+  rtsp_status: number | null;
+  codecs: string[];
+  message: string;
+}
+
+export interface GatewayStatus {
+  enabled: boolean;
+  reachable: boolean;
+  version: string | null;
+  last_check_at: IsoDate | null;
+  last_error: string | null;
+  last_sync_at: IsoDate | null;
+  managed_paths: number;
+}
+
+// --- Événements et alertes --------------------------------------------------
+
+export type Severity = 'debug' | 'info' | 'warning' | 'error' | 'critical';
+export type EventCategory =
+  | 'mqtt'
+  | 'sensor'
+  | 'camera'
+  | 'device'
+  | 'automation'
+  | 'alert'
+  | 'storage'
+  | 'system'
+  | 'security'
+  | 'weather'
+  | 'config';
+
+export interface EventRecord {
+  id?: number;
+  ts: IsoDate;
+  category: EventCategory;
+  severity: Severity;
+  source: string;
+  device_id: Uuid | null;
+  camera_id: Uuid | null;
+  message: string;
+  details: unknown;
+}
+
+export type AlertKind =
+  | 'sensor_stale'
+  | 'temperature_low'
+  | 'temperature_high'
+  | 'camera_down'
+  | 'mqtt_down'
+  | 'storage_error'
+  | 'service_anomaly';
+
+export interface AlertRecord {
+  id: Uuid;
+  rule_id: Uuid | null;
+  dedup_key: string;
+  kind: AlertKind;
+  severity: Exclude<Severity, 'debug'>;
+  source: string;
+  device_id: Uuid | null;
+  camera_id: Uuid | null;
+  message: string;
+  value: number | null;
+  started_at: IsoDate;
+  last_seen_at: IsoDate;
+  resolved_at: IsoDate | null;
+  acknowledged_at: IsoDate | null;
+  acknowledged_by: string | null;
+  notification_count: number;
+  last_notified_at: IsoDate | null;
+}
+
+export interface AlertRule {
+  id: Uuid;
+  name: string;
+  kind: AlertKind;
+  enabled: boolean;
+  device_id: Uuid | null;
+  camera_id: Uuid | null;
+  threshold: number | null;
+  delay_seconds: number;
+  severity: Exclude<Severity, 'debug'>;
+  renotify_after_seconds: number;
+  created_at: IsoDate;
+  updated_at: IsoDate;
+}
+
+export type AlertRuleInput = Omit<AlertRule, 'id' | 'created_at' | 'updated_at'>;
+
+export interface NotificationMessage {
+  title: string;
+  message: string;
+  severity: Severity;
+  alert_id: Uuid | null;
+  ts: IsoDate;
+}
+
+// --- Automatisations --------------------------------------------------------
+
+export type CompareOp = '<' | '<=' | '>' | '>=';
+
+export type Trigger =
+  | { type: 'measurement'; device_id: Uuid; kind: string; op: CompareOp; value: number }
+  | { type: 'schedule'; at: string; days: number[] }
+  | { type: 'interval'; minutes: number }
+  | { type: 'alert'; kind?: AlertKind | null };
+
+export type Condition =
+  | { type: 'measurement'; device_id: Uuid; kind: string; op: CompareOp; value: number }
+  | { type: 'time_between'; start: string; end: string }
+  | { type: 'weather'; field: string; op: CompareOp; value: number }
+  | { type: 'sensor_fresh'; device_id: Uuid };
+
+export type Action =
+  | { type: 'notify'; severity: Severity; message: string }
+  | { type: 'log_event'; message: string }
+  | { type: 'device_command'; device_id: Uuid; command: ShutterCommand; value?: number | null }
+  | { type: 'delay'; seconds: number };
+
+export interface AutomationDefinition {
+  trigger: Trigger;
+  conditions: Condition[];
+  actions: Action[];
+}
+
+export interface AutomationRule {
+  id: Uuid;
+  name: string;
+  description: string | null;
+  enabled: boolean;
+  definition: AutomationDefinition;
+  min_interval_seconds: number;
+  last_run_at: IsoDate | null;
+  created_at: IsoDate;
+  updated_at: IsoDate;
+}
+
+export interface AutomationInput {
+  name: string;
+  description: string | null;
+  enabled: boolean;
+  definition: AutomationDefinition;
+  min_interval_seconds: number;
+}
+
+export interface AutomationRun {
+  id: number;
+  rule_id: Uuid;
+  started_at: IsoDate;
+  finished_at: IsoDate | null;
+  status: 'success' | 'partial' | 'skipped' | 'failed' | 'blocked';
+  trigger_info: unknown;
+  result: unknown;
+  error: string | null;
+}
+
+// --- Météo ------------------------------------------------------------------
+
+export interface CurrentWeather {
+  time: string | null;
+  temperature: number | null;
+  apparent_temperature: number | null;
+  humidity: number | null;
+  precipitation: number | null;
+  weather_code: number | null;
+  wind_speed: number | null;
+  wind_gusts: number | null;
+  wind_direction: number | null;
+  is_day: boolean | null;
+}
+
+export interface HourlyPoint {
+  time: string;
+  temperature: number | null;
+  precipitation_probability: number | null;
+  precipitation: number | null;
+  weather_code: number | null;
+  wind_speed: number | null;
+}
+
+export interface DailyPoint {
+  date: string;
+  weather_code: number | null;
+  temperature_max: number | null;
+  temperature_min: number | null;
+  precipitation_sum: number | null;
+  precipitation_probability_max: number | null;
+  wind_speed_max: number | null;
+  wind_gusts_max: number | null;
+  sunrise: string | null;
+  sunset: string | null;
+}
+
+export interface WeatherSnapshot {
+  provider: string;
+  attribution: string;
+  location: { name: string | null; latitude: number; longitude: number };
+  fetched_at: IsoDate;
+  data: { timezone: string | null; current: CurrentWeather; hourly: HourlyPoint[]; daily: DailyPoint[] };
+}
+
+export interface WeatherResponse {
+  enabled: boolean;
+  configured: boolean;
+  location_name: string | null;
+  refresh_minutes: number;
+  snapshot: WeatherSnapshot | null;
+  status: { last_attempt_at: IsoDate | null; last_error: string | null; last_error_at: IsoDate | null };
+  stale: boolean;
+}
+
+export interface GeoResult {
+  name: string;
+  admin1: string | null;
+  country: string | null;
+  latitude: number;
+  longitude: number;
+}
+
+// --- Énergie ----------------------------------------------------------------
+
+export interface MetricRef {
+  device_id: Uuid;
+  kind: string;
+}
+
+export type EnergyRole =
+  | 'pv_power'
+  | 'consumption_power'
+  | 'grid_import_power'
+  | 'grid_export_power'
+  | 'pv_energy_total'
+  | 'consumption_energy_total'
+  | 'grid_import_energy_total'
+  | 'grid_export_energy_total';
+
+export type EnergyRoles = Record<EnergyRole, MetricRef | null>;
+
+export interface RoleValue {
+  role: EnergyRole;
+  device_id: Uuid;
+  kind: string;
+  value: number | null;
+  unit: string | null;
+  ts: IsoDate | null;
+  freshness: Freshness;
+}
+
+export interface EnergySummary {
+  configured: boolean;
+  roles: EnergyRoles;
+  current: RoleValue[];
+  today: { pv_wh: number | null; consumption_wh: number | null; grid_import_wh: number | null; grid_export_wh: number | null };
+  self_consumption: { rate: number | null; self_consumed_wh: number | null; reason: string | null };
+}
+
+export interface EnergyHistory {
+  role: EnergyRole;
+  period: 'day' | 'month' | 'year';
+  unit: 'Wh';
+  series: { period: string; energy_wh: number | null; samples: number }[];
+}
+
+// --- Paramètres -------------------------------------------------------------
+
+export interface GeneralSettings {
+  theme: 'system' | 'light' | 'dark';
+  temperature_unit: 'celsius' | 'fahrenheit';
+  timezone: string;
+  dashboard_camera_previews: number;
+  show_humidity: boolean;
+  outdoor_device_id: Uuid | null;
+}
+
+export interface WeatherSettings {
+  enabled: boolean;
+  provider: string;
+  latitude: number | null;
+  longitude: number | null;
+  location_name: string | null;
+  refresh_minutes: number;
+}
+
+export interface RetentionSettings {
+  raw_measurements_days: number;
+  hourly_measurements_days: number;
+  events_days: number;
+  alerts_days: number;
+  commands_days: number;
+  automation_runs_days: number;
+}
+
+export interface CameraDisplaySettings {
+  layout: 'auto' | '1' | '2' | '3' | '4';
+  max_simultaneous_streams: number;
+}
+
+export interface MqttSettings {
+  enabled: boolean;
+  host: string;
+  port: number;
+  username: string | null;
+  client_id: string;
+  keep_alive_seconds: number;
+  reconnect_min_seconds: number;
+  reconnect_max_seconds: number;
+  discovery_filters: string[];
+  log_measurement_events: boolean;
+}
+
+export interface SecuritySettings {
+  anonymous_read: boolean;
+  device_commands_enabled: boolean;
+}
+
+export interface NotificationSettings {
+  ui_enabled: boolean;
+  ui_min_severity: Severity;
+  email_enabled: boolean;
+}
+
+export interface AutomationSettings {
+  emergency_stop: boolean;
+  max_runs_per_minute: number;
+}
+
+export interface Settings {
+  general: GeneralSettings;
+  weather: WeatherSettings;
+  retention: RetentionSettings;
+  cameras: CameraDisplaySettings;
+  mqtt: MqttSettings;
+  security: SecuritySettings;
+  notifications: NotificationSettings;
+  automation: AutomationSettings;
+  energy: { roles: EnergyRoles };
+}
+
+export interface SettingsResponse extends Partial<Settings> {
+  meta: {
+    mqtt_password_source?: PasswordSource;
+    allowed_networks?: string[];
+    cookie_secure?: boolean;
+    gateway_enabled?: boolean;
+  };
+}
+
+export interface UserRow {
+  id: Uuid;
+  username: string;
+  role: Role;
+  enabled: boolean;
+  created_at: IsoDate;
+  last_login_at: IsoDate | null;
+}
+
+// --- Vue d'ensemble et santé ------------------------------------------------
+
+export interface Overview {
+  server_time: IsoDate;
+  sensors: SensorView[];
+  mqtt: MqttStatus;
+  cameras: CameraView[];
+  weather: WeatherResponse;
+  energy_configured: boolean;
+  active_alerts: AlertRecord[];
+  active_alert_count: number;
+  recent_events: EventRecord[];
+  gateway: GatewayStatus;
+}
+
+export interface PersistStats {
+  enqueued: number;
+  persisted: number;
+  dropped: number;
+  failed_batches: number;
+  consecutive_failures: number;
+  pending: number;
+  last_error: string | null;
+  last_error_at: IsoDate | null;
+  last_success_at: IsoDate | null;
+  healthy: boolean;
+}
+
+export interface SystemHealth {
+  version: string;
+  server_time: IsoDate;
+  started_at: IsoDate;
+  uptime_seconds: number;
+  database: { status: 'ok' | 'error'; latency_ms?: number; pool_size?: number; idle?: number; error?: string };
+  mqtt: MqttStatus;
+  persistence: PersistStats;
+  events_dropped: number;
+  gateway: GatewayStatus;
+  cameras: { id: Uuid; name: string; enabled: boolean; path: string; status: CameraStatus }[];
+  sensors: {
+    device_id: Uuid;
+    name: string;
+    room_name: string | null;
+    health: SensorHealth;
+    last_update: IsoDate | null;
+    age_seconds: number | null;
+    bindings: { topic: string; last_message_at: IsoDate | null; message_count: number; error_count: number; last_error: string | null }[];
+  }[];
+  weather: { enabled: boolean; configured: boolean; fetched_at: IsoDate | null; status: WeatherResponse['status'] };
+  recent_errors: EventRecord[];
+  websocket_clients: number;
+  subscriptions: string[];
+}

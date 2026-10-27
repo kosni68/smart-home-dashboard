@@ -1,0 +1,76 @@
+import { Loader2 } from 'lucide-react';
+import { lazy, Suspense, type ComponentType, type ReactNode } from 'react';
+import { Navigate, Outlet, RouterProvider, createBrowserRouter, useLocation } from 'react-router';
+import { AppShell } from '@/components/layout/AppShell';
+import { ErrorState, LoadingState } from '@/components/states';
+import { useAuth } from '@/hooks/useAuth';
+import { RealtimeProvider } from '@/hooks/useRealtime';
+import { LoginPage } from '@/pages/LoginPage';
+
+function page(loader: () => Promise<unknown>, name: string) {
+  const Component = lazy(async () => ({ default: ((await loader()) as Record<string, ComponentType>)[name]! }));
+  return (
+    <Suspense fallback={<LoadingState />}>
+      <Component />
+    </Suspense>
+  );
+}
+
+function FullPage({ children }: { children: ReactNode }) {
+  return <div className="grid min-h-dvh place-items-center bg-page p-4">{children}</div>;
+}
+
+function ProtectedLayout() {
+  const { loading, error, canView, me } = useAuth();
+  const location = useLocation();
+  if (loading) {
+    return (
+      <FullPage>
+        <Loader2 className="size-8 animate-spin text-accent" aria-label="Chargement" />
+      </FullPage>
+    );
+  }
+  if (error && !me) {
+    return (
+      <FullPage>
+        <div className="w-full max-w-lg">
+          <ErrorState title="Le serveur du tableau de bord ne répond pas" error={error} onRetry={() => window.location.reload()} />
+        </div>
+      </FullPage>
+    );
+  }
+  if (!canView) return <Navigate to="/login" replace state={{ from: location.pathname }} />;
+  return (
+    <RealtimeProvider enabled>
+      <AppShell>
+        <Outlet />
+      </AppShell>
+    </RealtimeProvider>
+  );
+}
+
+const router = createBrowserRouter([
+  { path: '/login', element: <LoginPage /> },
+  {
+    element: <ProtectedLayout />,
+    children: [
+      { index: true, element: page(() => import('@/pages/OverviewPage'), 'OverviewPage') },
+      { path: 'cameras', element: page(() => import('@/pages/CamerasPage'), 'CamerasPage') },
+      { path: 'temperatures', element: page(() => import('@/pages/TemperaturesPage'), 'TemperaturesPage') },
+      { path: 'rooms', element: page(() => import('@/pages/RoomsPage'), 'RoomsPage') },
+      { path: 'shutters', element: page(() => import('@/pages/ShuttersPage'), 'ShuttersPage') },
+      { path: 'weather', element: page(() => import('@/pages/WeatherPage'), 'WeatherPage') },
+      { path: 'energy', element: page(() => import('@/pages/EnergyPage'), 'EnergyPage') },
+      { path: 'automations', element: page(() => import('@/pages/AutomationsPage'), 'AutomationsPage') },
+      { path: 'alerts', element: page(() => import('@/pages/AlertsPage'), 'AlertsPage') },
+      { path: 'settings', element: page(() => import('@/pages/SettingsPage'), 'SettingsPage') },
+      { path: 'health', element: page(() => import('@/pages/HealthPage'), 'HealthPage') },
+      { path: 'diagnostic/mqtt', element: page(() => import('@/pages/MqttDiagnosticsPage'), 'MqttDiagnosticsPage') },
+      { path: '*', element: <Navigate to="/" replace /> },
+    ],
+  },
+]);
+
+export function App() {
+  return <RouterProvider router={router} />;
+}

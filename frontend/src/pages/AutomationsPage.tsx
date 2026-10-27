@@ -1,0 +1,460 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { CheckCircle2, Octagon, Pencil, Plus, Trash2, Workflow } from 'lucide-react';
+import { useState } from 'react';
+import { ApiError, errorMessage } from '@/api/client';
+import { api, keys } from '@/api/endpoints';
+import { AdminOnly } from '@/components/AdminOnly';
+import { PageHeader } from '@/components/PageHeader';
+import { EmptyState, ErrorState, LoadingState } from '@/components/states';
+import { TimeAgo } from '@/components/status';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardBody, CardHeader } from '@/components/ui/card';
+import { ConfirmDialog, Dialog } from '@/components/ui/dialog';
+import { Field, FormError, Input, Select } from '@/components/ui/form';
+import { Switch } from '@/components/ui/switch';
+import { useAuth } from '@/hooks/useAuth';
+import { useToast } from '@/hooks/useToast';
+import { kindLabel } from '@/lib/format';
+import type { Action, AutomationInput, AutomationRule, AutomationRun, CompareOp, Condition, Device, Trigger } from '@/types/api';
+
+const runLabels: Record<AutomationRun['status'], { label: string; tone: 'good' | 'warning' | 'critical' | 'neutral' }> = {
+  success: { label: 'Succès', tone: 'good' },
+  partial: { label: 'Partiel', tone: 'warning' },
+  skipped: { label: 'Conditions non remplies', tone: 'neutral' },
+  failed: { label: 'Échec', tone: 'critical' },
+  blocked: { label: 'Bloqué', tone: 'warning' },
+};
+
+function describeTrigger(t: Trigger, devices: Device[]): string {
+  const name = (id: string) => devices.find((d) => d.id === id)?.name ?? 'équipement inconnu';
+  switch (t.type) {
+    case 'measurement':
+      return `${kindLabel(t.kind)} de « ${name(t.device_id)} » ${t.op} ${t.value}`;
+    case 'schedule':
+      return `Chaque ${t.days.length ? t.days.map((d) => ['lun', 'mar', 'mer', 'jeu', 'ven', 'sam', 'dim'][d - 1]).join(', ') : 'jour'} à ${t.at}`;
+    case 'interval':
+      return `Toutes les ${t.minutes} minutes`;
+    case 'alert':
+      return `Nouvelle alerte${t.kind ? ` (${t.kind})` : ''}`;
+  }
+}
+
+export function AutomationsPage() {
+  const qc = useQueryClient();
+  const { isAdmin } = useAuth();
+  const { push } = useToast();
+  const rules = useQuery({ queryKey: keys.automations, queryFn: api.automations });
+  const runs = useQuery({ queryKey: keys.automationRuns, queryFn: () => api.automationRuns() });
+  const devices = useQuery({ queryKey: keys.devices, queryFn: api.devices });
+  const emergency = useQuery({ queryKey: keys.emergency, queryFn: api.emergencyStop });
+  const [editing, setEditing] = useState<AutomationRule | 'new' | null>(null);
+  const [deleting, setDeleting] = useState<AutomationRule | null>(null);
+  const [confirmStop, setConfirmStop] = useState(false);
+
+  const toggle = useMutation({
+    mutationFn: ({ id, enabled }: { id: string; enabled: boolean }) => api.setAutomationEnabled(id, enabled),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: keys.automations }),
+    onError: (e) => push({ title: 'Activation refusée', message: errorMessage(e), tone: 'error' }),
+  });
+  const setStop = useMutation({
+    mutationFn: (active: boolean) => api.setEmergencyStop(active),
+    onSuccess: () => {
+      setConfirmStop(false);
+      void qc.invalidateQueries({ queryKey: keys.emergency });
+      void qc.invalidateQueries({ queryKey: keys.settings });
+    },
+  });
+  const remove = useMutation({
+    mutationFn: (id: string) => api.deleteAutomation(id),
+    onSuccess: () => {
+      setDeleting(null);
+      void qc.invalidateQueries({ queryKey: keys.automations });
+    },
+  });
+  const stopActive = emergency.data?.active ?? false;
+
+  return (
+    <>
+      <PageHeader
+        title="Scénarios"
+        description="Déclencheurs, conditions et actions — validés avant activation, fréquence limitée"
+        actions={
+          <AdminOnly>
+            <Button variant="primary" size="sm" onClick={() => setEditing('new')}>
+              <Plus className="size-4" aria-hidden /> Nouveau scénario
+            </Button>
+          </AdminOnly>
+        }
+      />
+
+      <Card className={stopActive ? 'mb-5 border-critical/50' : 'mb-5'}>
+        <CardBody className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-start gap-3">
+            <Octagon className={stopActive ? 'size-6 text-critical' : 'size-6 text-muted'} aria-hidden />
+            <div>
+              <p className="font-medium text-ink">Arrêt d'urgence {stopActive ? 'ACTIF' : 'inactif'}</p>
+              <p className="text-sm text-ink-2">
+                {stopActive
+                  ? 'Aucune commande physique ne peut être déclenchée par un scénario. Les notifications restent actives.'
+                  : 'Coupe immédiatement toutes les commandes automatisées vers les équipements.'}
+              </p>
+            </div>
+          </div>
+          {isAdmin && (
+            <Button variant={stopActive ? 'secondary' : 'danger'} onClick={() => (stopActive ? setStop.mutate(false) : setConfirmStop(true))} loading={setStop.isPending}>
+              {stopActive ? 'Lever l’arrêt d’urgence' : 'Activer l’arrêt d’urgence'}
+            </Button>
+          )}
+        </CardBody>
+      </Card>
+
+      {rules.isLoading && <LoadingState />}
+      {rules.isError && <ErrorState error={rules.error} onRetry={() => void rules.refetch()} />}
+      {rules.data && rules.data.length === 0 && (
+        <EmptyState
+          icon={<Workflow className="size-6" />}
+          title="Aucun scénario"
+          description="Exemples : alerter si la chambre des jumeaux passe sous 17 °C, signaler un capteur muet, fermer les volets en cas de forte chaleur (une fois les volets configurés)."
+        />
+      )}
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        {rules.data?.map((rule) => (
+          <Card key={rule.id}>
+            <CardHeader
+              title={rule.name}
+              description={rule.description ?? undefined}
+              actions={
+                <AdminOnly fallback={<Badge tone={rule.enabled ? 'good' : 'neutral'}>{rule.enabled ? 'Actif' : 'Inactif'}</Badge>}>
+                  <Switch checked={rule.enabled} onCheckedChange={(enabled) => toggle.mutate({ id: rule.id, enabled })} label={rule.enabled ? 'Actif' : 'Inactif'} />
+                </AdminOnly>
+              }
+            />
+            <CardBody className="flex flex-col gap-2 text-sm">
+              <p className="text-ink">
+                <span className="text-ink-2">Quand : </span>
+                {describeTrigger(rule.definition.trigger, devices.data ?? [])}
+              </p>
+              {rule.definition.conditions.length > 0 && (
+                <p className="text-ink-2">{rule.definition.conditions.length} condition(s) supplémentaire(s)</p>
+              )}
+              <p className="text-ink-2">
+                Actions : {rule.definition.actions.map((a) => actionLabels[a.type]).join(', ')} · intervalle minimal {rule.min_interval_seconds} s
+              </p>
+              <p className="text-xs text-muted">Dernière exécution : {rule.last_run_at ? <TimeAgo iso={rule.last_run_at} /> : 'jamais'}</p>
+              <AdminOnly>
+                <div className="flex gap-2">
+                  <Button size="sm" onClick={() => setEditing(rule)}>
+                    <Pencil className="size-4" aria-hidden /> Modifier
+                  </Button>
+                  <Button size="sm" variant="ghost" onClick={() => setDeleting(rule)}>
+                    <Trash2 className="size-4" aria-hidden /> Supprimer
+                  </Button>
+                </div>
+              </AdminOnly>
+            </CardBody>
+          </Card>
+        ))}
+      </div>
+
+      <Card className="mt-5">
+        <CardHeader title="Journal d'exécution" />
+        <CardBody>
+          {runs.data && runs.data.length === 0 ? (
+            <EmptyState title="Aucune exécution" />
+          ) : (
+            <ul className="flex flex-col divide-y divide-line">
+              {runs.data?.map((run) => (
+                <li key={run.id} className="flex flex-wrap items-center gap-2 py-2 text-sm">
+                  <span className="w-28 text-xs text-muted">
+                    <TimeAgo iso={run.started_at} />
+                  </span>
+                  <span className="text-ink">{rules.data?.find((r) => r.id === run.rule_id)?.name ?? 'Scénario supprimé'}</span>
+                  <Badge tone={runLabels[run.status].tone}>{runLabels[run.status].label}</Badge>
+                  {run.error && <span className="text-xs text-ink-2">{run.error}</span>}
+                </li>
+              ))}
+            </ul>
+          )}
+        </CardBody>
+      </Card>
+
+      {editing && <RuleDialog rule={editing === 'new' ? null : editing} devices={devices.data ?? []} onClose={() => setEditing(null)} />}
+      <ConfirmDialog
+        open={deleting !== null}
+        onOpenChange={(o) => !o && setDeleting(null)}
+        title={`Supprimer « ${deleting?.name} » ?`}
+        description="Le scénario et son journal d'exécution seront supprimés."
+        loading={remove.isPending}
+        onConfirm={() => deleting && remove.mutate(deleting.id)}
+      />
+      <ConfirmDialog
+        open={confirmStop}
+        onOpenChange={setConfirmStop}
+        title="Activer l'arrêt d'urgence ?"
+        description="Toutes les commandes physiques déclenchées par les scénarios seront bloquées jusqu'à la levée de l'arrêt."
+        confirmLabel="Activer l'arrêt"
+        loading={setStop.isPending}
+        onConfirm={() => setStop.mutate(true)}
+      />
+    </>
+  );
+}
+
+const actionLabels: Record<Action['type'], string> = {
+  notify: 'notification',
+  log_event: 'journal',
+  device_command: 'commande d’équipement',
+  delay: 'délai',
+};
+
+const ops: CompareOp[] = ['<', '<=', '>', '>='];
+
+function defaultRule(devices: Device[]): AutomationInput {
+  const sensor = devices.find((d) => d.kind === 'sensor');
+  return {
+    name: '',
+    description: null,
+    enabled: false,
+    min_interval_seconds: 1800,
+    definition: {
+      trigger: sensor ? { type: 'measurement', device_id: sensor.id, kind: 'temperature', op: '<', value: 17 } : { type: 'interval', minutes: 60 },
+      conditions: [],
+      actions: [{ type: 'notify', severity: 'warning', message: '' }],
+    },
+  };
+}
+
+function RuleDialog({ rule, devices, onClose }: { rule: AutomationRule | null; devices: Device[]; onClose: () => void }) {
+  const qc = useQueryClient();
+  const [form, setForm] = useState<AutomationInput>(() =>
+    rule
+      ? { name: rule.name, description: rule.description, enabled: rule.enabled, min_interval_seconds: rule.min_interval_seconds, definition: rule.definition }
+      : defaultRule(devices),
+  );
+  const [validation, setValidation] = useState<string | null>(null);
+  const save = useMutation({
+    mutationFn: () => (rule ? api.updateAutomation(rule.id, form) : api.createAutomation(form)),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: keys.automations });
+      onClose();
+    },
+  });
+  const validate = useMutation({
+    mutationFn: () => api.validateAutomation(form),
+    onSuccess: (r) => setValidation(r.valid ? 'Scénario valide.' : r.errors.map((e) => `${e.field} : ${e.message}`).join(' ; ')),
+  });
+  const def = form.definition;
+  const setDef = (patch: Partial<typeof def>) => setForm({ ...form, definition: { ...def, ...patch } });
+  const sensors = devices.filter((d) => d.kind !== 'shutter');
+  const shutters = devices.filter((d) => d.kind === 'shutter');
+  const error = save.error instanceof ApiError ? save.error : null;
+
+  const setTriggerType = (type: Trigger['type']) => {
+    const first = sensors[0]?.id ?? '';
+    const t: Trigger =
+      type === 'measurement'
+        ? { type, device_id: first, kind: 'temperature', op: '<', value: 17 }
+        : type === 'schedule'
+          ? { type, at: '07:00', days: [] }
+          : type === 'interval'
+            ? { type, minutes: 60 }
+            : { type, kind: null };
+    setDef({ trigger: t });
+  };
+
+  return (
+    <Dialog
+      open
+      wide
+      onOpenChange={(o) => !o && onClose()}
+      title={rule ? `Modifier « ${rule.name} »` : 'Nouveau scénario'}
+      description="Un scénario n'est activé qu'après validation complète. Les commandes physiques sont bloquées pendant un arrêt d'urgence."
+      footer={
+        <>
+          <Button onClick={() => validate.mutate()} loading={validate.isPending}>
+            <CheckCircle2 className="size-4" aria-hidden /> Valider
+          </Button>
+          <Button onClick={onClose}>Annuler</Button>
+          <Button variant="primary" loading={save.isPending} disabled={!form.name.trim()} onClick={() => save.mutate()}>
+            Enregistrer
+          </Button>
+        </>
+      }
+    >
+      <div className="flex flex-col gap-4">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <Field label="Nom" error={error?.fieldMessage('name')}>
+            {(p) => <Input {...p} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} autoFocus />}
+          </Field>
+          <Field label="Intervalle minimal entre deux exécutions (s)" error={error?.fieldMessage('min_interval_seconds')}>
+            {(p) => <Input {...p} type="number" min={10} value={form.min_interval_seconds} onChange={(e) => setForm({ ...form, min_interval_seconds: Number(e.target.value) })} />}
+          </Field>
+        </div>
+        <Field label="Description">
+          {(p) => <Input {...p} value={form.description ?? ''} onChange={(e) => setForm({ ...form, description: e.target.value || null })} />}
+        </Field>
+
+        <fieldset className="flex flex-col gap-3 rounded-xl border border-line p-3">
+          <legend className="px-1 text-sm font-medium text-ink">Déclencheur</legend>
+          <Select aria-label="Type de déclencheur" value={def.trigger.type} onChange={(e) => setTriggerType(e.target.value as Trigger['type'])}>
+            <option value="measurement">Mesure franchissant un seuil</option>
+            <option value="schedule">Horaire</option>
+            <option value="interval">Intervalle régulier</option>
+            <option value="alert">Nouvelle alerte</option>
+          </Select>
+          {def.trigger.type === 'measurement' && (
+            <MeasurementEditor
+              value={def.trigger}
+              devices={sensors}
+              onChange={(v) => setDef({ trigger: { ...v, type: 'measurement' } })}
+            />
+          )}
+          {def.trigger.type === 'schedule' && (
+            <Field label="Heure (HH:MM, fuseau configuré)">
+              {(p) => <Input {...p} type="time" value={def.trigger.type === 'schedule' ? def.trigger.at : ''} onChange={(e) => setDef({ trigger: { type: 'schedule', at: e.target.value, days: [] } })} />}
+            </Field>
+          )}
+          {def.trigger.type === 'interval' && (
+            <Field label="Toutes les (minutes)">
+              {(p) => <Input {...p} type="number" min={1} value={def.trigger.type === 'interval' ? def.trigger.minutes : 60} onChange={(e) => setDef({ trigger: { type: 'interval', minutes: Number(e.target.value) } })} />}
+            </Field>
+          )}
+        </fieldset>
+
+        <fieldset className="flex flex-col gap-3 rounded-xl border border-line p-3">
+          <legend className="px-1 text-sm font-medium text-ink">Conditions (toutes requises)</legend>
+          {def.conditions.map((c, i) => (
+            <div key={i} className="flex items-start gap-2">
+              <div className="flex-1">
+                {c.type === 'time_between' ? (
+                  <div className="grid grid-cols-2 gap-2">
+                    <Input aria-label="Début" type="time" value={c.start} onChange={(e) => setDef({ conditions: def.conditions.map((x, j) => (j === i ? { ...c, start: e.target.value } : x)) })} />
+                    <Input aria-label="Fin" type="time" value={c.end} onChange={(e) => setDef({ conditions: def.conditions.map((x, j) => (j === i ? { ...c, end: e.target.value } : x)) })} />
+                  </div>
+                ) : c.type === 'measurement' ? (
+                  <MeasurementEditor value={c} devices={sensors} onChange={(v) => setDef({ conditions: def.conditions.map((x, j) => (j === i ? { ...v, type: 'measurement' } : x)) })} />
+                ) : c.type === 'weather' ? (
+                  <div className="grid grid-cols-3 gap-2">
+                    <Select aria-label="Donnée météo" value={c.field} onChange={(e) => setDef({ conditions: def.conditions.map((x, j) => (j === i ? { ...c, field: e.target.value } : x)) })}>
+                      <option value="temperature">Température</option>
+                      <option value="apparent_temperature">Ressenti</option>
+                      <option value="wind_speed">Vent</option>
+                      <option value="wind_gusts">Rafales</option>
+                      <option value="precipitation">Précipitations</option>
+                      <option value="humidity">Humidité</option>
+                    </Select>
+                    <Select aria-label="Opérateur" value={c.op} onChange={(e) => setDef({ conditions: def.conditions.map((x, j) => (j === i ? { ...c, op: e.target.value as CompareOp } : x)) })}>
+                      {ops.map((o) => (
+                        <option key={o}>{o}</option>
+                      ))}
+                    </Select>
+                    <Input aria-label="Valeur" type="number" value={c.value} onChange={(e) => setDef({ conditions: def.conditions.map((x, j) => (j === i ? { ...c, value: Number(e.target.value) } : x)) })} />
+                  </div>
+                ) : (
+                  <p className="text-sm text-ink-2">Capteur à jour</p>
+                )}
+              </div>
+              <Button size="icon" variant="ghost" aria-label="Retirer la condition" onClick={() => setDef({ conditions: def.conditions.filter((_, j) => j !== i) })}>
+                <Trash2 className="size-4" />
+              </Button>
+            </div>
+          ))}
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" onClick={() => setDef({ conditions: [...def.conditions, { type: 'time_between', start: '22:00', end: '07:00' } as Condition] })}>
+              + Plage horaire
+            </Button>
+            {sensors[0] && (
+              <Button size="sm" onClick={() => setDef({ conditions: [...def.conditions, { type: 'measurement', device_id: sensors[0]!.id, kind: 'temperature', op: '>', value: 25 }] })}>
+                + Mesure
+              </Button>
+            )}
+            <Button size="sm" onClick={() => setDef({ conditions: [...def.conditions, { type: 'weather', field: 'temperature', op: '>', value: 30 }] })}>+ Météo</Button>
+          </div>
+        </fieldset>
+
+        <fieldset className="flex flex-col gap-3 rounded-xl border border-line p-3">
+          <legend className="px-1 text-sm font-medium text-ink">Actions (dans l'ordre)</legend>
+          {def.actions.map((a, i) => {
+            const update = (patch: Partial<Action>) => setDef({ actions: def.actions.map((x, j) => (j === i ? ({ ...x, ...patch } as Action) : x)) });
+            return (
+              <div key={i} className="flex items-start gap-2">
+                <div className="grid flex-1 grid-cols-1 gap-2 sm:grid-cols-[10rem_1fr]">
+                  <Badge className="self-center justify-self-start">{actionLabels[a.type]}</Badge>
+                  {(a.type === 'notify' || a.type === 'log_event') && (
+                    <Input aria-label="Message" value={a.message} placeholder="Message" onChange={(e) => update({ message: e.target.value })} />
+                  )}
+                  {a.type === 'delay' && <Input aria-label="Délai (s)" type="number" min={1} max={3600} value={a.seconds} onChange={(e) => update({ seconds: Number(e.target.value) })} />}
+                  {a.type === 'device_command' && (
+                    <div className="grid grid-cols-2 gap-2">
+                      <Select aria-label="Volet" value={a.device_id} onChange={(e) => update({ device_id: e.target.value })}>
+                        {shutters.map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.name}
+                          </option>
+                        ))}
+                      </Select>
+                      <Select aria-label="Commande" value={a.command} onChange={(e) => update({ command: e.target.value as 'open' })}>
+                        <option value="open">Ouvrir</option>
+                        <option value="close">Fermer</option>
+                        <option value="stop">Arrêter</option>
+                      </Select>
+                    </div>
+                  )}
+                </div>
+                <Button size="icon" variant="ghost" aria-label="Retirer l'action" onClick={() => setDef({ actions: def.actions.filter((_, j) => j !== i) })}>
+                  <Trash2 className="size-4" />
+                </Button>
+              </div>
+            );
+          })}
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" onClick={() => setDef({ actions: [...def.actions, { type: 'notify', severity: 'warning', message: '' }] })}>+ Notification</Button>
+            <Button size="sm" onClick={() => setDef({ actions: [...def.actions, { type: 'log_event', message: '' }] })}>+ Journal</Button>
+            <Button size="sm" onClick={() => setDef({ actions: [...def.actions, { type: 'delay', seconds: 60 }] })}>+ Délai</Button>
+            {shutters[0] && (
+              <Button size="sm" onClick={() => setDef({ actions: [...def.actions, { type: 'device_command', device_id: shutters[0]!.id, command: 'close' }] })}>
+                + Commande de volet
+              </Button>
+            )}
+          </div>
+        </fieldset>
+        {validation && <p className="rounded-lg bg-surface-2 p-2 text-sm text-ink">{validation}</p>}
+        {error && <FormError message={error.fields.length ? error.fields.map((f) => `${f.field} : ${f.message}`).join(' ; ') : error.message} />}
+      </div>
+    </Dialog>
+  );
+}
+
+function MeasurementEditor({
+  value,
+  devices,
+  onChange,
+}: {
+  value: { device_id: string; kind: string; op: CompareOp; value: number };
+  devices: Device[];
+  onChange: (v: { device_id: string; kind: string; op: CompareOp; value: number }) => void;
+}) {
+  return (
+    <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+      <Select aria-label="Capteur" value={value.device_id} onChange={(e) => onChange({ ...value, device_id: e.target.value })}>
+        {devices.map((d) => (
+          <option key={d.id} value={d.id}>
+            {d.name}
+          </option>
+        ))}
+      </Select>
+      <Select aria-label="Mesure" value={value.kind} onChange={(e) => onChange({ ...value, kind: e.target.value })}>
+        <option value="temperature">Température</option>
+        <option value="humidity">Humidité</option>
+        <option value="battery">Batterie</option>
+      </Select>
+      <Select aria-label="Opérateur" value={value.op} onChange={(e) => onChange({ ...value, op: e.target.value as CompareOp })}>
+        {ops.map((o) => (
+          <option key={o}>{o}</option>
+        ))}
+      </Select>
+      <Input aria-label="Seuil" type="number" step="0.1" value={value.value} onChange={(e) => onChange({ ...value, value: Number(e.target.value) })} />
+    </div>
+  );
+}
