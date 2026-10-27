@@ -194,7 +194,9 @@ async fn run_settings_watch(state: AppState, shutdown: CancellationToken) {
             m1.reconnect_max_seconds,
         ) {
             state.mqtt.request_reconfigure();
-        } else if m0.discovery_filters != m1.discovery_filters {
+        } else if (&m0.discovery_filters, m0.auto_discovery, &m0.ha_discovery_prefix)
+            != (&m1.discovery_filters, m1.auto_discovery, &m1.ha_discovery_prefix)
+        {
             state.mqtt.request_resubscribe();
         }
         previous = current;

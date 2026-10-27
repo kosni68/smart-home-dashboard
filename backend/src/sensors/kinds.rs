@@ -88,6 +88,7 @@ pub fn normalize_unit(kind: &str, value: f64, unit: Option<&str>) -> Result<(f64
                 ("hPa", "pa") => Some(value / 100.0),
                 ("V", "v") | ("A", "a") | ("lx", "lx" | "lux") | ("ppm", "ppm") => Some(value),
                 ("A", "ma") => Some(value / 1_000.0),
+                ("V", "mv") => Some(value / 1_000.0),
                 _ => None,
             };
             converted
@@ -128,6 +129,10 @@ mod tests {
         assert_eq!(
             normalize_unit("energy", 2.0, Some("kWh")).unwrap(),
             (2000.0, "Wh".into())
+        );
+        assert_eq!(
+            normalize_unit("voltage", 3010.0, Some("mV")).unwrap(),
+            (3.01, "V".into())
         );
         let (c, _) = normalize_unit("temperature", 212.0, Some("°F")).unwrap();
         assert!((c - 100.0).abs() < 1e-9);

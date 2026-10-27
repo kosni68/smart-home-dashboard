@@ -127,8 +127,8 @@ export function handleRealtimeMessage(
       const { entity } = msg.data as { entity: string };
       const map: Record<string, ReadonlyArray<readonly unknown[]>> = {
         rooms: [keys.rooms, keys.sensors, keys.devices],
-        devices: [keys.devices, keys.sensors, keys.shutters],
-        bindings: [keys.bindings, keys.sensors],
+        devices: [keys.devices, keys.sensors, keys.shutters, keys.discovery],
+        bindings: [keys.bindings, keys.sensors, keys.discovery],
         cameras: [keys.cameras],
         settings: [keys.settings, keys.weather, keys.energy, keys.emergency, keys.comfort, keys.webPush],
         alert_rules: [keys.alertRules],

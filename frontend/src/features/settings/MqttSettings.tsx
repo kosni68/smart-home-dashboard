@@ -135,6 +135,17 @@ export function MqttSettings() {
               )}
             </Field>
             <Switch
+              checked={d.auto_discovery}
+              onCheckedChange={(auto_discovery) => section.update({ auto_discovery })}
+              label="Découverte automatique des capteurs"
+              description="Écoute en permanence les annonces Home Assistant (Zigbee2MQTT, Tasmota, ESPHome…) et les capteurs Shelly Gen1 ; propositions dans Pièces et équipements. Rien n'est ajouté sans votre accord."
+            />
+            {d.auto_discovery && (
+              <Field label="Préfixe des annonces Home Assistant" hint="« homeassistant » par défaut (discovery_prefix de Home Assistant)." error={section.fieldError('ha_discovery_prefix')}>
+                {(p) => <Input {...p} value={d.ha_discovery_prefix} onChange={(e) => section.update({ ha_discovery_prefix: e.target.value.trim() })} autoComplete="off" />}
+              </Field>
+            )}
+            <Switch
               checked={d.log_measurement_events}
               onCheckedChange={(log_measurement_events) => section.update({ log_measurement_events })}
               label="Journaliser chaque mesure reçue"

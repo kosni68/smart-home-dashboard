@@ -17,7 +17,7 @@ use crate::{
     devices::{CommandPublisher, DeviceService, MqttCommandPublisher},
     events::{EventSink, NewEvent},
     hub::Hub,
-    mqtt::{MqttControl, MqttHandle, diagnostics::Diagnostics},
+    mqtt::{MqttControl, MqttHandle, diagnostics::Diagnostics, discovery::DiscoveryService},
     netguard::NetworkPolicy,
     push::{PushNotifier, PushService},
     sensors::SensorRegistry,
@@ -38,6 +38,7 @@ pub struct AppStateInner {
     pub mqtt: MqttHandle,
     pub sensors: SensorRegistry,
     pub diagnostics: Diagnostics,
+    pub discovery: DiscoveryService,
     pub persister: Persister,
     pub cameras: CameraService,
     pub devices: DeviceService,
@@ -120,6 +121,7 @@ impl AppState {
             mqtt,
             sensors: SensorRegistry::new(),
             diagnostics: Diagnostics::default(),
+            discovery: DiscoveryService::default(),
             persister,
             cameras: CameraService::new(gateway),
             devices: DeviceService::new(publisher),
@@ -135,6 +137,7 @@ impl AppState {
         state.reload_registries().await?;
         state.sensors.load_last_readings(&state.db).await?;
         state.weather.load_cache(&state.db).await;
+        state.discovery.load_ignored(&state.db).await?;
         Ok((
             state,
             Receivers {

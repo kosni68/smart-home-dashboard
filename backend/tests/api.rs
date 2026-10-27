@@ -1565,3 +1565,159 @@ async fn web_push_subscriptions_belong_to_their_account(pool: PgPool) {
     assert_eq!(s, StatusCode::OK, "{body}");
     assert_eq!(body["web_push"]["min_severity"], "critical");
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn discovered_sensors_are_added_in_one_click(pool: PgPool) {
+    let app = setup(pool).await;
+    let admin = app.admin().await;
+    let viewer = app.viewer().await;
+    let (s, _, _) = app.call(Method::GET, "/api/discovery", Some(&viewer), None).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, body, _) = app.call(Method::GET, "/api/discovery", Some(&admin), None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(body["auto_discovery"], true);
+    assert!(body["scan_ends_at"].is_null());
+    assert_eq!(body["devices"], json!([]));
+
+    let filters = mqtt::desired_filters(&app.state);
+    assert!(filters.contains("homeassistant/sensor/#"), "{filters:?}");
+    assert!(filters.contains("shellies/+/sensor/+"));
+    assert!(!filters.contains("#"));
+
+    processor::process_message(
+        &app.state,
+        inbound(
+            "homeassistant/sensor/0xa4c1/temperature/config",
+            r#"{"state_topic":"zigbee2mqtt/bureau","device_class":"temperature","unit_of_measurement":"°C",
+                "value_template":"{{ value_json.temperature }}","device":{"identifiers":["0xa4c1"],"name":"Bureau"}}"#,
+            true,
+        ),
+    )
+    .await;
+    processor::process_message(
+        &app.state,
+        inbound("ShellyHTG3/garage/status/temperature:0", r#"{"id":0,"tC":12.5}"#, true),
+    )
+    .await;
+    let (_, body, _) = app.call(Method::GET, "/api/discovery", Some(&admin), None).await;
+    let devices = body["devices"].as_array().unwrap();
+    assert_eq!(devices.len(), 2, "{body}");
+    let shelly = devices.iter().find(|d| d["source"] == "shelly").unwrap();
+    let ha = devices.iter().find(|d| d["source"] == "home_assistant").unwrap();
+    assert_eq!(shelly["configured"], false);
+    assert_eq!(shelly["samples"][0]["value"], 12.5);
+    let shelly_key = shelly["key"].as_str().unwrap().to_string();
+    let ha_key = ha["key"].as_str().unwrap().to_string();
+
+    let (s, room, _) = app
+        .call(
+            Method::POST,
+            "/api/rooms",
+            Some(&admin),
+            Some(json!({"name": "Garage"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{room}");
+    let (s, device, _) = app
+        .call(
+            Method::POST,
+            &format!("/api/discovery/{shelly_key}/adopt"),
+            Some(&admin),
+            Some(json!({"name": "Capteur garage", "room_id": room["id"]})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{device}");
+    assert_eq!(device["kind"], "sensor");
+    assert_eq!(device["room_id"], room["id"]);
+    let (_, bindings, _) = app
+        .call(
+            Method::GET,
+            &format!("/api/devices/{}/bindings", device["id"].as_str().unwrap()),
+            Some(&admin),
+            None,
+        )
+        .await;
+    assert_eq!(bindings[0]["topic"], "ShellyHTG3/garage");
+    assert_eq!(bindings[0]["include_subtopics"], true);
+    assert_eq!(bindings[0]["decoder"]["format"], "auto");
+    assert!(mqtt::desired_filters(&app.state).contains("ShellyHTG3/garage/#"));
+
+    // La mesure suivante est enregistrée par la nouvelle liaison.
+    processor::process_message(
+        &app.state,
+        inbound("ShellyHTG3/garage/status/temperature:0", r#"{"id":0,"tC":12.7}"#, false),
+    )
+    .await;
+    let (_, sensors, _) = app.call(Method::GET, "/api/sensors", Some(&admin), None).await;
+    let garage = sensors
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["device_id"] == device["id"])
+        .unwrap();
+    let reading = garage["readings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["kind"] == "temperature")
+        .unwrap();
+    assert_eq!(reading["value"], 12.7, "{garage}");
+
+    let (s, _, _) = app
+        .call(
+            Method::POST,
+            &format!("/api/discovery/{shelly_key}/adopt"),
+            Some(&admin),
+            Some(json!({"name": "Doublon"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "déjà configuré");
+
+    let (s, _, _) = app
+        .call(
+            Method::PUT,
+            &format!("/api/discovery/{ha_key}/ignored"),
+            Some(&admin),
+            Some(json!({"ignored": true})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (_, body, _) = app.call(Method::GET, "/api/discovery", Some(&admin), None).await;
+    let ha = body["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["key"] == ha_key.as_str())
+        .unwrap();
+    assert_eq!(ha["ignored"], true);
+    let ignored: i64 = sqlx::query_scalar("SELECT count(*) FROM discovery_ignored")
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(ignored, 1, "mémorisé en base");
+
+    let (s, _, _) = app
+        .call(Method::POST, "/api/discovery/scan", Some(&admin), Some(json!({})))
+        .await;
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "broker non connecté dans les tests");
+
+    let (_, settings, _) = app.call(Method::GET, "/api/settings", Some(&admin), None).await;
+    let mut mqtt_settings = settings["mqtt"].clone();
+    mqtt_settings["ha_discovery_prefix"] = json!("ha/#");
+    let (s, _, _) = app
+        .call(
+            Method::PUT,
+            "/api/settings/mqtt",
+            Some(&admin),
+            Some(mqtt_settings.clone()),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+    mqtt_settings["ha_discovery_prefix"] = json!("homeassistant");
+    mqtt_settings["auto_discovery"] = json!(false);
+    let (s, body, _) = app
+        .call(Method::PUT, "/api/settings/mqtt", Some(&admin), Some(mqtt_settings))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    assert!(!mqtt::desired_filters(&app.state).contains("homeassistant/sensor/#"));
+}

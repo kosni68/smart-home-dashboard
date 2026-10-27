@@ -8,6 +8,7 @@
 
 pub mod backoff;
 pub mod diagnostics;
+pub mod discovery;
 pub mod topic;
 
 use std::{
@@ -261,7 +262,10 @@ fn build_options(cfg: &EffectiveConfig, client_id: String) -> MqttOptions {
     let mut opts = MqttOptions::new(client_id, cfg.host.clone(), cfg.port);
     opts.set_keep_alive(Duration::from_secs(cfg.keep_alive.max(5).into()));
     opts.set_clean_session(true);
-    opts.set_max_packet_size(256 * 1024, 64 * 1024);
+    // Messages entrants jusqu'à 2 Mo : un message retenu plus volumineux
+    // (photo publiée sur MQTT, liste d'appareils Zigbee2MQTT) reçu lors d'un
+    // scan de découverte fermerait la connexion à chaque nouvelle tentative.
+    opts.set_max_packet_size(2 * 1024 * 1024, 64 * 1024);
     if let Some(user) = &cfg.username {
         let password = cfg
             .password
@@ -304,11 +308,19 @@ pub fn describe_error(err: &ConnectionError) -> (MqttState, String) {
 }
 
 /// Filtres à souscrire : liaisons des capteurs, topics d'état des
-/// équipements et filtres de découverte.
+/// équipements, filtres de diagnostic et découverte automatique (`#` le
+/// temps d'un scan).
 pub fn desired_filters(state: &AppState) -> BTreeSet<String> {
+    let mqtt = state.settings.get().mqtt;
     let mut filters: BTreeSet<String> = state.sensors.subscription_filters().into_iter().collect();
     filters.extend(state.devices.state_topics());
-    filters.extend(state.settings.get().mqtt.discovery_filters);
+    filters.extend(mqtt.discovery_filters);
+    if mqtt.auto_discovery {
+        filters.extend(discovery::permanent_filters(&mqtt.ha_discovery_prefix));
+    }
+    if state.discovery.scanning() {
+        filters.insert("#".into());
+    }
     filters
 }
 

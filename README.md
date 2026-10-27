@@ -44,7 +44,7 @@ Documentation complémentaire : [référence de l'API](docs/api.md) · [guide de
 | Détection caméra | Mouvement et détection de personne de la caméra (événements ONVIF), indicateurs en direct sur la page Caméras ; photo instantanée jointe aux notifications push (ntfy, Telegram) |
 | Températures | Valeur actuelle, humidité, batterie, min/max du jour, fraîcheur des données (récente / ancienne / hors ligne présumé / topic muet / message invalide), historique 24 h / 7 j / 30 j avec bande min–max, filtrable par pièce et par type de mesure, vue tableau |
 | Aération | Pour chaque pièce : ouvrir, aérer brièvement ou garder fermé, d'après la température et l'**humidité absolue** intérieures et extérieures (capteur extérieur, à défaut météo), la pluie et le vent ; plages de confort réglables |
-| MQTT | Connexion au broker existant, reconnexion progressive avec gigue, file bornée, décodage configurable (nombre, champs JSON, détection stricte), page de diagnostic des messages reçus |
+| MQTT | Connexion au broker existant, reconnexion progressive avec gigue, file bornée, décodage configurable (nombre, champs JSON, détection stricte), page de diagnostic des messages reçus, **découverte automatique des capteurs** (annonces Home Assistant, Shelly, JSON, topics numériques) ajoutés en un clic |
 | Historique | Persistance PostgreSQL par lots avec reprise sur erreur, agrégation horaire, rétention configurable |
 | Configuration | Caméras, MQTT (hôte, port, identifiants, test de connexion, filtres de découverte), pièces, équipements, liaisons topic → équipement, météo, énergie, rétention, notifications, sécurité, comptes |
 | Météo | Open-Meteo : conditions actuelles, ressenti, humidité, vent, rafales, précipitations, prévisions horaires et sur 7 jours, cache serveur |
@@ -205,6 +205,21 @@ Chaque équipement possède une ou plusieurs liaisons « topic → interprétati
 Les payloads réels n'ayant pas pu être observés lors de l'installation (mot de passe MQTT non fourni), les trois capteurs sont configurés en `auto` avec sous-topics inclus (`ShellyHTG3/salon/#` couvre `ShellyHTG3/salon` et ses sous-topics). **Vérifiez le diagnostic MQTT** : chaque message y apparaît avec son type, son contenu (valeurs sensibles masquées), le résultat de l'interprétation et les champs numériques détectés, réutilisables en un clic dans l'éditeur de liaison (bouton « Tester le décodage »).
 
 **Fraîcheur** : chaque liaison définit « données anciennes après » (défaut 2 h) et « hors ligne présumé après » (défaut 6 h), à adapter à la fréquence d'émission réelle (les capteurs sur batterie émettent rarement).
+
+### Découverte automatique des capteurs
+
+Pièces et équipements › « Capteurs découverts » propose les capteurs repérés sur le broker, avec leurs mesures et leurs dernières valeurs ; « Ajouter » crée l'équipement et ses liaisons en choisissant le nom et la pièce. **Rien n'est créé sans action d'un administrateur.**
+
+| Source | Détection | Liaison proposée |
+|---|---|---|
+| Annonces Home Assistant | `homeassistant/sensor/…/config`, retenues : Zigbee2MQTT (intégration Home Assistant activée), Tasmota (`SetOption19 1`), ESPHome, Shelly, rtl_433… | Topic d'état, champs JSON du modèle de valeur (`{{ value_json.temperature }}`…) ou valeur brute ; mesures regroupées par appareil |
+| Shelly Gen2 / Gen3 | `<préfixe>/status/temperature:0`, `humidity:0`, `devicepower:0`, `<préfixe>/events/rpc` | Préfixe avec sous-topics, décodage `auto` |
+| JSON | Payload dont le décodage `auto` reconnaît des mesures (ex. `zigbee2mqtt/<appareil>`) | Topic exact, décodage `auto` |
+| Topics numériques | `<base>/temperature`, `<base>/humidity`… (dont Shelly Gen1 `shellies/<id>/sensor/…`) | Un topic par mesure, format `number` |
+
+- Les annonces Home Assistant et les capteurs Shelly Gen1 sont écoutés **en permanence** (Configuration › MQTT › « Découverte automatique des capteurs », préfixe réglable). Pour les autres, **« Rechercher (30 s) »** souscrit temporairement à `#` : les messages retenus arrivent aussitôt, les capteurs sur batterie peuvent n'émettre que toutes les quelques minutes. Sur un broker très actif, des messages peuvent être abandonnés pendant la recherche (file bornée).
+- Les mesures sans équivalent (qualité de lien, signal…) sont écartées ; les modèles de valeur calculés (`{{ value | float * 10 }}`) ou les unités inconnues sont signalés sans être proposés.
+- Un capteur dont un topic est déjà lié à un équipement est marqué « déjà configuré » ; « Ignorer » le retire des propositions (mémorisé en base).
 
 ---
 

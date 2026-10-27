@@ -1,0 +1,964 @@
+//! Découverte automatique des capteurs MQTT.
+//!
+//! Chaque message reçu est analysé, sans effet sur les mesures, pour proposer
+//! des capteurs prêts à ajouter avec leurs liaisons :
+//! - **Home Assistant** : annonces `<préfixe>/sensor/…/config` (Zigbee2MQTT,
+//!   Tasmota, ESPHome, Shelly…), regroupées par appareil ;
+//! - **Shelly Gen2/Gen3** : topics `<préfixe>/status/temperature:0`… et
+//!   `<préfixe>/events/rpc`, liés au préfixe avec le décodage automatique ;
+//! - **JSON** : payload dont le décodage automatique reconnaît des mesures ;
+//! - **topics numériques** : `<base>/temperature`, `<base>/humidity`… (dont
+//!   Shelly Gen1), regroupés par topic parent.
+//!
+//! Les annonces Home Assistant et les capteurs Shelly Gen1 sont souscrits en
+//! permanence (option `mqtt.auto_discovery`) ; un scan ponctuel souscrit `#`
+//! quelques secondes pour repérer les autres. Rien n'est créé sans l'accord
+//! d'un administrateur ; les propositions écartées sont mémorisées en base.
+
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    sync::{Mutex, RwLock},
+    time::Duration,
+};
+
+use chrono::{DateTime, Utc};
+use serde::Serialize;
+use serde_json::{Map, Value};
+use sqlx::PgPool;
+
+use super::topic::validate_topic_name;
+use crate::{
+    crypto::sha256_hex,
+    sensors::{
+        decoder::{DecoderConfig, FieldMapping, decode, parse_plain_number, suggest_kind},
+        kinds::{normalize_unit, validate_value},
+    },
+};
+
+pub const SCAN_DURATION: Duration = Duration::from_secs(30);
+const MAX_DEVICES: usize = 300;
+const MAX_NAME_CHARS: usize = 80;
+/// Composants Shelly Gen2/Gen3 reconnus par le décodage automatique.
+const SHELLY_COMPONENTS: &[&str] = &["temperature", "humidity", "devicepower"];
+
+/// Filtres souscrits en permanence quand la découverte est activée.
+pub fn permanent_filters(ha_prefix: &str) -> [String; 2] {
+    [format!("{ha_prefix}/sensor/#"), "shellies/+/sensor/+".to_string()]
+}
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Source {
+    HomeAssistant,
+    Shelly,
+    Json,
+    Topics,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct ProposedBinding {
+    pub topic: String,
+    pub include_subtopics: bool,
+    pub decoder: DecoderConfig,
+    pub kinds: Vec<String>,
+    /// Topic d'un message observé (repère une liaison existante).
+    #[serde(skip)]
+    sample_topic: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Sample {
+    pub kind: String,
+    pub value: f64,
+    pub unit: String,
+}
+
+/// Capteur proposé à l'ajout.
+#[derive(Debug, Clone, Serialize)]
+pub struct DiscoveredDevice {
+    /// Identifiant opaque (condensé de la source).
+    pub key: String,
+    pub source: Source,
+    pub name: String,
+    pub model: Option<String>,
+    pub manufacturer: Option<String>,
+    pub bindings: Vec<ProposedBinding>,
+    pub samples: Vec<Sample>,
+    /// Mesures annoncées mais non prises en charge.
+    pub issues: Vec<String>,
+    pub first_seen: DateTime<Utc>,
+    pub last_seen: DateTime<Utc>,
+    /// Un topic du capteur est déjà lié à un équipement.
+    pub configured: bool,
+    pub ignored: bool,
+}
+
+/// Mesure d'une annonce Home Assistant.
+#[derive(Debug, Clone, PartialEq)]
+struct HaEntity {
+    state_topic: String,
+    /// Chemin JSON ; `None` : le payload est la valeur.
+    path: Option<String>,
+    kind: String,
+    unit: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct Device {
+    source: Source,
+    name: String,
+    model: Option<String>,
+    manufacturer: Option<String>,
+    /// Home Assistant : mesures par topic d'annonce.
+    entities: BTreeMap<String, HaEntity>,
+    /// Autres sources : liaisons par topic.
+    bindings: BTreeMap<String, ProposedBinding>,
+    samples: BTreeMap<String, Sample>,
+    /// Problèmes par topic d'annonce.
+    issues: BTreeMap<String, String>,
+    first_seen: DateTime<Utc>,
+    last_seen: DateTime<Utc>,
+}
+
+impl Device {
+    fn new(source: Source, name: String, now: DateTime<Utc>) -> Self {
+        Self {
+            source,
+            name,
+            model: None,
+            manufacturer: None,
+            entities: BTreeMap::new(),
+            bindings: BTreeMap::new(),
+            samples: BTreeMap::new(),
+            issues: BTreeMap::new(),
+            first_seen: now,
+            last_seen: now,
+        }
+    }
+
+    /// Liaisons proposées ; pour Home Assistant, une par topic d'état (champs
+    /// JSON regroupés), une seule mesure de chaque type par équipement.
+    fn proposed(&self) -> (Vec<ProposedBinding>, Vec<String>) {
+        if self.source != Source::HomeAssistant {
+            return (self.bindings.values().cloned().collect(), Vec::new());
+        }
+        let mut issues = Vec::new();
+        let mut kinds = HashSet::new();
+        let mut by_topic: BTreeMap<&str, Vec<&HaEntity>> = BTreeMap::new();
+        for e in self.entities.values() {
+            if kinds.insert(e.kind.as_str()) {
+                by_topic.entry(&e.state_topic).or_default().push(e);
+            } else {
+                issues.push(format!(
+                    "plusieurs mesures « {} » : seule la première est proposée",
+                    e.kind
+                ));
+            }
+        }
+        let bindings = by_topic
+            .into_iter()
+            .filter_map(|(topic, entities)| {
+                let fields: Vec<FieldMapping> = entities
+                    .iter()
+                    .filter_map(|e| {
+                        Some(FieldMapping {
+                            path: e.path.clone()?,
+                            kind: e.kind.clone(),
+                            unit: e.unit.clone(),
+                            scale: None,
+                            offset: None,
+                            min: None,
+                            max: None,
+                            optional: true,
+                        })
+                    })
+                    .collect();
+                let decoder = if !fields.is_empty() {
+                    if fields.len() < entities.len() {
+                        issues.push(format!(
+                            "{topic} : valeurs brutes et JSON mélangées, seul le JSON est proposé"
+                        ));
+                    }
+                    DecoderConfig::Json {
+                        fields,
+                        timestamp_path: None,
+                    }
+                } else {
+                    let e = entities.first()?;
+                    if entities.len() > 1 {
+                        issues.push(format!(
+                            "{topic} : plusieurs mesures sur une valeur brute, seule la première est proposée"
+                        ));
+                    }
+                    DecoderConfig::Number {
+                        kind: e.kind.clone(),
+                        unit: e.unit.clone(),
+                        scale: None,
+                        offset: None,
+                        min: None,
+                        max: None,
+                    }
+                };
+                let kinds = match &decoder {
+                    DecoderConfig::Json { fields, .. } => fields.iter().map(|f| f.kind.clone()).collect(),
+                    DecoderConfig::Number { kind, .. } => vec![kind.clone()],
+                    _ => Vec::new(),
+                };
+                Some(ProposedBinding {
+                    topic: topic.to_string(),
+                    include_subtopics: false,
+                    decoder,
+                    kinds,
+                    sample_topic: topic.to_string(),
+                })
+            })
+            .collect();
+        (bindings, issues)
+    }
+}
+
+#[derive(Default)]
+struct Inner {
+    devices: HashMap<String, Device>,
+    /// Topic d'état Home Assistant → appareil (aperçu des valeurs).
+    ha_states: HashMap<String, String>,
+}
+
+impl Inner {
+    fn device(&mut self, key: &str, make: impl FnOnce() -> Device) -> &mut Device {
+        if !self.devices.contains_key(key) && self.devices.len() >= MAX_DEVICES {
+            // Évince le capteur vu le moins récemment.
+            if let Some(oldest) = self
+                .devices
+                .iter()
+                .min_by_key(|(_, d)| d.last_seen)
+                .map(|(k, _)| k.clone())
+            {
+                self.devices.remove(&oldest);
+            }
+        }
+        self.devices.entry(key.to_string()).or_insert_with(make)
+    }
+
+    fn rebuild_ha_index(&mut self) {
+        self.ha_states = self
+            .devices
+            .iter()
+            .flat_map(|(key, d)| d.entities.values().map(move |e| (e.state_topic.clone(), key.clone())))
+            .collect();
+    }
+}
+
+#[derive(Default)]
+pub struct DiscoveryService {
+    inner: Mutex<Inner>,
+    ignored: RwLock<HashSet<String>>,
+    scan_until: RwLock<Option<DateTime<Utc>>>,
+}
+
+fn key_of(source: &str, id: &str) -> String {
+    sha256_hex(&format!("{source}\0{id}"))[..16].to_string()
+}
+
+impl DiscoveryService {
+    pub async fn load_ignored(&self, db: &PgPool) -> Result<(), sqlx::Error> {
+        let keys: Vec<String> = sqlx::query_scalar("SELECT key FROM discovery_ignored")
+            .fetch_all(db)
+            .await?;
+        *self.ignored.write().expect("verrou découverte") = keys.into_iter().collect();
+        Ok(())
+    }
+
+    pub async fn set_ignored(&self, db: &PgPool, key: &str, ignored: bool) -> Result<(), sqlx::Error> {
+        if ignored {
+            sqlx::query("INSERT INTO discovery_ignored (key) VALUES ($1) ON CONFLICT DO NOTHING")
+                .bind(key)
+                .execute(db)
+                .await?;
+            self.ignored.write().expect("verrou découverte").insert(key.to_string());
+        } else {
+            sqlx::query("DELETE FROM discovery_ignored WHERE key = $1")
+                .bind(key)
+                .execute(db)
+                .await?;
+            self.ignored.write().expect("verrou découverte").remove(key);
+        }
+        Ok(())
+    }
+
+    /// Démarre un scan (souscription temporaire à `#`) ; renvoie sa fin.
+    pub fn start_scan(&self) -> DateTime<Utc> {
+        let ends_at = Utc::now() + chrono::Duration::seconds(SCAN_DURATION.as_secs() as i64);
+        *self.scan_until.write().expect("verrou découverte") = Some(ends_at);
+        ends_at
+    }
+
+    pub fn scan_ends_at(&self) -> Option<DateTime<Utc>> {
+        self.scan_until
+            .read()
+            .expect("verrou découverte")
+            .filter(|end| *end > Utc::now())
+    }
+
+    pub fn scanning(&self) -> bool {
+        self.scan_ends_at().is_some()
+    }
+
+    /// Analyse un message reçu.
+    pub fn observe(&self, topic: &str, payload: &[u8], ha_prefix: &str, now: DateTime<Utc>) {
+        if let Some(rest) = topic.strip_prefix(ha_prefix).and_then(|r| r.strip_prefix('/')) {
+            if rest.starts_with("sensor/") && rest.ends_with("/config") {
+                self.observe_ha_config(topic, rest, payload, now);
+            }
+            return;
+        }
+        let mut inner = self.inner.lock().expect("verrou découverte");
+        if let Some(key) = inner.ha_states.get(topic).cloned() {
+            if let Some(device) = inner.devices.get_mut(&key) {
+                observe_ha_state(device, topic, payload, now);
+            }
+            return;
+        }
+        let is_object = serde_json::from_slice::<Value>(payload).is_ok_and(|v| v.is_object());
+        if let Some(prefix) = shelly_prefix(topic) {
+            observe_shelly(&mut inner, prefix, topic, payload, now);
+        } else if is_object {
+            observe_json(&mut inner, topic, payload, now);
+        } else {
+            observe_numeric(&mut inner, topic, payload, now);
+        }
+    }
+
+    fn observe_ha_config(&self, config_topic: &str, rest: &str, payload: &[u8], now: DateTime<Utc>) {
+        let mut inner = self.inner.lock().expect("verrou découverte");
+        // Annonce existante retirée ou modifiée : on la détache de son appareil.
+        let previous = inner
+            .devices
+            .iter()
+            .find(|(_, d)| d.entities.contains_key(config_topic) || d.issues.contains_key(config_topic))
+            .map(|(k, _)| k.clone());
+        if let Some(key) = &previous {
+            if let Some(device) = inner.devices.get_mut(key) {
+                device.entities.remove(config_topic);
+                device.issues.remove(config_topic);
+                if device.entities.is_empty() && device.issues.is_empty() {
+                    inner.devices.remove(key);
+                }
+            }
+        }
+        if let Some(announce) = parse_ha_config(rest, payload) {
+            let key = key_of("ha", &announce.device_id);
+            let device = inner.device(&key, || Device::new(Source::HomeAssistant, announce.name.clone(), now));
+            device.name = announce.name;
+            device.model = announce.model.or(device.model.take());
+            device.manufacturer = announce.manufacturer.or(device.manufacturer.take());
+            device.last_seen = now;
+            let mut state_topic = None;
+            match announce.entity {
+                Ok(Some(entity)) => {
+                    state_topic = Some(entity.state_topic.clone());
+                    device.entities.insert(config_topic.to_string(), entity);
+                }
+                Ok(None) => {}
+                Err(issue) => {
+                    device.issues.insert(config_topic.to_string(), issue);
+                }
+            }
+            if device.entities.is_empty() && device.issues.is_empty() {
+                inner.devices.remove(&key);
+            }
+            // Topic d'état vu avant son annonce : l'appareil Home Assistant prime.
+            if let Some(topic) = state_topic {
+                inner
+                    .devices
+                    .retain(|_, d| d.source == Source::HomeAssistant || !d.bindings.contains_key(&topic));
+            }
+        }
+        inner.rebuild_ha_index();
+    }
+
+    /// Propositions, avec les capteurs déjà liés (`is_bound`) et écartés.
+    pub fn snapshot(&self, is_bound: impl Fn(&str) -> bool) -> Vec<DiscoveredDevice> {
+        let ignored = self.ignored.read().expect("verrou découverte").clone();
+        let inner = self.inner.lock().expect("verrou découverte");
+        let mut out: Vec<DiscoveredDevice> = inner
+            .devices
+            .iter()
+            .filter_map(|(key, d)| {
+                let (bindings, mut issues) = d.proposed();
+                issues.extend(d.issues.values().cloned());
+                if bindings.is_empty() && issues.is_empty() {
+                    return None;
+                }
+                Some(DiscoveredDevice {
+                    key: key.clone(),
+                    source: d.source,
+                    name: d.name.clone(),
+                    model: d.model.clone(),
+                    manufacturer: d.manufacturer.clone(),
+                    configured: bindings.iter().any(|b| is_bound(&b.sample_topic)),
+                    bindings,
+                    samples: d.samples.values().cloned().collect(),
+                    issues,
+                    first_seen: d.first_seen,
+                    last_seen: d.last_seen,
+                    ignored: ignored.contains(key),
+                })
+            })
+            .collect();
+        out.sort_by(|a, b| {
+            a.name
+                .to_lowercase()
+                .cmp(&b.name.to_lowercase())
+                .then(a.key.cmp(&b.key))
+        });
+        out
+    }
+
+    pub fn get(&self, key: &str, is_bound: impl Fn(&str) -> bool) -> Option<DiscoveredDevice> {
+        self.snapshot(is_bound).into_iter().find(|d| d.key == key)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Home Assistant
+// ---------------------------------------------------------------------------
+
+struct HaAnnounce {
+    device_id: String,
+    name: String,
+    model: Option<String>,
+    manufacturer: Option<String>,
+    /// `Ok(None)` : mesure sans équivalent (signal, qualité de lien…), ignorée.
+    entity: Result<Option<HaEntity>, String>,
+}
+
+/// Valeur d'une clé d'annonce, sous son nom complet ou abrégé.
+fn field<'a>(obj: &'a Map<String, Value>, names: &[&str]) -> Option<&'a Value> {
+    names.iter().find_map(|n| obj.get(*n)).filter(|v| !v.is_null())
+}
+
+fn text(obj: &Map<String, Value>, names: &[&str]) -> Option<String> {
+    field(obj, names)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+/// `rest` : `sensor/[<node_id>/]<object_id>/config`. `None` : annonce retirée
+/// ou invalide.
+fn parse_ha_config(rest: &str, payload: &[u8]) -> Option<HaAnnounce> {
+    let segments: Vec<&str> = rest.split('/').collect();
+    let (node_id, object_id) = match segments.as_slice() {
+        ["sensor", object, "config"] => (None, *object),
+        ["sensor", node, object, "config"] => (Some(*node), *object),
+        _ => return None,
+    };
+    let obj = serde_json::from_slice::<Value>(payload).ok()?;
+    let obj = obj.as_object()?;
+    let base = text(obj, &["~"]);
+    let expand = |t: String| match &base {
+        Some(b) if t.starts_with('~') => format!("{b}{}", &t[1..]),
+        Some(b) if t.ends_with('~') => format!("{}{b}", &t[..t.len() - 1]),
+        _ => t,
+    };
+    let state_topic = text(obj, &["state_topic", "stat_t"]).map(expand)?;
+    validate_topic_name(&state_topic).ok()?;
+
+    let empty = Map::new();
+    let dev = field(obj, &["device", "dev"])
+        .and_then(Value::as_object)
+        .unwrap_or(&empty);
+    let identifier = match field(dev, &["identifiers", "ids"]) {
+        Some(Value::String(s)) => Some(s.clone()),
+        Some(Value::Array(items)) => items.iter().find_map(|v| v.as_str().map(str::to_string)),
+        _ => None,
+    };
+    let unique_id = text(obj, &["unique_id", "uniq_id"]);
+    let device_id = identifier
+        .map(|id| format!("id:{id}"))
+        .or_else(|| node_id.map(|n| format!("node:{n}")))
+        .or_else(|| unique_id.as_ref().map(|u| format!("uid:{u}")))
+        .unwrap_or_else(|| format!("topic:{state_topic}"));
+    let entity_name = text(obj, &["name"]);
+    let name = text(dev, &["name"])
+        .or_else(|| entity_name.clone())
+        .unwrap_or_else(|| humanize(node_id.unwrap_or(object_id)));
+
+    let unit = text(obj, &["unit_of_measurement", "unit_of_meas"]);
+    let label = entity_name.unwrap_or_else(|| object_id.to_string());
+    let kind = text(obj, &["device_class", "dev_cla"])
+        .and_then(|dc| kind_from_device_class(&dc))
+        .or_else(|| unit.as_deref().and_then(kind_from_unit))
+        .or_else(|| {
+            [object_id, unique_id.as_deref().unwrap_or_default()]
+                .iter()
+                .find_map(|id| kind_from_name(id))
+        });
+    let entity = match kind {
+        None => Ok(None),
+        Some(kind) => ha_entity(obj, kind, state_topic, unit, &label).map(Some),
+    };
+    Some(HaAnnounce {
+        device_id,
+        name: truncate_name(name),
+        model: text(dev, &["model", "mdl"]),
+        manufacturer: text(dev, &["manufacturer", "mf"]),
+        entity,
+    })
+}
+
+fn ha_entity(
+    obj: &Map<String, Value>,
+    kind: &str,
+    state_topic: String,
+    unit: Option<String>,
+    label: &str,
+) -> Result<HaEntity, String> {
+    let template = text(obj, &["value_template", "val_tpl"]);
+    let path = match template.as_deref().map(template_path) {
+        None => None,
+        Some(Ok(path)) => path,
+        Some(Err(())) => {
+            return Err(format!(
+                "« {label} » : modèle de valeur non pris en charge ({})",
+                template.unwrap_or_default()
+            ));
+        }
+    };
+    normalize_unit(kind, 1.0, unit.as_deref()).map_err(|e| format!("« {label} » : {e}"))?;
+    Ok(HaEntity {
+        state_topic,
+        path,
+        kind: kind.to_string(),
+        unit,
+    })
+}
+
+fn kind_from_device_class(class: &str) -> Option<&'static str> {
+    Some(match class {
+        "temperature" => "temperature",
+        "humidity" => "humidity",
+        "battery" => "battery",
+        "pressure" | "atmospheric_pressure" => "pressure",
+        "illuminance" => "illuminance",
+        "carbon_dioxide" => "co2",
+        "voltage" => "voltage",
+        "current" => "current",
+        "power" => "power",
+        "energy" => "energy",
+        _ => return None,
+    })
+}
+
+fn kind_from_unit(unit: &str) -> Option<&'static str> {
+    match unit.to_lowercase().as_str() {
+        "°c" | "°f" => Some("temperature"),
+        "lx" => Some("illuminance"),
+        "hpa" | "mbar" => Some("pressure"),
+        _ => None,
+    }
+}
+
+/// Type de mesure d'après un nom de topic ou d'entité (`…/temperature`).
+fn kind_from_name(name: &str) -> Option<&'static str> {
+    suggest_kind(name.rsplit(['/', '_', '-']).next().unwrap_or(name)).filter(|k| *k != "position")
+}
+
+/// Chemin JSON d'un modèle de valeur simple : `{{ value_json.a.b }}`,
+/// `{{ value_json['a'] | float }}`… ; `Ok(None)` pour `{{ value }}`.
+fn template_path(template: &str) -> Result<Option<String>, ()> {
+    let inner = template
+        .trim()
+        .strip_prefix("{{")
+        .and_then(|t| t.strip_suffix("}}"))
+        .ok_or(())?
+        .trim();
+    let mut parts = inner.split('|').map(str::trim);
+    let expr = parts.next().ok_or(())?;
+    for filter in parts {
+        let name = filter.split('(').next().unwrap_or_default().trim();
+        if !matches!(name, "float" | "int" | "round" | "is_defined" | "default") {
+            return Err(());
+        }
+    }
+    if expr == "value" {
+        return Ok(None);
+    }
+    let mut rest = expr.strip_prefix("value_json").ok_or(())?;
+    let mut segments = Vec::new();
+    while !rest.is_empty() {
+        if let Some(r) = rest.strip_prefix('.') {
+            let end = r
+                .find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | ':' | '-')))
+                .unwrap_or(r.len());
+            segments.push(&r[..end]);
+            rest = &r[end..];
+        } else if let Some(r) = rest.strip_prefix('[') {
+            let end = r.find(']').ok_or(())?;
+            segments.push(r[..end].trim().trim_matches(|c| c == '\'' || c == '"'));
+            rest = &r[end + 1..];
+        } else {
+            return Err(());
+        }
+    }
+    if segments.is_empty() || segments.iter().any(|s| s.is_empty() || s.contains('.')) {
+        return Err(());
+    }
+    Ok(Some(segments.join(".")))
+}
+
+fn observe_ha_state(device: &mut Device, topic: &str, payload: &[u8], now: DateTime<Utc>) {
+    device.last_seen = now;
+    let (bindings, _) = device.proposed();
+    for binding in bindings.iter().filter(|b| b.topic == topic) {
+        record_samples(&mut device.samples, &binding.decoder, payload);
+    }
+}
+
+/// Décode un payload et retient les valeurs ; renvoie les types obtenus.
+fn record_samples(samples: &mut BTreeMap<String, Sample>, decoder: &DecoderConfig, payload: &[u8]) -> Vec<String> {
+    let Ok(outcome) = decode(decoder, payload) else {
+        return Vec::new();
+    };
+    outcome
+        .values
+        .into_iter()
+        .map(|v| {
+            let kind = v.kind.clone();
+            samples.insert(
+                v.kind.clone(),
+                Sample {
+                    kind: v.kind,
+                    value: v.value,
+                    unit: v.unit,
+                },
+            );
+            kind
+        })
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
+// Shelly, JSON et topics numériques
+// ---------------------------------------------------------------------------
+
+/// Préfixe d'un appareil Shelly Gen2/Gen3 (`<préfixe>/status/temperature:0`,
+/// `<préfixe>/events/rpc`).
+fn shelly_prefix(topic: &str) -> Option<&str> {
+    if let Some(prefix) = topic.strip_suffix("/events/rpc") {
+        return Some(prefix).filter(|p| !p.is_empty());
+    }
+    let (head, component) = topic.rsplit_once('/')?;
+    let (name, id) = component.split_once(':')?;
+    (SHELLY_COMPONENTS.contains(&name) && id.parse::<u8>().is_ok())
+        .then(|| head.strip_suffix("/status"))
+        .flatten()
+        .filter(|p| !p.is_empty())
+}
+
+fn upsert_binding(
+    inner: &mut Inner,
+    key_source: &str,
+    source: Source,
+    group: &str,
+    binding: ProposedBinding,
+    payload: &[u8],
+    now: DateTime<Utc>,
+) {
+    let key = key_of(key_source, group);
+    let exists = inner.devices.contains_key(&key);
+    let mut samples = BTreeMap::new();
+    let kinds = record_samples(&mut samples, &binding.decoder, payload);
+    if kinds.is_empty() && !exists {
+        return;
+    }
+    let device = inner.device(&key, || Device::new(source, humanize(group), now));
+    device.last_seen = now;
+    device.samples.extend(samples);
+    let entry = device.bindings.entry(binding.topic.clone()).or_insert(binding);
+    for kind in kinds {
+        if !entry.kinds.contains(&kind) {
+            entry.kinds.push(kind);
+        }
+    }
+    entry.kinds.sort();
+}
+
+fn auto_binding(topic: &str, include_subtopics: bool, sample_topic: &str) -> ProposedBinding {
+    ProposedBinding {
+        topic: topic.to_string(),
+        include_subtopics,
+        decoder: DecoderConfig::Auto { kind: None },
+        kinds: Vec::new(),
+        sample_topic: sample_topic.to_string(),
+    }
+}
+
+fn observe_shelly(inner: &mut Inner, prefix: &str, topic: &str, payload: &[u8], now: DateTime<Utc>) {
+    let binding = auto_binding(prefix, true, topic);
+    upsert_binding(inner, "shelly", Source::Shelly, prefix, binding, payload, now);
+}
+
+fn observe_json(inner: &mut Inner, topic: &str, payload: &[u8], now: DateTime<Utc>) {
+    // Messages de pilotage et d'administration (Zigbee2MQTT…) : jamais des mesures.
+    if topic.contains("/bridge/") || topic.ends_with("/set") || topic.ends_with("/get") {
+        return;
+    }
+    let binding = auto_binding(topic, false, topic);
+    upsert_binding(inner, "json", Source::Json, topic, binding, payload, now);
+}
+
+fn observe_numeric(inner: &mut Inner, topic: &str, payload: &[u8], now: DateTime<Utc>) {
+    let Some((parent, last)) = topic.rsplit_once('/') else {
+        return;
+    };
+    let Some(kind) = kind_from_name(last) else { return };
+    let Some(value) = std::str::from_utf8(payload).ok().and_then(parse_plain_number) else {
+        return;
+    };
+    if validate_value(kind, value, None, None).is_err() {
+        return;
+    }
+    let binding = ProposedBinding {
+        topic: topic.to_string(),
+        include_subtopics: false,
+        decoder: DecoderConfig::Number {
+            kind: kind.to_string(),
+            unit: None,
+            scale: None,
+            offset: None,
+            min: None,
+            max: None,
+        },
+        kinds: Vec::new(),
+        sample_topic: topic.to_string(),
+    };
+    upsert_binding(inner, "topics", Source::Topics, parent, binding, payload, now);
+}
+
+/// Nom lisible d'après un topic : segments techniques retirés.
+fn humanize(topic: &str) -> String {
+    const TECHNICAL: &[&str] = &[
+        "status", "sensor", "sensors", "stat", "tele", "state", "events", "shellies",
+    ];
+    let words: Vec<String> = topic
+        .split('/')
+        .filter(|s| !s.is_empty() && !TECHNICAL.contains(&s.to_lowercase().as_str()))
+        .map(|s| s.replace(['_', '-'], " "))
+        .collect();
+    let name = if words.is_empty() {
+        topic.to_string()
+    } else {
+        words.join(" ")
+    };
+    truncate_name(name)
+}
+
+fn truncate_name(name: String) -> String {
+    if name.chars().count() > MAX_NAME_CHARS {
+        name.chars().take(MAX_NAME_CHARS).collect()
+    } else {
+        name
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn service() -> DiscoveryService {
+        DiscoveryService::default()
+    }
+
+    fn observe(s: &DiscoveryService, topic: &str, payload: &str) {
+        s.observe(topic, payload.as_bytes(), "homeassistant", Utc::now());
+    }
+
+    fn unbound(_: &str) -> bool {
+        false
+    }
+
+    #[test]
+    fn home_assistant_entities_are_grouped_per_device() {
+        let s = service();
+        let dev = r#""dev":{"ids":["0x00158d0001"],"name":"Capteur bureau","mf":"Aqara","mdl":"WSDCGQ11LM"}"#;
+        observe(
+            &s,
+            "homeassistant/sensor/0x00158d0001/temperature/config",
+            &format!(
+                r#"{{"~":"zigbee2mqtt/bureau","stat_t":"~","dev_cla":"temperature","unit_of_meas":"°C","val_tpl":"{{{{ value_json.temperature }}}}",{dev}}}"#
+            ),
+        );
+        observe(
+            &s,
+            "homeassistant/sensor/0x00158d0001/humidity/config",
+            &format!(
+                r#"{{"state_topic":"zigbee2mqtt/bureau","device_class":"humidity","unit_of_measurement":"%","value_template":"{{{{ value_json['humidity'] | float }}}}",{dev}}}"#
+            ),
+        );
+        observe(
+            &s,
+            "homeassistant/sensor/0x00158d0001/linkquality/config",
+            &format!(
+                r#"{{"state_topic":"zigbee2mqtt/bureau","unit_of_measurement":"lqi","value_template":"{{{{ value_json.linkquality }}}}",{dev}}}"#
+            ),
+        );
+        observe(
+            &s,
+            "zigbee2mqtt/bureau",
+            r#"{"temperature":21.4,"humidity":48,"linkquality":90}"#,
+        );
+
+        let found = s.snapshot(unbound);
+        assert_eq!(found.len(), 1);
+        let d = &found[0];
+        assert_eq!(d.source, Source::HomeAssistant);
+        assert_eq!(d.name, "Capteur bureau");
+        assert_eq!(d.manufacturer.as_deref(), Some("Aqara"));
+        assert!(d.issues.is_empty(), "{:?}", d.issues);
+        assert_eq!(d.bindings.len(), 1);
+        let b = &d.bindings[0];
+        assert_eq!(b.topic, "zigbee2mqtt/bureau");
+        assert_eq!(b.kinds, ["humidity", "temperature"]);
+        let DecoderConfig::Json { fields, .. } = &b.decoder else {
+            panic!("décodage JSON attendu")
+        };
+        assert!(fields.iter().all(|f| f.optional));
+        let kinds: Vec<&str> = d.samples.iter().map(|x| x.kind.as_str()).collect();
+        assert_eq!(kinds, ["humidity", "temperature"]);
+        assert!(s.snapshot(|t| t == "zigbee2mqtt/bureau")[0].configured);
+
+        // Annonces retirées (payload vide) : l'appareil disparaît.
+        observe(&s, "homeassistant/sensor/0x00158d0001/temperature/config", "");
+        observe(&s, "homeassistant/sensor/0x00158d0001/humidity/config", "");
+        assert!(s.snapshot(unbound).is_empty());
+    }
+
+    #[test]
+    fn raw_values_and_unsupported_templates() {
+        let s = service();
+        observe(
+            &s,
+            "homeassistant/sensor/esp-salon/temp/config",
+            r#"{"name":"Salon température","state_topic":"esp-salon/sensor/temp/state","unit_of_measurement":"°C","device":{"identifiers":"esp-salon","name":"ESP salon"}}"#,
+        );
+        observe(
+            &s,
+            "homeassistant/sensor/esp-salon/hum/config",
+            r#"{"name":"Salon humidité","state_topic":"esp-salon/sensor/hum/state","device_class":"humidity","value_template":"{{ (value | float) * 100 }}","device":{"identifiers":"esp-salon","name":"ESP salon"}}"#,
+        );
+        observe(&s, "esp-salon/sensor/temp/state", "20.5");
+        let d = &s.snapshot(unbound)[0];
+        assert_eq!(d.bindings.len(), 1);
+        assert!(matches!(&d.bindings[0].decoder, DecoderConfig::Number { kind, .. } if kind == "temperature"));
+        assert_eq!(d.samples[0].value, 20.5);
+        assert_eq!(d.issues.len(), 1);
+        assert!(
+            d.issues[0].contains("modèle de valeur non pris en charge"),
+            "{:?}",
+            d.issues
+        );
+    }
+
+    #[test]
+    fn value_templates() {
+        assert_eq!(template_path("{{ value }}"), Ok(None));
+        assert_eq!(template_path("{{value|float}}"), Ok(None));
+        assert_eq!(
+            template_path("{{ value_json.temperature }}"),
+            Ok(Some("temperature".into()))
+        );
+        assert_eq!(
+            template_path("{{ value_json['AM2301'].Temperature | round(1) }}"),
+            Ok(Some("AM2301.Temperature".into()))
+        );
+        assert_eq!(
+            template_path(r#"{{ value_json["temperature:0"].tC }}"#),
+            Ok(Some("temperature:0.tC".into()))
+        );
+        assert_eq!(template_path("{{ value_json.list[0] }}"), Ok(Some("list.0".into())));
+        assert!(template_path("{{ value_json.t * 10 }}").is_err());
+        assert!(template_path("{{ value_json.t | multiply(10) }}").is_err());
+        assert!(template_path("{% if value %}1{% endif %}").is_err());
+    }
+
+    #[test]
+    fn shelly_gen2_devices_are_bound_to_their_prefix() {
+        let s = service();
+        observe(
+            &s,
+            "ShellyHTG3/bureau/status/temperature:0",
+            r#"{"id":0,"tC":19.8,"tF":67.6}"#,
+        );
+        observe(&s, "ShellyHTG3/bureau/status/humidity:0", r#"{"id":0,"rh":51.2}"#);
+        observe(
+            &s,
+            "ShellyHTG3/bureau/status/devicepower:0",
+            r#"{"id":0,"battery":{"V":5.9,"percent":88},"external":{"present":false}}"#,
+        );
+        observe(&s, "ShellyHTG3/bureau/online", "true");
+        let found = s.snapshot(unbound);
+        assert_eq!(found.len(), 1, "{found:?}");
+        let d = &found[0];
+        assert_eq!(d.source, Source::Shelly);
+        assert_eq!(d.name, "ShellyHTG3 bureau");
+        assert_eq!(d.bindings.len(), 1);
+        assert_eq!(d.bindings[0].topic, "ShellyHTG3/bureau");
+        assert!(d.bindings[0].include_subtopics);
+        assert_eq!(d.bindings[0].kinds, ["battery", "humidity", "temperature"]);
+        // Une liaison existante sur le préfixe couvre les topics de statut.
+        assert!(s.snapshot(|t| t.starts_with("ShellyHTG3/bureau/"))[0].configured);
+    }
+
+    #[test]
+    fn json_and_numeric_topics() {
+        let s = service();
+        observe(
+            &s,
+            "zigbee2mqtt/cuisine",
+            r#"{"temperature":22.1,"humidity":40,"linkquality":80}"#,
+        );
+        observe(&s, "zigbee2mqtt/bridge/info", r#"{"temperature":1}"#);
+        observe(&s, "zigbee2mqtt/prise", r#"{"state":"ON","linkquality":80}"#);
+        observe(&s, "shellies/shellyht-ABC123/sensor/temperature", "18.25");
+        observe(&s, "shellies/shellyht-ABC123/sensor/humidity", "60");
+        observe(&s, "shellies/shellyht-ABC123/sensor/battery", "250");
+        observe(&s, "maison/volet/position", "50");
+        let found = s.snapshot(unbound);
+        assert_eq!(found.len(), 2, "{found:?}");
+        let gen1 = found.iter().find(|d| d.source == Source::Topics).unwrap();
+        assert_eq!(gen1.name, "shellyht ABC123");
+        let topics: Vec<&str> = gen1.bindings.iter().map(|b| b.topic.as_str()).collect();
+        assert_eq!(
+            topics,
+            [
+                "shellies/shellyht-ABC123/sensor/humidity",
+                "shellies/shellyht-ABC123/sensor/temperature"
+            ],
+            "batterie à 250 % écartée"
+        );
+        let json = found.iter().find(|d| d.source == Source::Json).unwrap();
+        assert_eq!(json.bindings[0].topic, "zigbee2mqtt/cuisine");
+        assert_eq!(json.bindings[0].kinds, ["humidity", "temperature"]);
+    }
+
+    #[test]
+    fn device_count_is_bounded() {
+        let s = service();
+        for i in 0..MAX_DEVICES + 10 {
+            observe(&s, &format!("capteurs/{i}/temperature"), "20");
+        }
+        assert_eq!(s.snapshot(unbound).len(), MAX_DEVICES);
+    }
+
+    #[test]
+    fn scan_window() {
+        let s = service();
+        assert!(!s.scanning());
+        let end = s.start_scan();
+        assert!(s.scanning());
+        assert_eq!(s.scan_ends_at(), Some(end));
+    }
+}

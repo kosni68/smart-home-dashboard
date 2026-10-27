@@ -8,6 +8,7 @@
 mod auth_routes;
 mod config_routes;
 mod data_routes;
+mod discovery_routes;
 mod web_push_routes;
 mod ws;
 
@@ -137,6 +138,10 @@ pub fn router(state: AppState) -> Router {
             put(config_routes::set_mqtt_password).delete(config_routes::clear_mqtt_password),
         )
         .route("/mqtt/test", post(config_routes::test_mqtt))
+        .route("/discovery", get(discovery_routes::list))
+        .route("/discovery/scan", post(discovery_routes::scan))
+        .route("/discovery/{key}/adopt", post(discovery_routes::adopt))
+        .route("/discovery/{key}/ignored", put(discovery_routes::set_ignored))
         .route(
             "/mqtt/diagnostics",
             get(config_routes::mqtt_diagnostics).delete(config_routes::clear_mqtt_diagnostics),

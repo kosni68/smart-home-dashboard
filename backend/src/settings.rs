@@ -150,6 +150,11 @@ pub struct MqttSettings {
     pub reconnect_max_seconds: u32,
     /// Filtres souscrits uniquement pour la page de diagnostic.
     pub discovery_filters: Vec<String>,
+    /// Découverte des capteurs : annonces Home Assistant et Shelly Gen1
+    /// souscrites en permanence ([`crate::mqtt::discovery`]).
+    pub auto_discovery: bool,
+    /// Préfixe des annonces Home Assistant (`homeassistant` par défaut).
+    pub ha_discovery_prefix: String,
     /// Journalise chaque mesure reçue (désactivé : l'historique fait foi).
     pub log_measurement_events: bool,
 }
@@ -166,6 +171,8 @@ impl Default for MqttSettings {
             reconnect_min_seconds: 1,
             reconnect_max_seconds: 60,
             discovery_filters: Vec::new(),
+            auto_discovery: true,
+            ha_discovery_prefix: "homeassistant".into(),
             log_measurement_events: false,
         }
     }
@@ -570,6 +577,17 @@ pub fn validate_section(settings: &Settings, section: Section) -> AppResult<()> 
                     v.add("discovery_filters", format!("« {filter} » : {e}"));
                 }
             }
+            let prefix = m.ha_discovery_prefix.as_str();
+            v.check(
+                !prefix.is_empty()
+                    && prefix.len() <= 64
+                    && !prefix.contains(['+', '#'])
+                    && !prefix.starts_with('/')
+                    && !prefix.ends_with('/')
+                    && validate_filter(prefix).is_ok(),
+                "ha_discovery_prefix",
+                "préfixe de topic sans jokers ni « / » en début ou fin (64 caractères max.)",
+            );
         }
         Section::Security => {}
         Section::Notifications => {

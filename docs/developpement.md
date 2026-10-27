@@ -55,7 +55,7 @@ Variables du serveur de développement : `VITE_BACKEND_URL`, `VITE_MEDIA_URL` (W
 
 | Dossier | Rôle |
 |---|---|
-| `backend/src/mqtt` | Connexion, reconnexion, abonnements, diagnostic |
+| `backend/src/mqtt` | Connexion, reconnexion, abonnements, diagnostic, découverte des capteurs |
 | `backend/src/sensors` | Décodage des payloads, registre des capteurs, pipeline de traitement |
 | `backend/src/storage` | Connexion, persistance par lots, historique, rétention |
 | `backend/src/cameras` | Modèle, validation, client MediaMTX, surveillance, sonde RTSP |

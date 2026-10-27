@@ -189,6 +189,13 @@ pub async fn process_message(state: &AppState, msg: InboundMessage) {
         },
         results,
     );
+
+    let mqtt = state.settings.get().mqtt;
+    if mqtt.auto_discovery || state.discovery.scanning() {
+        state
+            .discovery
+            .observe(&msg.topic, &msg.payload, &mqtt.ha_discovery_prefix, msg.received_at);
+    }
 }
 
 fn result(

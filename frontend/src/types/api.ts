@@ -877,7 +877,41 @@ export interface MqttSettings {
   reconnect_min_seconds: number;
   reconnect_max_seconds: number;
   discovery_filters: string[];
+  auto_discovery: boolean;
+  ha_discovery_prefix: string;
   log_measurement_events: boolean;
+}
+
+export type DiscoverySource = 'home_assistant' | 'shelly' | 'json' | 'topics';
+
+/** Liaison MQTT proposée pour un capteur découvert. */
+export interface ProposedBinding {
+  topic: string;
+  include_subtopics: boolean;
+  decoder: DecoderConfig;
+  kinds: string[];
+}
+
+export interface DiscoveredDevice {
+  key: string;
+  source: DiscoverySource;
+  name: string;
+  model: string | null;
+  manufacturer: string | null;
+  bindings: ProposedBinding[];
+  samples: { kind: string; value: number; unit: string }[];
+  issues: string[];
+  first_seen: IsoDate;
+  last_seen: IsoDate;
+  configured: boolean;
+  ignored: boolean;
+}
+
+export interface DiscoveryResponse {
+  auto_discovery: boolean;
+  /** Fin du scan en cours (souscription temporaire à « # »). */
+  scan_ends_at: IsoDate | null;
+  devices: DiscoveredDevice[];
 }
 
 export interface SecuritySettings {

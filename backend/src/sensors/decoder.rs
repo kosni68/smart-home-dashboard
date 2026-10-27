@@ -616,7 +616,8 @@ fn collect_numeric(value: &Value, path: String, depth: usize, out: &mut Vec<Fiel
     }
 }
 
-fn suggest_kind(path: &str) -> Option<&'static str> {
+/// Type de mesure suggéré d'après le dernier segment d'un chemin ou d'un topic.
+pub fn suggest_kind(path: &str) -> Option<&'static str> {
     let last = path.rsplit('.').next().unwrap_or(path).to_lowercase();
     match last.as_str() {
         "temperature" | "temp" | "tc" => Some("temperature"),

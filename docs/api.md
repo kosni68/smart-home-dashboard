@@ -97,6 +97,10 @@ Base : `/api` (servie par le backend, relayée par nginx). Réponses JSON, dates
 | PUT / DELETE | `/mqtt/password` | 🛠 | `{password}` (chiffré) / retour à `MQTT_PASSWORD` |
 | POST | `/mqtt/test` | 🛠 | `{host?, port?, username?, password?}` → `{ok, message}` (réseaux autorisés uniquement) |
 | GET / DELETE | `/mqtt/diagnostics?topic=` | 🛠 | Derniers messages reçus (en mémoire) / vidage |
+| GET | `/discovery` | 🛠 | `{auto_discovery, scan_ends_at, devices}` : capteurs découverts (`key`, `source` ∈ `home_assistant, shelly, json, topics`, `name`, `model`, `manufacturer`, `bindings` proposées, `samples`, `issues`, `configured`, `ignored`) |
+| POST | `/discovery/scan` | 🛠 | Souscrit `#` pendant 30 s → 202 `{ends_at}` ; 503 si le broker n'est pas connecté |
+| POST | `/discovery/{key}/adopt` | 🛠 | `{name, room_id?}` → 201 équipement `sensor` créé avec les liaisons proposées ; 409 si déjà configuré |
+| PUT | `/discovery/{key}/ignored` | 🛠 | `{ignored}` : écarte une proposition (ou la rétablit), mémorisé en base |
 | GET / POST | `/alert-rules` | 👁 / 🛠 | `{name, kind, enabled, device_id?, camera_id?, threshold?, measurement_kind?, hysteresis?, delay_seconds, severity, renotify_after_seconds}` ; `measurement_low` / `measurement_high` portent sur `measurement_kind` (batterie, humidité, CO₂…) ; `hysteresis` : marge de retour à la normale |
 | PUT / DELETE | `/alert-rules/{id}` | 🛠 | |
 | GET / POST | `/automations` | 👁 / 🛠 | `{name, description?, enabled, definition: {trigger, conditions, actions}, min_interval_seconds}` |

@@ -14,6 +14,7 @@ import { ConfirmDialog, Dialog } from '@/components/ui/dialog';
 import { Field, FormError, Input, Select } from '@/components/ui/form';
 import { Switch } from '@/components/ui/switch';
 import { BindingEditor, bindingToInput, defaultBinding, validateBinding } from '@/features/devices/BindingEditor';
+import { DiscoveryCard } from '@/features/devices/DiscoveryCard';
 import { ShutterConfigForm, emptyShutterConfig, normalizeShutterConfig } from '@/features/devices/ShutterConfigForm';
 import { useAuth } from '@/hooks/useAuth';
 import { useToast } from '@/hooks/useToast';
@@ -85,6 +86,7 @@ export function RoomsPage() {
           <AdminNotice />
         </div>
       )}
+      {isAdmin && <DiscoveryCard rooms={rooms.data ?? []} />}
       {loading && <LoadingState />}
       {error && <ErrorState error={error} onRetry={() => void Promise.all([rooms.refetch(), devices.refetch()])} />}
       {!loading && !error && groups.length === 0 && (
