@@ -11,6 +11,7 @@ import { Card, CardBody, CardHeader } from '@/components/ui/card';
 import { CameraPlayer } from '@/features/cameras/CameraPlayer';
 import { SensorCard } from '@/features/sensors/SensorCard';
 import { useNow } from '@/hooks/useNow';
+import { cn } from '@/lib/cn';
 import { formatAgo, formatDateTime, formatNumber, formatTemperature, freshnessOf, liveHealth } from '@/lib/format';
 import { describeWeather } from '@/lib/weather';
 import type { Overview } from '@/types/api';
@@ -175,9 +176,9 @@ function OverviewContent({
                 ))}
               </ul>
             ) : (
-              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              <div className={cn('grid grid-cols-1 gap-3', cameras.length > 1 && 'md:grid-cols-2')}>
                 {cameras.map((c) => (
-                  <CameraPlayer key={c.id} camera={c} useSubstream />
+                  <CameraPlayer key={c.id} camera={c} useSubstream={cameras.length > 1} />
                 ))}
               </div>
             )}

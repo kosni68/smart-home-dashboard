@@ -49,6 +49,8 @@ export function CamerasPage() {
   const enabledCount = list.filter((c) => c.enabled).length;
   const effective = layout === 'default' ? (display?.layout && display.layout !== 'auto' ? display.layout : autoLayout(enabledCount)) : layout;
   const focusedCamera = cameras.data?.find((c) => c.id === focused) ?? null;
+  // Flux secondaire (basse définition) seulement pour les vignettes côte à côte.
+  const gridSubstream = effective !== '1';
 
   const changeLayout = (value: string) => {
     setLayout(value);
@@ -111,7 +113,7 @@ export function CamerasPage() {
         <div className={cn('grid gap-4', gridClasses[effective] ?? gridClasses['2'])}>
           {list.map((camera, index) => (
             <Card key={camera.id} className="flex flex-col gap-2 p-2">
-              <CameraPlayer camera={camera} useSubstream autoPlay={index < maxStreams} />
+              <CameraPlayer camera={camera} useSubstream={gridSubstream} autoPlay={index < maxStreams} />
               <div className="flex items-center justify-between gap-2 px-1 pb-1">
                 <CameraMeta camera={camera} />
                 <Button size="sm" variant="ghost" onClick={() => setFocused(camera.id)} aria-label={`Agrandir ${camera.name}`}>
