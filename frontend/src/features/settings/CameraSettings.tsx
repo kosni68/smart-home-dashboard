@@ -11,7 +11,7 @@ import { ConfirmDialog, Dialog } from '@/components/ui/dialog';
 import { Field, FormError, Input, Select } from '@/components/ui/form';
 import { Switch } from '@/components/ui/switch';
 import { useToast } from '@/hooks/useToast';
-import type { CameraInput, CameraView, ProbeResult } from '@/types/api';
+import type { CameraInput, CameraTest, CameraView, OnvifProbe, ProbeResult } from '@/types/api';
 import { validateCamera } from './cameraValidation';
 import { SectionCard } from './SectionCard';
 import { useSection } from './useSection';
@@ -27,6 +27,8 @@ function toInput(c: CameraView | null): CameraInput {
     protocol: c?.protocol ?? 'auto',
     transcode: c?.transcode ?? 'none',
     always_on: c?.always_on ?? false,
+    onvif_enabled: c?.onvif_enabled ?? false,
+    onvif_port: c?.onvif_port ?? 80,
     username: null,
     password: null,
     clear_credentials: false,
@@ -120,6 +122,20 @@ export function CameraForm({ camera, onSaved, onCancel }: { camera: CameraView |
         <Switch checked={form.enabled} onCheckedChange={(v) => setForm({ ...form, enabled: v })} label="Caméra activée" />
         <Switch checked={form.always_on} onCheckedChange={(v) => setForm({ ...form, always_on: v })} label="Flux permanent" description="Sinon, démarré à la demande" />
       </div>
+      <fieldset className="flex flex-col gap-3 rounded-xl border border-line p-3">
+        <legend className="px-1 text-sm font-medium text-ink">Détection (ONVIF)</legend>
+        <Switch
+          checked={form.onvif_enabled}
+          onCheckedChange={(v) => setForm({ ...form, onvif_enabled: v })}
+          label="Écouter les événements de la caméra"
+          description="Mouvement et détection de personne réglés dans l'application de la caméra ; déclenchent les scénarios. Permet aussi de joindre une photo aux notifications. Mêmes identifiants que le flux RTSP."
+        />
+        {form.onvif_enabled && (
+          <Field label="Port ONVIF" hint="Souvent 80, 2020 (Tapo), 8000 (Reolink) ou 8899" error={err('onvif_port')}>
+            {(p) => <Input {...p} type="number" min={1} max={65535} value={form.onvif_port} onChange={(e) => setForm({ ...form, onvif_port: Number(e.target.value) })} className="sm:w-40" />}
+          </Field>
+        )}
+      </fieldset>
       {server && server.fields.length === 0 && <FormError message={server.message} />}
       <div className="flex justify-end gap-2">
         <Button onClick={onCancel}>Annuler</Button>
@@ -138,7 +154,7 @@ export function CameraSettings() {
   const display = useSection('cameras');
   const [editing, setEditing] = useState<CameraView | 'new' | null>(null);
   const [deleting, setDeleting] = useState<CameraView | null>(null);
-  const [probe, setProbe] = useState<{ name: string; main: ProbeResult; substream: ProbeResult | null } | null>(null);
+  const [probe, setProbe] = useState<(CameraTest & { name: string; onvifEnabled: boolean }) | null>(null);
   const remove = useMutation({
     mutationFn: (id: string) => api.deleteCamera(id),
     onSuccess: () => {
@@ -147,7 +163,7 @@ export function CameraSettings() {
     },
   });
   const test = useMutation({
-    mutationFn: (c: CameraView) => api.testCamera(c.id).then((r) => ({ ...r, name: c.name })),
+    mutationFn: (c: CameraView) => api.testCamera(c.id).then((r) => ({ ...r, name: c.name, onvifEnabled: c.onvif_enabled })),
     onSuccess: setProbe,
     onError: (e) => push({ title: 'Test impossible', message: errorMessage(e), tone: 'error' }),
   });
@@ -174,6 +190,7 @@ export function CameraSettings() {
                   <StatusBadge def={cameraStatus(c.status.state)} />
                   {c.has_credentials && <Badge>Identifiants chiffrés</Badge>}
                   {c.transcode !== 'none' && <Badge tone="accent">Transcodage</Badge>}
+                  {c.onvif_enabled && <Badge tone="accent">Détection ONVIF</Badge>}
                 </div>
                 <p className="font-mono text-xs break-all text-muted">{c.stream_url}</p>
               </div>
@@ -263,6 +280,7 @@ export function CameraSettings() {
         <Dialog open onOpenChange={(o) => !o && setProbe(null)} title={`Test — ${probe.name}`}>
           <ProbeView label="Flux principal" result={probe.main} />
           {probe.substream && <ProbeView label="Flux secondaire" result={probe.substream} />}
+          <OnvifView result={probe.onvif} enabled={probe.onvifEnabled} />
         </Dialog>
       )}
       <ConfirmDialog
@@ -288,6 +306,25 @@ function ProbeView({ label, result }: { label: string; result: ProbeResult }) {
       {result.codecs.includes('H265') && (
         <p className="mt-1 text-xs text-ink-2">Codec H.265 : lisible par Safari et les navigateurs avec décodage matériel ; sinon activez le transcodage H.264.</p>
       )}
+    </div>
+  );
+}
+
+function OnvifView({ result, enabled }: { result: OnvifProbe; enabled: boolean }) {
+  const hint = !result.ok
+    ? null
+    : enabled
+      ? 'Scénarios disponibles : Configuration › Scénarios, déclencheur « Événement caméra ».'
+      : 'Activez « Écouter les événements de la caméra » pour utiliser ces détections dans les scénarios.';
+  return (
+    <div className="mb-3 rounded-lg border border-line p-3 text-sm">
+      <p className="font-medium text-ink">Détection ONVIF (port {result.port})</p>
+      <p className="text-ink-2">{result.message}</p>
+      <p className="mt-1 text-xs text-muted">
+        Mouvement : {result.detections.includes('motion') ? 'oui' : 'non'} · Personne : {result.detections.includes('person') ? 'oui' : 'non'} · Photo :{' '}
+        {result.snapshot_bytes ? `oui (${Math.round(result.snapshot_bytes / 1024)} Ko)` : 'non'}
+      </p>
+      {hint && <p className="mt-1 text-xs text-ink-2">{hint}</p>}
     </div>
   );
 }

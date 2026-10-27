@@ -26,7 +26,11 @@ use uuid::Uuid;
 
 use crate::{
     alerts::{ALERT_KINDS, AlertRecord, Notification, NotificationKind, dispatch},
-    cameras::recording::{self, MIN_RECORDING_SECONDS},
+    cameras::{
+        detection::{self, CameraActivity, CameraEvent},
+        onvif::Detection,
+        recording::{self, MIN_RECORDING_SECONDS},
+    },
     devices::shutter::{ShutterCapabilities, ShutterCommand},
     error::{AppError, AppResult, FieldError, Validator},
     events::{Category, NewEvent, Severity},
@@ -80,6 +84,12 @@ pub enum Trigger {
         #[serde(default)]
         kind: Option<String>,
     },
+    /// Événement d'une caméra (toutes les caméras si `camera_id` est absent).
+    Camera {
+        #[serde(default)]
+        camera_id: Option<Uuid>,
+        event: CameraEvent,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -103,10 +113,36 @@ pub enum Condition {
     SensorFresh {
         device_id: Uuid,
     },
+    /// Activité détectée par une caméra dans les dernières minutes (ou son
+    /// absence si `detected` est faux).
+    CameraActivity {
+        camera_id: Uuid,
+        #[serde(default = "default_detection")]
+        detection: Detection,
+        within_minutes: u32,
+        #[serde(default = "default_true")]
+        detected: bool,
+    },
+}
+
+fn default_detection() -> Detection {
+    Detection::Motion
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn default_notify_severity() -> Severity {
     Severity::Warning
+}
+
+/// Caméra photographiée : celle du déclencheur ou une caméra désignée.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "from", rename_all = "snake_case")]
+pub enum PhotoSource {
+    Trigger,
+    Camera { camera_id: Uuid },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -116,6 +152,9 @@ pub enum Action {
         #[serde(default = "default_notify_severity")]
         severity: Severity,
         message: String,
+        /// Photo instantanée jointe (notifications push ntfy et Telegram).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        photo: Option<PhotoSource>,
     },
     LogEvent {
         message: String,
@@ -199,14 +238,17 @@ pub struct RunRow {
 #[derive(Debug, Default)]
 pub struct ValidationContext {
     pub devices: HashMap<Uuid, (String, ShutterCapabilities)>,
-    pub cameras: HashSet<Uuid>,
+    /// Caméras, avec l'activation de leurs événements ONVIF.
+    pub cameras: HashMap<Uuid, bool>,
 }
 
 pub async fn load_context(db: &PgPool) -> Result<ValidationContext, sqlx::Error> {
     let rows: Vec<(Uuid, String, Value)> = sqlx::query_as("SELECT id, kind, capabilities FROM devices")
         .fetch_all(db)
         .await?;
-    let cameras: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM cameras").fetch_all(db).await?;
+    let cameras: Vec<(Uuid, bool)> = sqlx::query_as("SELECT id, onvif_enabled FROM cameras")
+        .fetch_all(db)
+        .await?;
     Ok(ValidationContext {
         devices: rows
             .into_iter()
@@ -224,6 +266,12 @@ pub fn validate_definition(def: &Definition, ctx: &ValidationContext) -> Vec<Fie
     let mut errors = Vec::new();
     let mut err = |field: String, msg: &str| errors.push(FieldError::new(field, msg));
     let device_exists = |id: &Uuid| ctx.devices.contains_key(id);
+    // Caméra dont les événements ONVIF sont requis (détection, photo).
+    let onvif_camera = |id: &Uuid| match ctx.cameras.get(id) {
+        None => Some("caméra introuvable"),
+        Some(false) => Some("activez la détection ONVIF de cette caméra (Configuration › Caméras)"),
+        Some(true) => None,
+    };
 
     match &def.trigger {
         Trigger::Measurement {
@@ -257,6 +305,27 @@ pub fn validate_definition(def: &Definition, ctx: &ValidationContext) -> Vec<Fie
                 err("definition.trigger.kind".into(), "type d'alerte inconnu");
             }
         }
+        Trigger::Camera { camera_id, event } => match (camera_id, event.detection()) {
+            (Some(id), Some(_)) => {
+                if let Some(msg) = onvif_camera(id) {
+                    err("definition.trigger.camera_id".into(), msg);
+                }
+            }
+            (Some(id), None) => {
+                if !ctx.cameras.contains_key(id) {
+                    err("definition.trigger.camera_id".into(), "caméra introuvable");
+                }
+            }
+            (None, Some(_)) => {
+                if !ctx.cameras.values().any(|onvif| *onvif) {
+                    err(
+                        "definition.trigger.event".into(),
+                        "aucune caméra n'a la détection ONVIF activée",
+                    );
+                }
+            }
+            (None, None) => {}
+        },
     }
 
     if def.conditions.len() > 10 {
@@ -296,6 +365,18 @@ pub fn validate_definition(def: &Definition, ctx: &ValidationContext) -> Vec<Fie
                     err(format!("{p}.device_id"), "équipement introuvable");
                 }
             }
+            Condition::CameraActivity {
+                camera_id,
+                within_minutes,
+                ..
+            } => {
+                if let Some(msg) = onvif_camera(camera_id) {
+                    err(format!("{p}.camera_id"), msg);
+                }
+                if !(1..=1440).contains(within_minutes) {
+                    err(format!("{p}.within_minutes"), "entre 1 et 1440 minutes");
+                }
+            }
         }
     }
 
@@ -306,12 +387,38 @@ pub fn validate_definition(def: &Definition, ctx: &ValidationContext) -> Vec<Fie
     for (i, a) in def.actions.iter().enumerate() {
         let p = format!("definition.actions.{i}");
         match a {
-            Action::Notify { message, severity } => {
+            Action::Notify {
+                message,
+                severity,
+                photo,
+            } => {
                 if message.trim().is_empty() || message.chars().count() > 500 {
                     err(format!("{p}.message"), "message de 1 à 500 caractères");
                 }
                 if *severity == Severity::Debug {
                     err(format!("{p}.severity"), "gravité trop basse pour une notification");
+                }
+                match (photo, &def.trigger) {
+                    (Some(PhotoSource::Camera { camera_id }), _) => {
+                        if let Some(msg) = onvif_camera(camera_id) {
+                            err(format!("{p}.photo.camera_id"), msg);
+                        }
+                    }
+                    (
+                        Some(PhotoSource::Trigger),
+                        Trigger::Camera {
+                            event: CameraEvent::Offline,
+                            ..
+                        },
+                    ) => err(
+                        format!("{p}.photo"),
+                        "photo impossible : la caméra du déclencheur est hors ligne",
+                    ),
+                    (Some(PhotoSource::Trigger), Trigger::Camera { .. }) | (None, _) => {}
+                    (Some(PhotoSource::Trigger), _) => err(
+                        format!("{p}.photo"),
+                        "« caméra du déclencheur » exige un déclencheur caméra",
+                    ),
                 }
             }
             Action::LogEvent { message } => {
@@ -351,7 +458,7 @@ pub fn validate_definition(def: &Definition, ctx: &ValidationContext) -> Vec<Fie
                 total_delay = total_delay.saturating_add(*seconds);
             }
             Action::RecordCamera { camera_id, seconds } => {
-                if !ctx.cameras.contains(camera_id) {
+                if !ctx.cameras.contains_key(camera_id) {
                     err(format!("{p}.camera_id"), "caméra introuvable");
                 }
                 if seconds.is_some_and(|s| !(MIN_RECORDING_SECONDS..=MAX_RECORDING_SECONDS).contains(&s)) {
@@ -483,11 +590,14 @@ pub async fn list_runs(db: &PgPool, rule_id: Option<Uuid>, limit: i64) -> Result
 /// Contexte d'évaluation des conditions (fonctions injectées pour les tests).
 pub type MeasurementLookup<'a> = &'a (dyn Fn(Uuid, &str) -> Option<(f64, Freshness)> + Sync);
 pub type WeatherLookup<'a> = &'a (dyn Fn(&str) -> Option<f64> + Sync);
+pub type CameraLookup<'a> = &'a (dyn Fn(Uuid) -> Option<CameraActivity> + Sync);
 
 pub struct EvalContext<'a> {
+    pub now: DateTime<Utc>,
     pub local_time: NaiveTime,
     pub measurement: MeasurementLookup<'a>,
     pub weather: WeatherLookup<'a>,
+    pub camera: CameraLookup<'a>,
 }
 
 pub fn time_between(now: NaiveTime, start: NaiveTime, end: NaiveTime) -> bool {
@@ -523,6 +633,15 @@ pub fn eval_condition(cond: &Condition, ctx: &EvalContext<'_>) -> Result<bool, S
         Condition::SensorFresh { device_id } => {
             Ok((ctx.measurement)(*device_id, "temperature").is_some_and(|(_, f)| f == Freshness::Fresh))
         }
+        Condition::CameraActivity {
+            camera_id,
+            detection,
+            within_minutes,
+            detected,
+        } => {
+            let activity = (ctx.camera)(*camera_id).ok_or("détection inactive pour cette caméra")?;
+            Ok(activity.recent(*detection, *within_minutes, ctx.now)? == *detected)
+        }
     }
 }
 
@@ -536,7 +655,15 @@ pub struct MeasurementSignal {
 #[derive(Debug, Clone)]
 pub enum Signal {
     Measurement(MeasurementSignal),
-    Alert { kind: String, message: String },
+    Alert {
+        kind: String,
+        message: String,
+    },
+    Camera {
+        camera_id: Uuid,
+        camera_name: String,
+        event: CameraEvent,
+    },
 }
 
 #[derive(Clone)]
@@ -559,6 +686,14 @@ impl AutomationHandle {
 
     pub fn notify_measurement(&self, signal: MeasurementSignal) {
         let _ = self.tx.try_send(Signal::Measurement(signal));
+    }
+
+    pub fn notify_camera(&self, camera_id: Uuid, camera_name: &str, event: CameraEvent) {
+        let _ = self.tx.try_send(Signal::Camera {
+            camera_id,
+            camera_name: camera_name.to_string(),
+            event,
+        });
     }
 
     /// Les alertes issues d'une automatisation ne déclenchent pas d'autre règle.
@@ -673,6 +808,14 @@ pub async fn run_engine(app: AppState, mut rx: mpsc::Receiver<Signal>, shutdown:
                             if kind.as_ref().is_none_or(|k| k == alert_kind) =>
                         {
                             to_fire.push((i, json!({"type": "alert", "kind": alert_kind, "message": message})));
+                        }
+                        (Trigger::Camera { camera_id, event }, Signal::Camera { camera_id: id, camera_name, event: ev })
+                            if event == ev && camera_id.is_none_or(|c| c == *id) =>
+                        {
+                            to_fire.push((
+                                i,
+                                json!({"type": "camera", "camera_id": id, "camera_name": camera_name, "event": ev}),
+                            ));
                         }
                         _ => {}
                     }
@@ -789,6 +932,24 @@ async fn record_run(
     );
 }
 
+/// Remplace `{camera}` par le nom de la caméra à l'origine du déclenchement.
+pub fn render_message(message: &str, trigger_info: &Value) -> String {
+    match trigger_info.get("camera_name").and_then(Value::as_str) {
+        Some(camera) => message.replace("{camera}", camera),
+        None => message.to_string(),
+    }
+}
+
+fn photo_camera(from: PhotoSource, trigger_info: &Value) -> Option<Uuid> {
+    match from {
+        PhotoSource::Camera { camera_id } => Some(camera_id),
+        PhotoSource::Trigger => trigger_info
+            .get("camera_id")
+            .and_then(Value::as_str)
+            .and_then(|s| s.parse().ok()),
+    }
+}
+
 /// Exécute une règle : conditions puis actions, avec journal détaillé.
 pub async fn execute(app: &AppState, rule_id: Uuid, name: &str, def: &Definition, trigger_info: Value) {
     let started = Utc::now();
@@ -805,10 +966,13 @@ pub async fn execute(app: &AppState, rule_id: Uuid, name: &str, def: &Definition
         ))
     };
     let weather = |field: &str| app.weather.current_value(field);
+    let camera = |id: Uuid| app.cameras.activity(id);
     let ctx = EvalContext {
+        now: Utc::now(),
         local_time: local,
         measurement: &measurement,
         weather: &weather,
+        camera: &camera,
     };
 
     let mut condition_results = Vec::new();
@@ -851,28 +1015,54 @@ pub async fn execute(app: &AppState, rule_id: Uuid, name: &str, def: &Definition
     let (mut ok, mut failed, mut blocked) = (0, 0, 0);
     for action in &def.actions {
         match action {
-            Action::Notify { severity, message } => {
+            Action::Notify {
+                severity,
+                message,
+                photo,
+            } => {
+                let message = render_message(message, &trigger_info);
                 app.events.emit(NewEvent::new(
                     Category::Automation,
                     *severity,
                     &source,
                     format!("{name} : {message}"),
                 ));
+                let (image, photo_error) = match photo {
+                    None => (None, None),
+                    Some(from) => match photo_camera(*from, &trigger_info) {
+                        Some(id) => match detection::snapshot(app, id).await {
+                            Ok(bytes) => (Some(Arc::<[u8]>::from(bytes)), None),
+                            Err(e) => (None, Some(e)),
+                        },
+                        None => (None, Some("caméra du déclencheur inconnue".to_string())),
+                    },
+                };
+                let attached = image.is_some();
                 dispatch(
                     app,
                     Notification {
                         kind: NotificationKind::Automation,
                         title: name.to_string(),
-                        message: message.clone(),
+                        message,
                         severity: *severity,
                         alert_id: None,
                         ts: Utc::now(),
+                        image,
                     },
                 );
-                results.push(json!({"action": "notify", "status": "ok"}));
                 ok += 1;
+                match photo_error {
+                    // Notification envoyée sans photo : exécution partielle.
+                    Some(e) => {
+                        failed += 1;
+                        results.push(json!({"action": "notify", "status": "ok", "photo": "failed", "error": e}));
+                    }
+                    None if attached => results.push(json!({"action": "notify", "status": "ok", "photo": "attached"})),
+                    None => results.push(json!({"action": "notify", "status": "ok"})),
+                }
             }
             Action::LogEvent { message } => {
+                let message = render_message(message, &trigger_info);
                 app.events.emit(NewEvent::new(
                     Category::Automation,
                     Severity::Info,
@@ -979,7 +1169,7 @@ mod tests {
                 .iter()
                 .map(|(id, k, c)| (*id, (k.to_string(), c.clone())))
                 .collect(),
-            cameras: HashSet::new(),
+            cameras: HashMap::new(),
         }
     }
 
@@ -987,7 +1177,7 @@ mod tests {
     fn camera_recording_action_is_validated() {
         let camera = Uuid::new_v4();
         let mut ctx = ValidationContext::default();
-        ctx.cameras.insert(camera);
+        ctx.cameras.insert(camera, false);
         let mk = |camera_id, seconds| Definition {
             trigger: Trigger::Alert { kind: None },
             conditions: vec![],
@@ -1006,6 +1196,109 @@ mod tests {
                 seconds: Some(30)
             }
         );
+    }
+
+    fn notify(photo: Option<PhotoSource>) -> Action {
+        Action::Notify {
+            severity: Severity::Warning,
+            message: "Mouvement : {camera}".into(),
+            photo,
+        }
+    }
+
+    #[test]
+    fn camera_triggers_require_onvif_detection() {
+        let (onvif, plain) = (Uuid::new_v4(), Uuid::new_v4());
+        let mut ctx = ValidationContext::default();
+        ctx.cameras.insert(onvif, true);
+        ctx.cameras.insert(plain, false);
+        let mk = |camera_id, event| Definition {
+            trigger: Trigger::Camera { camera_id, event },
+            conditions: vec![],
+            actions: vec![notify(Some(PhotoSource::Trigger))],
+        };
+        assert!(validate_definition(&mk(Some(onvif), CameraEvent::Motion), &ctx).is_empty());
+        assert!(validate_definition(&mk(None, CameraEvent::Person), &ctx).is_empty());
+        let errors = validate_definition(&mk(Some(plain), CameraEvent::Motion), &ctx);
+        assert_eq!(errors[0].field, "definition.trigger.camera_id");
+        // Hors ligne : pas de détection requise, mais pas de photo possible.
+        let offline = validate_definition(&mk(Some(plain), CameraEvent::Offline), &ctx);
+        assert_eq!(offline.len(), 1);
+        assert_eq!(offline[0].field, "definition.actions.0.photo");
+        assert!(!validate_definition(&mk(Some(Uuid::new_v4()), CameraEvent::Online), &ctx).is_empty());
+
+        // Photo d'une caméra désignée, ou de « la caméra du déclencheur » sans déclencheur caméra.
+        let mut def = mk(Some(onvif), CameraEvent::Motion);
+        def.trigger = Trigger::Interval { minutes: 10 };
+        assert_eq!(validate_definition(&def, &ctx)[0].field, "definition.actions.0.photo");
+        def.actions = vec![notify(Some(PhotoSource::Camera { camera_id: plain }))];
+        assert_eq!(
+            validate_definition(&def, &ctx)[0].field,
+            "definition.actions.0.photo.camera_id"
+        );
+        def.actions = vec![notify(Some(PhotoSource::Camera { camera_id: onvif }))];
+        assert!(validate_definition(&def, &ctx).is_empty());
+
+        ctx.cameras.insert(onvif, false);
+        let errors = validate_definition(&mk(None, CameraEvent::Motion), &ctx);
+        assert_eq!(errors[0].field, "definition.trigger.event");
+
+        let parsed: Definition = serde_json::from_value(json!({
+            "trigger": {"type": "camera", "event": "motion"},
+            "conditions": [{"type": "camera_activity", "camera_id": onvif, "within_minutes": 30, "detected": false}],
+            "actions": [{"type": "notify", "message": "m", "photo": {"from": "camera", "camera_id": onvif}}]
+        }))
+        .unwrap();
+        assert_eq!(
+            parsed.conditions[0],
+            Condition::CameraActivity {
+                camera_id: onvif,
+                detection: Detection::Motion,
+                within_minutes: 30,
+                detected: false
+            }
+        );
+        assert_eq!(
+            serde_json::to_value(notify(None)).unwrap(),
+            json!({"type": "notify", "severity": "warning", "message": "Mouvement : {camera}"})
+        );
+    }
+
+    #[test]
+    fn camera_activity_condition_and_message_template() {
+        let camera = Uuid::new_v4();
+        let now = Utc::now();
+        let activity = CameraActivity {
+            listening: true,
+            listening_since: Some(now - chrono::Duration::hours(2)),
+            last_motion_at: Some(now - chrono::Duration::minutes(20)),
+            ..CameraActivity::default()
+        };
+        let lookup = move |id: Uuid| (id == camera).then(|| activity.clone());
+        let measurement = |_: Uuid, _: &str| None;
+        let weather = |_: &str| None;
+        let ctx = EvalContext {
+            now,
+            local_time: NaiveTime::from_hms_opt(23, 0, 0).unwrap(),
+            measurement: &measurement,
+            weather: &weather,
+            camera: &lookup,
+        };
+        let cond = |camera_id, within_minutes, detected| Condition::CameraActivity {
+            camera_id,
+            detection: Detection::Motion,
+            within_minutes,
+            detected,
+        };
+        assert_eq!(eval_condition(&cond(camera, 30, true), &ctx), Ok(true));
+        assert_eq!(eval_condition(&cond(camera, 10, true), &ctx), Ok(false));
+        assert_eq!(eval_condition(&cond(camera, 10, false), &ctx), Ok(true));
+        assert!(eval_condition(&cond(Uuid::new_v4(), 10, false), &ctx).is_err());
+
+        let info = json!({"type": "camera", "camera_id": camera, "camera_name": "Entrée", "event": "motion"});
+        assert_eq!(render_message("Mouvement : {camera}", &info), "Mouvement : Entrée");
+        assert_eq!(render_message("{camera}", &json!({"type": "interval"})), "{camera}");
+        assert_eq!(photo_camera(PhotoSource::Trigger, &info), Some(camera));
     }
 
     #[test]
@@ -1090,10 +1383,13 @@ mod tests {
         let measurement =
             move |id: Uuid, kind: &str| (id == dev && kind == "temperature").then_some((16.0, Freshness::Fresh));
         let weather = |field: &str| (field == "temperature").then_some(31.0);
+        let no_camera = |_: Uuid| None;
         let ctx = EvalContext {
+            now: Utc::now(),
             local_time: NaiveTime::from_hms_opt(23, 30, 0).unwrap(),
             measurement: &measurement,
             weather: &weather,
+            camera: &no_camera,
         };
         let c = Condition::Measurement {
             device_id: dev,
@@ -1133,10 +1429,13 @@ mod tests {
         let dev = Uuid::new_v4();
         let measurement = move |_: Uuid, _: &str| Some((10.0, Freshness::Stale));
         let weather = |_: &str| None;
+        let no_camera = |_: Uuid| None;
         let ctx = EvalContext {
+            now: Utc::now(),
             local_time: NaiveTime::from_hms_opt(12, 0, 0).unwrap(),
             measurement: &measurement,
             weather: &weather,
+            camera: &no_camera,
         };
         let c = Condition::Measurement {
             device_id: dev,

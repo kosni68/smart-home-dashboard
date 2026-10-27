@@ -9,7 +9,10 @@
 //! résout qu'une fois la valeur revenue au-delà du seuil augmenté de cette
 //! marge, ce qui évite les alternances déclenchement/résolution autour du seuil.
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -661,6 +664,9 @@ pub struct Notification {
     pub severity: Severity,
     pub alert_id: Option<Uuid>,
     pub ts: DateTime<Utc>,
+    /// Photo jointe (JPEG), transmise aux seuls canaux push qui l'acceptent.
+    #[serde(skip)]
+    pub image: Option<Arc<[u8]>>,
 }
 
 /// Canal de notification : interface web, notifications push
@@ -745,6 +751,7 @@ async fn sync_alerts(
                             severity: severity_of(&c.severity),
                             alert_id: Some(existing.id),
                             ts: now,
+                            image: None,
                         },
                     );
                 }
@@ -792,6 +799,7 @@ async fn sync_alerts(
                             severity: severity_of(&c.severity),
                             alert_id: Some(record.id),
                             ts: now,
+                            image: None,
                         },
                     );
                 }
@@ -832,6 +840,7 @@ async fn sync_alerts(
                     severity: severity_of(&record.severity),
                     alert_id: Some(record.id),
                     ts: now,
+                    image: None,
                 },
             );
         }

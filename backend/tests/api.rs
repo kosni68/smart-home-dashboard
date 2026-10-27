@@ -1276,6 +1276,123 @@ async fn recordings_require_activation_and_a_gateway(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn camera_detection_scenarios(pool: PgPool) {
+    let app = setup(pool).await;
+    let admin = app.admin().await;
+    let create = |name: &str, onvif: bool, port: i64| json!({"name": name, "stream_url": "rtsp://192.168.1.196:554/stream1", "onvif_enabled": onvif, "onvif_port": port});
+    let (s, body, _) = app
+        .call(
+            Method::POST,
+            "/api/cameras",
+            Some(&admin),
+            Some(create("Entrée", true, 70000)),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(body["error"]["fields"][0]["field"], "onvif_port");
+    let (s, onvif_cam, _) = app
+        .call(
+            Method::POST,
+            "/api/cameras",
+            Some(&admin),
+            Some(create("Entrée", true, 80)),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{onvif_cam}");
+    assert_eq!(onvif_cam["onvif_enabled"], true);
+    assert_eq!(onvif_cam["onvif_port"], 80);
+    let (_, plain_cam, _) = app
+        .call(
+            Method::POST,
+            "/api/cameras",
+            Some(&admin),
+            Some(create("Jardin", false, 80)),
+        )
+        .await;
+    let (onvif_id, plain_id) = (
+        onvif_cam["id"].as_str().unwrap().to_string(),
+        plain_cam["id"].as_str().unwrap().to_string(),
+    );
+
+    let definition = |camera: &str| {
+        json!({
+            "trigger": {"type": "camera", "camera_id": camera, "event": "motion"},
+            "conditions": [{"type": "camera_activity", "camera_id": camera, "detection": "person", "within_minutes": 5}],
+            "actions": [{"type": "notify", "message": "Mouvement sur {camera}", "photo": {"from": "trigger"}}]
+        })
+    };
+    let validate = |camera: &str| json!({"name": "Mouvement", "enabled": true, "min_interval_seconds": 60, "definition": definition(camera)});
+    let (_, valid, _) = app
+        .call(
+            Method::POST,
+            "/api/automations/validate",
+            Some(&admin),
+            Some(validate(&onvif_id)),
+        )
+        .await;
+    assert_eq!(valid["valid"], true, "{valid}");
+    let (_, invalid, _) = app
+        .call(
+            Method::POST,
+            "/api/automations/validate",
+            Some(&admin),
+            Some(validate(&plain_id)),
+        )
+        .await;
+    assert_eq!(invalid["valid"], false);
+    assert!(
+        invalid["errors"][0]["message"].as_str().unwrap().contains("ONVIF"),
+        "{invalid}"
+    );
+
+    // Exécution : message personnalisé ; photo impossible (ONVIF désactivé) =>
+    // notification envoyée sans photo, exécution partielle.
+    let (s, rule, _) = app
+        .call(
+            Method::POST,
+            "/api/automations",
+            Some(&admin),
+            Some(json!({"name": "Mouvement", "min_interval_seconds": 60, "definition": {
+                "trigger": {"type": "camera", "event": "offline"},
+                "actions": [{"type": "notify", "message": "Mouvement sur {camera}", "photo": {"from": "camera", "camera_id": onvif_id}}]
+            }})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{rule}");
+    let rule_id: Uuid = rule["id"].as_str().unwrap().parse().unwrap();
+    sqlx::query("UPDATE cameras SET onvif_enabled = false")
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    let mut realtime = app.state.hub.subscribe();
+    let def: smart_home::automation::Definition = serde_json::from_value(rule["definition"].clone()).unwrap();
+    smart_home::automation::execute(
+        &app.state,
+        rule_id,
+        "Mouvement",
+        &def,
+        json!({"type": "camera", "camera_id": plain_id, "camera_name": "Jardin", "event": "offline"}),
+    )
+    .await;
+    let (status, result): (String, Value) =
+        sqlx::query_as("SELECT status, result FROM automation_runs WHERE rule_id = $1")
+            .bind(rule_id)
+            .fetch_one(&app.state.db)
+            .await
+            .unwrap();
+    assert_eq!(status, "partial");
+    assert_eq!(result["actions"][0]["photo"], "failed", "{result}");
+    let mut notified = None;
+    while let Ok(text) = realtime.try_recv() {
+        let msg: Value = serde_json::from_str(&text).unwrap();
+        if msg["type"] == "notification" {
+            notified = Some(msg["data"]["message"].clone());
+        }
+    }
+    assert_eq!(notified, Some(json!("Mouvement sur Jardin")));
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn comfort_and_energy_cost_reports(pool: PgPool) {
     let app = setup(pool).await;
     let admin = app.admin().await;

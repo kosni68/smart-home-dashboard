@@ -11,6 +11,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardBody, CardHeader } from '@/components/ui/card';
 import { Select } from '@/components/ui/form';
 import { CameraPlayer } from '@/features/cameras/CameraPlayer';
+import { ActivityBadges } from '@/features/cameras/Detection';
 import { RecordButton, RecordingBadge, RecordingsList } from '@/features/cameras/Recordings';
 import { cn } from '@/lib/cn';
 import type { CameraView } from '@/types/api';
@@ -104,7 +105,7 @@ export function CamerasPage() {
         <div className="flex flex-col gap-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="flex items-center gap-2 text-base font-semibold text-ink">
-              {focusedCamera.name} <RecordingBadge camera={focusedCamera} />
+              {focusedCamera.name} <RecordingBadge camera={focusedCamera} /> <ActivityBadges camera={focusedCamera} />
             </h2>
             <div className="flex gap-2">
               <RecordButton camera={focusedCamera} enabled={recordingEnabled} />
@@ -159,6 +160,7 @@ function CameraMeta({ camera }: { camera: CameraView }) {
     <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs text-ink-2">
       <StatusBadge def={cameraStatus(camera.status.state)} />
       <RecordingBadge camera={camera} />
+      <ActivityBadges camera={camera} />
       {camera.transcode !== 'none' ? (
         <span>
           Transcodage {camera.status.source_tracks?.join(', ') || 'source'} → H.264

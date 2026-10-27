@@ -17,6 +17,8 @@ const baseCamera: CameraInput = {
   protocol: 'auto',
   transcode: 'none',
   always_on: false,
+  onvif_enabled: false,
+  onvif_port: 80,
 };
 
 describe('validation des caméras', () => {

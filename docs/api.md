@@ -82,8 +82,8 @@ Base : `/api` (servie par le backend, relayée par nginx). Réponses JSON, dates
 | PUT / DELETE | `/bindings/{id}` | 🛠 | |
 | POST | `/bindings/preview` | 🛠 | `{decoder, payload}` → résultat du décodage, sans rien enregistrer |
 | GET / POST | `/cameras` | 👁 / 🛠 | Les URL et `has_credentials` ne sont renvoyés qu'aux administrateurs |
-| PUT / DELETE | `/cameras/{id}` | 🛠 | `{name, location?, room_id?, stream_url, substream_url?, enabled, protocol, transcode, always_on, username?, password?, clear_credentials?}` |
-| POST | `/cameras/{id}/test` | 🛠 | Test TCP + RTSP DESCRIBE (codecs) |
+| PUT / DELETE | `/cameras/{id}` | 🛠 | `{name, location?, room_id?, stream_url, substream_url?, enabled, protocol, transcode, always_on, onvif_enabled?, onvif_port?, username?, password?, clear_credentials?}` ; `onvif_enabled` : écoute des événements ONVIF (mouvement, personne) et photo instantanée, avec les identifiants RTSP |
+| POST | `/cameras/{id}/test` | 🛠 | Test TCP + RTSP DESCRIBE (codecs) et service ONVIF : `onvif: {ok, port, detections, snapshot_bytes, message}` |
 | POST / DELETE | `/cameras/{id}/record` | 🛠 | `{seconds?, reason?}` → 202 : démarre (ou prolonge) l'enregistrement / l'arrête ; 409 si désactivé dans les paramètres caméras |
 | GET | `/settings` | 👁 | Tous les paramètres pour 🛠 (avec `meta`, dont `push_token_set` et `push_status`), sous-ensemble pour les lecteurs |
 | PUT | `/settings/{section}` | 🛠 | `general, weather, retention, cameras, mqtt, security, notifications, automation, energy, comfort` |
@@ -126,7 +126,18 @@ Unités converties vers l'unité canonique : °F/K → °C, kW → W, kWh/MWh �
 }
 ```
 
-Déclencheurs : `measurement` (sur front montant), `schedule` (`at` HH:MM, `days` 1–7), `interval` (`minutes`), `alert` (`kind?`). Conditions : `measurement` (mesure récente uniquement), `time_between`, `weather` (`temperature, apparent_temperature, humidity, wind_speed, wind_gusts, precipitation`), `sensor_fresh`. Actions : `notify` (interface et notifications push), `log_event`, `device_command` (volets ; bloquée par l'arrêt d'urgence), `delay` (≤ 1 h au total), `record_camera` (`camera_id`, `seconds?` de 10 à 1800).
+Déclencheurs : `measurement` (sur front montant), `schedule` (`at` HH:MM, `days` 1–7), `interval` (`minutes`), `alert` (`kind?`), `camera` (`camera_id?` — absent : toutes les caméras —, `event` ∈ `motion, person, offline, online` ; `motion` et `person` exigent `onvif_enabled`). Conditions : `measurement` (mesure récente uniquement), `time_between`, `weather` (`temperature, apparent_temperature, humidity, wind_speed, wind_gusts, precipitation`), `sensor_fresh`, `camera_activity` (`camera_id`, `detection` ∈ `motion, person`, `within_minutes` 1–1440, `detected` : activité observée dans la fenêtre, ou son absence si `false`). Actions : `notify` (interface et notifications push ; `photo?` : `{"from": "trigger"}` ou `{"from": "camera", "camera_id": "…"}`, jointe par ntfy et Telegram), `log_event`, `device_command` (volets ; bloquée par l'arrêt d'urgence), `delay` (≤ 1 h au total), `record_camera` (`camera_id`, `seconds?` de 10 à 1800). Dans les messages de `notify` et `log_event`, `{camera}` est remplacé par le nom de la caméra du déclencheur.
+
+```json
+{
+  "trigger": { "type": "camera", "camera_id": "…", "event": "motion" },
+  "conditions": [ { "type": "time_between", "start": "23:00", "end": "07:00" } ],
+  "actions": [
+    { "type": "notify", "severity": "warning", "message": "Mouvement : {camera}", "photo": { "from": "trigger" } },
+    { "type": "record_camera", "camera_id": "…", "seconds": 60 }
+  ]
+}
+```
 
 ## Temps réel : `GET /ws` (WebSocket)
 
@@ -141,7 +152,7 @@ Authentifié par le cookie de session, origine contrôlée, session revérifiée
 | `event` | événement du journal |
 | `alert` | `{action: raised\|resolved\|acknowledged, alert}` |
 | `notification` | `{kind, title, message, severity, alert_id, ts}` |
-| `camera_status` | `{camera_id, status}` (`status.recording_until` pendant un enregistrement) |
+| `camera_status` | `{camera_id, status}` (`status.recording_until` pendant un enregistrement ; `status.activity` : `{listening, motion, person, last_motion_at, last_person_at, error}` si la détection ONVIF est activée) |
 | `recording` | `{action: started\|extended\|finished, …}` |
 | `device_state`, `device_command` | état rapporté / commande |
 | `weather`, `automation_run`, `config_changed` | signaux d'actualisation |

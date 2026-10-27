@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { CheckCircle2, Octagon, Pencil, Plus, Trash2, Workflow } from 'lucide-react';
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { ApiError, errorMessage } from '@/api/client';
 import { api, keys } from '@/api/endpoints';
 import { AdminOnly } from '@/components/AdminOnly';
@@ -13,10 +13,11 @@ import { Card, CardBody, CardHeader } from '@/components/ui/card';
 import { ConfirmDialog, Dialog } from '@/components/ui/dialog';
 import { Field, FormError, Input, Select } from '@/components/ui/form';
 import { Switch } from '@/components/ui/switch';
+import { describeTrigger, parsePhoto, photoValue } from '@/features/automations/scenario';
+import { cameraEventLabels, detectionLabels, needsDetection } from '@/features/cameras/Detection';
 import { useAuth } from '@/hooks/useAuth';
 import { useToast } from '@/hooks/useToast';
-import { kindLabel } from '@/lib/format';
-import type { Action, AutomationInput, AutomationRule, AutomationRun, CompareOp, Condition, Device, Trigger } from '@/types/api';
+import type { Action, AutomationInput, AutomationRule, AutomationRun, CameraEvent, CompareOp, Condition, Detection, Device, Trigger } from '@/types/api';
 
 const runLabels: Record<AutomationRun['status'], { label: string; tone: 'good' | 'warning' | 'critical' | 'neutral' }> = {
   success: { label: 'Succès', tone: 'good' },
@@ -26,20 +27,6 @@ const runLabels: Record<AutomationRun['status'], { label: string; tone: 'good' |
   blocked: { label: 'Bloqué', tone: 'warning' },
 };
 
-function describeTrigger(t: Trigger, devices: Device[]): string {
-  const name = (id: string) => devices.find((d) => d.id === id)?.name ?? 'équipement inconnu';
-  switch (t.type) {
-    case 'measurement':
-      return `${kindLabel(t.kind)} de « ${name(t.device_id)} » ${t.op} ${t.value}`;
-    case 'schedule':
-      return `Chaque ${t.days.length ? t.days.map((d) => ['lun', 'mar', 'mer', 'jeu', 'ven', 'sam', 'dim'][d - 1]).join(', ') : 'jour'} à ${t.at}`;
-    case 'interval':
-      return `Toutes les ${t.minutes} minutes`;
-    case 'alert':
-      return `Nouvelle alerte${t.kind ? ` (${t.kind})` : ''}`;
-  }
-}
-
 export function AutomationsPage() {
   const qc = useQueryClient();
   const { isAdmin } = useAuth();
@@ -47,6 +34,7 @@ export function AutomationsPage() {
   const rules = useQuery({ queryKey: keys.automations, queryFn: api.automations });
   const runs = useQuery({ queryKey: keys.automationRuns, queryFn: () => api.automationRuns() });
   const devices = useQuery({ queryKey: keys.devices, queryFn: api.devices });
+  const cameras = useQuery({ queryKey: keys.cameras, queryFn: api.cameras });
   const emergency = useQuery({ queryKey: keys.emergency, queryFn: api.emergencyStop });
   const [editing, setEditing] = useState<AutomationRule | 'new' | null>(null);
   const [deleting, setDeleting] = useState<AutomationRule | null>(null);
@@ -115,7 +103,7 @@ export function AutomationsPage() {
         <EmptyState
           icon={<Workflow className="size-6" />}
           title="Aucun scénario"
-          description="Exemples : alerter si la chambre des jumeaux passe sous 17 °C, signaler un capteur muet, fermer les volets en cas de forte chaleur (une fois les volets configurés)."
+          description="Exemples : alerter si la chambre des jumeaux passe sous 17 °C, recevoir une photo quand la caméra détecte un mouvement la nuit, signaler une caméra hors ligne, fermer les volets en cas de forte chaleur."
         />
       )}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
@@ -133,7 +121,7 @@ export function AutomationsPage() {
             <CardBody className="flex flex-col gap-2 text-sm">
               <p className="text-ink">
                 <span className="text-ink-2">Quand : </span>
-                {describeTrigger(rule.definition.trigger, devices.data ?? [])}
+                {describeTrigger(rule.definition.trigger, devices.data ?? [], cameras.data ?? [])}
               </p>
               {rule.definition.conditions.length > 0 && (
                 <p className="text-ink-2">{rule.definition.conditions.length} condition(s) supplémentaire(s)</p>
@@ -252,6 +240,7 @@ function RuleDialog({ rule, devices, onClose }: { rule: AutomationRule | null; d
   const cameras = useQuery({ queryKey: keys.cameras, queryFn: api.cameras }).data ?? [];
   const error = save.error instanceof ApiError ? save.error : null;
 
+  const detecting = cameras.filter((c) => c.onvif_enabled);
   const setTriggerType = (type: Trigger['type']) => {
     const first = sensors[0]?.id ?? '';
     const t: Trigger =
@@ -261,9 +250,22 @@ function RuleDialog({ rule, devices, onClose }: { rule: AutomationRule | null; d
           ? { type, at: '07:00', days: [] }
           : type === 'interval'
             ? { type, minutes: 60 }
-            : { type, kind: null };
-    setDef({ trigger: t });
+            : type === 'camera'
+              ? detecting[0]
+                ? { type, camera_id: detecting[0].id, event: 'motion' }
+                : { type, camera_id: cameras[0]?.id ?? null, event: 'offline' }
+              : { type, kind: null };
+    // Mouvement : notifications espacées de 5 minutes par défaut.
+    const interval = type === 'camera' && !rule ? 300 : form.min_interval_seconds;
+    setForm({ ...form, min_interval_seconds: interval, definition: { ...def, trigger: t } });
   };
+  const cameraOptions = (event: CameraEvent | Detection) =>
+    cameras.map((c) => (
+      <option key={c.id} value={c.id}>
+        {c.name}
+        {needsDetection(event) && !c.onvif_enabled ? ' (détection ONVIF désactivée)' : ''}
+      </option>
+    ));
 
   return (
     <Dialog
@@ -304,7 +306,41 @@ function RuleDialog({ rule, devices, onClose }: { rule: AutomationRule | null; d
             <option value="schedule">Horaire</option>
             <option value="interval">Intervalle régulier</option>
             <option value="alert">Nouvelle alerte</option>
+            <option value="camera" disabled={cameras.length === 0}>
+              Événement caméra (mouvement, personne, connexion)
+            </option>
           </Select>
+          {def.trigger.type === 'camera' && (
+            <div className="flex flex-col gap-2">
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <Select
+                  aria-label="Événement"
+                  value={def.trigger.event}
+                  onChange={(e) => def.trigger.type === 'camera' && setDef({ trigger: { ...def.trigger, event: e.target.value as CameraEvent } })}
+                >
+                  {(Object.keys(cameraEventLabels) as CameraEvent[]).map((ev) => (
+                    <option key={ev} value={ev}>
+                      {cameraEventLabels[ev]}
+                    </option>
+                  ))}
+                </Select>
+                <Select
+                  aria-label="Caméra"
+                  value={def.trigger.camera_id ?? ''}
+                  onChange={(e) => def.trigger.type === 'camera' && setDef({ trigger: { ...def.trigger, camera_id: e.target.value || null } })}
+                >
+                  <option value="">Toutes les caméras</option>
+                  {cameraOptions(def.trigger.event)}
+                </Select>
+              </div>
+              {needsDetection(def.trigger.event) && (
+                <p className="text-xs text-ink-2">
+                  Détection réglée dans l'application de la caméra (zones, sensibilité), transmise par ONVIF. Déclenché au début de chaque détection ; l'intervalle minimal évite les rafales.
+                  {detecting.length === 0 && ' Aucune caméra n’a encore la détection ONVIF activée (Configuration › Caméras).'}
+                </p>
+              )}
+            </div>
+          )}
           {def.trigger.type === 'measurement' && (
             <MeasurementEditor
               value={def.trigger}
@@ -353,6 +389,12 @@ function RuleDialog({ rule, devices, onClose }: { rule: AutomationRule | null; d
                     </Select>
                     <Input aria-label="Valeur" type="number" value={c.value} onChange={(e) => setDef({ conditions: def.conditions.map((x, j) => (j === i ? { ...c, value: Number(e.target.value) } : x)) })} />
                   </div>
+                ) : c.type === 'camera_activity' ? (
+                  <CameraActivityEditor
+                    value={c}
+                    options={cameraOptions(c.detection)}
+                    onChange={(v) => setDef({ conditions: def.conditions.map((x, j) => (j === i ? v : x)) })}
+                  />
                 ) : (
                   <p className="text-sm text-ink-2">Capteur à jour</p>
                 )}
@@ -372,6 +414,18 @@ function RuleDialog({ rule, devices, onClose }: { rule: AutomationRule | null; d
               </Button>
             )}
             <Button size="sm" onClick={() => setDef({ conditions: [...def.conditions, { type: 'weather', field: 'temperature', op: '>', value: 30 }] })}>+ Météo</Button>
+            {cameras[0] && (
+              <Button
+                size="sm"
+                onClick={() =>
+                  setDef({
+                    conditions: [...def.conditions, { type: 'camera_activity', camera_id: (detecting[0] ?? cameras[0])!.id, detection: 'motion', within_minutes: 30, detected: false }],
+                  })
+                }
+              >
+                + Activité caméra
+              </Button>
+            )}
           </div>
         </fieldset>
 
@@ -383,8 +437,27 @@ function RuleDialog({ rule, devices, onClose }: { rule: AutomationRule | null; d
               <div key={i} className="flex items-start gap-2">
                 <div className="grid flex-1 grid-cols-1 gap-2 sm:grid-cols-[10rem_1fr]">
                   <Badge className="self-center justify-self-start">{actionLabels[a.type]}</Badge>
-                  {(a.type === 'notify' || a.type === 'log_event') && (
-                    <Input aria-label="Message" value={a.message} placeholder="Message" onChange={(e) => update({ message: e.target.value })} />
+                  {a.type === 'log_event' && <Input aria-label="Message" value={a.message} placeholder="Message" onChange={(e) => update({ message: e.target.value })} />}
+                  {a.type === 'notify' && (
+                    <div className="flex flex-col gap-2">
+                      <Input
+                        aria-label="Message"
+                        value={a.message}
+                        placeholder={def.trigger.type === 'camera' ? 'Message — {camera} : nom de la caméra' : 'Message'}
+                        onChange={(e) => update({ message: e.target.value })}
+                      />
+                      {cameras.length > 0 && (
+                        <Select aria-label="Photo jointe" value={photoValue(a.photo)} onChange={(e) => update({ photo: parsePhoto(e.target.value) })}>
+                          <option value="">Sans photo</option>
+                          {def.trigger.type === 'camera' && <option value="trigger">Photo de la caméra du déclencheur</option>}
+                          {cameras.map((c) => (
+                            <option key={c.id} value={c.id} disabled={!c.onvif_enabled}>
+                              Photo de « {c.name} »{c.onvif_enabled ? '' : ' (ONVIF désactivé)'}
+                            </option>
+                          ))}
+                        </Select>
+                      )}
+                    </div>
                   )}
                   {a.type === 'delay' && <Input aria-label="Délai (s)" type="number" min={1} max={3600} value={a.seconds} onChange={(e) => update({ seconds: Number(e.target.value) })} />}
                   {a.type === 'device_command' && (
@@ -482,6 +555,46 @@ function MeasurementEditor({
         ))}
       </Select>
       <Input aria-label="Seuil" type="number" step="0.1" value={value.value} onChange={(e) => onChange({ ...value, value: Number(e.target.value) })} />
+    </div>
+  );
+}
+
+type CameraActivityCondition = Extract<Condition, { type: 'camera_activity' }>;
+
+function CameraActivityEditor({
+  value,
+  options,
+  onChange,
+}: {
+  value: CameraActivityCondition;
+  options: ReactNode;
+  onChange: (v: CameraActivityCondition) => void;
+}) {
+  return (
+    <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+      <Select aria-label="Caméra de la condition" value={value.camera_id} onChange={(e) => onChange({ ...value, camera_id: e.target.value })}>
+        {options}
+      </Select>
+      <Select aria-label="Présence" value={value.detected ? 'yes' : 'no'} onChange={(e) => onChange({ ...value, detected: e.target.value === 'yes' })}>
+        <option value="yes">Détecté</option>
+        <option value="no">Aucun(e)</option>
+      </Select>
+      <Select aria-label="Détection" value={value.detection} onChange={(e) => onChange({ ...value, detection: e.target.value as Detection })}>
+        {(Object.keys(detectionLabels) as Detection[]).map((d) => (
+          <option key={d} value={d}>
+            {detectionLabels[d].toLowerCase()}
+          </option>
+        ))}
+      </Select>
+      <Input
+        aria-label="Depuis (minutes)"
+        title="Fenêtre d'observation en minutes"
+        type="number"
+        min={1}
+        max={1440}
+        value={value.within_minutes}
+        onChange={(e) => onChange({ ...value, within_minutes: Number(e.target.value) })}
+      />
     </div>
   );
 }

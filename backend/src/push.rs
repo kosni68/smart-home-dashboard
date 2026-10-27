@@ -14,7 +14,10 @@
 use std::{sync::RwLock, time::Duration};
 
 use chrono::{DateTime, Utc};
-use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderName, HeaderValue};
+use reqwest::{
+    Method,
+    header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue},
+};
 use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -23,7 +26,7 @@ use url::Url;
 
 use crate::{
     alerts::{Notification, NotificationKind, Notifier},
-    crypto,
+    crypto::{self, base64},
     error::FieldError,
     events::{Category, Severity},
     netguard::{NetworkPolicy, is_valid_hostname},
@@ -192,12 +195,24 @@ pub fn validate_settings(p: &PushSettings) -> Vec<FieldError> {
 // Construction et envoi
 // ---------------------------------------------------------------------------
 
+/// Corps d'une requête push.
+#[derive(Debug, PartialEq)]
+pub enum PushBody {
+    Json(Value),
+    /// Corps brut : photo jointe (ntfy) ou formulaire multipart (Telegram).
+    Raw {
+        content_type: String,
+        data: Vec<u8>,
+    },
+}
+
 /// Requête HTTP prête à être envoyée (fonction pure, testable).
 #[derive(Debug, PartialEq)]
 pub struct PushRequest {
+    pub method: Method,
     pub url: Url,
     pub headers: Vec<(&'static str, String)>,
-    pub body: Value,
+    pub body: PushBody,
     /// Hôte choisi par l'utilisateur : soumis au contrôle SSRF.
     pub user_host: bool,
 }
@@ -209,6 +224,31 @@ fn emoji(n: &Notification) -> &'static str {
         (_, Severity::Warning) => "⚠️",
         _ => "ℹ️",
     }
+}
+
+/// Le service peut-il recevoir la photo jointe ?
+pub fn supports_images(provider: PushProvider) -> bool {
+    matches!(provider, PushProvider::Ntfy | PushProvider::Telegram)
+}
+
+/// Formulaire `multipart/form-data` : champs texte puis photo JPEG.
+fn multipart(fields: &[(&str, String)], file_field: &str, image: &[u8]) -> (String, Vec<u8>) {
+    let boundary = format!("shd-{}", crypto::to_hex(&crypto::random_bytes::<12>()));
+    let mut body = Vec::with_capacity(image.len() + 512);
+    for (name, value) in fields {
+        body.extend_from_slice(
+            format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n").as_bytes(),
+        );
+    }
+    body.extend_from_slice(
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"{file_field}\"; filename=\"photo.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    body.extend_from_slice(image);
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    (format!("multipart/form-data; boundary={boundary}"), body)
 }
 
 pub fn build_request(p: &PushSettings, token: Option<&str>, n: &Notification) -> Result<PushRequest, String> {
@@ -242,10 +282,33 @@ pub fn build_request(p: &PushSettings, token: Option<&str>, n: &Notification) ->
                 Some(t) => vec![("authorization", format!("Bearer {t}"))],
                 None => vec![],
             };
+            if let Some(image) = &n.image {
+                // Photo en pièce jointe : corps brut, texte en paramètres d'URL.
+                url.set_path(&format!("{root}{topic}"));
+                url.query_pairs_mut()
+                    .append_pair("title", &n.title)
+                    .append_pair("message", &n.message)
+                    .append_pair("priority", &priority.to_string())
+                    .append_pair("tags", tag)
+                    .append_pair("filename", "photo.jpg");
+                return Ok(PushRequest {
+                    method: Method::PUT,
+                    url,
+                    headers,
+                    body: PushBody::Raw {
+                        content_type: "image/jpeg".into(),
+                        data: image.to_vec(),
+                    },
+                    user_host: true,
+                });
+            }
             Ok(PushRequest {
+                method: Method::POST,
                 url,
                 headers,
-                body: json!({ "topic": topic, "title": n.title, "message": n.message, "priority": priority, "tags": [tag] }),
+                body: PushBody::Json(
+                    json!({ "topic": topic, "title": n.title, "message": n.message, "priority": priority, "tags": [tag] }),
+                ),
                 user_host: true,
             })
         }
@@ -264,9 +327,10 @@ pub fn build_request(p: &PushSettings, token: Option<&str>, n: &Notification) ->
                 _ => 4,
             };
             Ok(PushRequest {
+                method: Method::POST,
                 url,
                 headers: vec![("x-gotify-key", token.to_string())],
-                body: json!({ "title": n.title, "message": n.message, "priority": priority }),
+                body: PushBody::Json(json!({ "title": n.title, "message": n.message, "priority": priority })),
                 user_host: true,
             })
         }
@@ -283,40 +347,39 @@ pub fn build_request(p: &PushSettings, token: Option<&str>, n: &Notification) ->
                 .as_deref()
                 .filter(|c| valid_chat_id(c))
                 .ok_or("destinataire Telegram invalide")?;
+            let text = format!("{} {}\n{}", emoji(n), n.title, n.message);
+            if let Some(image) = &n.image {
+                // Légende limitée à 1024 caractères par Telegram.
+                let caption: String = text.chars().take(1024).collect();
+                let (content_type, data) =
+                    multipart(&[("chat_id", chat.to_string()), ("caption", caption)], "photo", image);
+                let url = Url::parse(&format!("{TELEGRAM_API}/bot{token}/sendPhoto")).map_err(|e| e.to_string())?;
+                return Ok(PushRequest {
+                    method: Method::POST,
+                    url,
+                    headers: vec![],
+                    body: PushBody::Raw { content_type, data },
+                    user_host: false,
+                });
+            }
             let chat: Value = chat
                 .parse::<i64>()
                 .map(Value::from)
                 .unwrap_or_else(|_| Value::from(chat));
             let url = Url::parse(&format!("{TELEGRAM_API}/bot{token}/sendMessage")).map_err(|e| e.to_string())?;
             Ok(PushRequest {
+                method: Method::POST,
                 url,
                 headers: vec![],
-                body: json!({
+                body: PushBody::Json(json!({
                     "chat_id": chat,
-                    "text": format!("{} {}\n{}", emoji(n), n.title, n.message),
+                    "text": text,
                     "disable_web_page_preview": true,
-                }),
+                })),
                 user_host: false,
             })
         }
     }
-}
-
-fn base64(input: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
-    for chunk in input.chunks(3) {
-        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
-        let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
-        for i in 0..4 {
-            if i <= chunk.len() {
-                out.push(TABLE[((n >> (18 - 6 * i)) & 63) as usize] as char);
-            } else {
-                out.push('=');
-            }
-        }
-    }
-    out
 }
 
 /// Message d'erreur renvoyé par le service (sans jamais inclure l'URL).
@@ -366,21 +429,20 @@ pub async fn send(
         };
         headers.insert(name, value);
     }
-    let resp = client
-        .post(request.url)
-        .headers(headers)
-        .json(&request.body)
-        .send()
-        .await
-        .map_err(|e| {
-            if e.is_timeout() {
-                "service de notification : délai dépassé".to_string()
-            } else if e.is_connect() {
-                "service de notification injoignable".to_string()
-            } else {
-                format!("service de notification : {}", e.without_url())
-            }
-        })?;
+    let builder = client.request(request.method, request.url).headers(headers);
+    let builder = match request.body {
+        PushBody::Json(body) => builder.json(&body),
+        PushBody::Raw { content_type, data } => builder.header(CONTENT_TYPE, content_type).body(data),
+    };
+    let resp = builder.send().await.map_err(|e| {
+        if e.is_timeout() {
+            "service de notification : délai dépassé".to_string()
+        } else if e.is_connect() {
+            "service de notification injoignable".to_string()
+        } else {
+            format!("service de notification : {}", e.without_url())
+        }
+    })?;
     let status = resp.status();
     if status.is_success() {
         return Ok(());
@@ -396,10 +458,12 @@ pub async fn load_token(app: &AppState) -> Result<Option<String>, String> {
 }
 
 /// Tâche d'envoi : un nouvel essai après 5 s, puis abandon (journalisé au
-/// premier échec d'une série, ainsi qu'au rétablissement).
+/// premier échec d'une série, ainsi qu'au rétablissement). Une photo refusée
+/// par le service (pièces jointes désactivées sur le serveur ntfy…) est
+/// abandonnée au profit du texte seul.
 pub async fn run_push_sender(app: AppState, mut rx: mpsc::Receiver<Notification>, shutdown: CancellationToken) {
     loop {
-        let notification = tokio::select! {
+        let mut notification = tokio::select! {
             n = rx.recv() => match n { Some(n) => n, None => return },
             _ = shutdown.cancelled() => return,
         };
@@ -407,8 +471,19 @@ pub async fn run_push_sender(app: AppState, mut rx: mpsc::Receiver<Notification>
         if !settings.enabled {
             continue;
         }
+        if !supports_images(settings.provider) {
+            notification.image = None;
+        }
         let mut result = match load_token(&app).await {
-            Ok(token) => send(&app.network, &settings, token.as_deref(), &notification).await,
+            Ok(token) => {
+                let mut result = send(&app.network, &settings, token.as_deref(), &notification).await;
+                if let (Err(e), Some(_)) = (&result, &notification.image) {
+                    tracing::warn!(erreur = %e, "photo refusée par le service : envoi du texte seul");
+                    notification.image = None;
+                    result = send(&app.network, &settings, token.as_deref(), &notification).await;
+                }
+                result
+            }
             Err(e) => Err(e),
         };
         if result.is_err() {
@@ -437,6 +512,8 @@ pub async fn run_push_sender(app: AppState, mut rx: mpsc::Receiver<Notification>
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use super::*;
 
     fn notification(kind: NotificationKind, severity: Severity) -> Notification {
@@ -447,6 +524,7 @@ mod tests {
             severity,
             alert_id: None,
             ts: Utc::now(),
+            image: None,
         }
     }
 
@@ -460,6 +538,73 @@ mod tests {
         }
     }
 
+    impl PushRequest {
+        fn json(&self) -> &Value {
+            match &self.body {
+                PushBody::Json(v) => v,
+                PushBody::Raw { .. } => panic!("corps JSON attendu"),
+            }
+        }
+    }
+
+    fn with_photo(mut n: Notification) -> Notification {
+        n.image = Some(std::sync::Arc::from(&[0xFF_u8, 0xD8, 0xFF, 0xE0][..]));
+        n.title = "Mouvement".into();
+        n.message = "Entrée : quelqu'un & co".into();
+        n
+    }
+
+    #[test]
+    fn ntfy_photo_is_uploaded_as_attachment() {
+        let r = build_request(
+            &ntfy(),
+            None,
+            &with_photo(notification(NotificationKind::Automation, Severity::Warning)),
+        )
+        .unwrap();
+        assert_eq!(r.method, Method::PUT);
+        assert_eq!(r.url.path(), "/maison-alertes");
+        let query: HashMap<String, String> = r.url.query_pairs().into_owned().collect();
+        assert_eq!(query["message"], "Entrée : quelqu'un & co");
+        assert_eq!(query["filename"], "photo.jpg");
+        assert_eq!(query["priority"], "4");
+        assert_eq!(
+            r.body,
+            PushBody::Raw {
+                content_type: "image/jpeg".into(),
+                data: vec![0xFF, 0xD8, 0xFF, 0xE0]
+            }
+        );
+    }
+
+    #[test]
+    fn telegram_photo_uses_send_photo_multipart() {
+        let settings = PushSettings {
+            enabled: true,
+            provider: PushProvider::Telegram,
+            chat_id: Some("123456789".into()),
+            ..PushSettings::default()
+        };
+        let r = build_request(
+            &settings,
+            Some("123:ABC_def"),
+            &with_photo(notification(NotificationKind::Automation, Severity::Warning)),
+        )
+        .unwrap();
+        assert!(r.url.path().ends_with("/sendPhoto"));
+        let PushBody::Raw { content_type, data } = &r.body else {
+            panic!("formulaire attendu")
+        };
+        let boundary = content_type.strip_prefix("multipart/form-data; boundary=").unwrap();
+        let text = String::from_utf8_lossy(data);
+        assert!(text.starts_with(&format!("--{boundary}\r\n")));
+        assert!(text.contains("name=\"chat_id\"\r\n\r\n123456789\r\n"));
+        assert!(text.contains("name=\"caption\"\r\n\r\n⚠️ Mouvement\nEntrée"));
+        assert!(text.contains("name=\"photo\"; filename=\"photo.jpg\"\r\nContent-Type: image/jpeg"));
+        assert!(text.ends_with(&format!("\r\n--{boundary}--\r\n")));
+        assert!(!supports_images(PushProvider::Gotify));
+    }
+
     #[test]
     fn ntfy_request_uses_json_publishing() {
         let r = build_request(
@@ -469,8 +614,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(r.url.as_str(), "https://ntfy.sh/");
-        assert_eq!(r.body["topic"], "maison-alertes");
-        assert_eq!(r.body["priority"], 5);
+        assert_eq!(r.json()["topic"], "maison-alertes");
+        assert_eq!(r.json()["priority"], 5);
         assert_eq!(r.headers, vec![("authorization", "Bearer tk_abc".to_string())]);
         assert!(r.user_host);
         let basic = build_request(
@@ -480,7 +625,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(basic.headers[0].1, "Basic bW9pOnNlY3JldA==");
-        assert_eq!(basic.body["priority"], 2, "résolution : priorité basse");
+        assert_eq!(basic.json()["priority"], 2, "résolution : priorité basse");
         let anonymous = build_request(&ntfy(), None, &notification(NotificationKind::Alert, Severity::Info)).unwrap();
         assert!(anonymous.headers.is_empty());
     }
@@ -510,8 +655,8 @@ mod tests {
         );
         let r = build_request(&telegram, Some("123456:ABC-def_g"), &n).unwrap();
         assert_eq!(r.url.host_str(), Some("api.telegram.org"));
-        assert_eq!(r.body["chat_id"], -100123);
-        assert!(r.body["text"].as_str().unwrap().starts_with("⚠️ Nouvelle alerte\n"));
+        assert_eq!(r.json()["chat_id"], -100123);
+        assert!(r.json()["text"].as_str().unwrap().starts_with("⚠️ Nouvelle alerte\n"));
         assert!(!r.user_host);
     }
 

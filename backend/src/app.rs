@@ -96,6 +96,7 @@ pub fn spawn_background(state: &AppState, rx: Receivers, tracker: &TaskTracker) 
     tracker.spawn(processor::run_processor(state.clone(), inbound_rx, token.clone()));
     tracker.spawn(cameras::run_camera_monitor(state.clone(), token.clone()));
     tracker.spawn(cameras::recording::run_recording_watch(state.clone(), token.clone()));
+    tracker.spawn(cameras::detection::run_detection(state.clone(), token.clone()));
     tracker.spawn(push::run_push_sender(state.clone(), rx.push, token.clone()));
     tracker.spawn(alerts::run_alert_evaluator(state.clone(), token.clone()));
     tracker.spawn(automation::run_engine(state.clone(), rx.automation, token.clone()));

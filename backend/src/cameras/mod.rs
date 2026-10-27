@@ -4,7 +4,9 @@
 //! (table `secrets`, clé `camera:<id>`) et ne sont transmis qu'à la passerelle
 //! vidéo, jamais au navigateur ni aux journaux.
 
+pub mod detection;
 pub mod mediamtx;
+pub mod onvif;
 pub mod probe;
 pub mod recording;
 
@@ -23,6 +25,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use self::{
+    detection::{CameraActivity, CameraEvent},
     mediamtx::{MediaMtxClient, PathState, RecordingSpec, Transcode, build_path_specs, conf_matches},
     recording::ActiveRecording,
 };
@@ -51,6 +54,8 @@ pub struct CameraRow {
     pub always_on: bool,
     pub sort_order: i32,
     pub path_name: String,
+    pub onvif_enabled: bool,
+    pub onvif_port: i32,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -80,6 +85,8 @@ pub struct CameraStatus {
     pub message: Option<String>,
     /// Fin prévue de l'enregistrement en cours.
     pub recording_until: Option<DateTime<Utc>>,
+    /// Détection ONVIF (absente si désactivée).
+    pub activity: Option<CameraActivity>,
 }
 
 impl Default for CameraStatus {
@@ -95,6 +102,7 @@ impl Default for CameraStatus {
             readers: 0,
             message: None,
             recording_until: None,
+            activity: None,
         }
     }
 }
@@ -124,6 +132,8 @@ pub struct CameraView {
     pub sort_order: i32,
     pub path_name: String,
     pub sub_path_name: Option<String>,
+    pub onvif_enabled: bool,
+    pub onvif_port: i32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stream_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -155,6 +165,11 @@ pub struct CameraInput {
     pub always_on: bool,
     #[serde(default)]
     pub sort_order: Option<i32>,
+    /// Événements ONVIF (mouvement, personne) et photo instantanée.
+    #[serde(default)]
+    pub onvif_enabled: bool,
+    #[serde(default = "default_onvif_port")]
+    pub onvif_port: i32,
     /// Identifiants explicites (prioritaires sur ceux contenus dans l'URL).
     #[serde(default)]
     pub username: Option<String>,
@@ -172,6 +187,9 @@ fn default_protocol() -> String {
 }
 fn default_transcode() -> String {
     "none".into()
+}
+fn default_onvif_port() -> i32 {
+    i32::from(onvif::DEFAULT_PORT)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -211,6 +229,11 @@ pub async fn validate_input(input: CameraInput, network: &NetworkPolicy) -> AppR
         TRANSCODES.contains(&input.transcode.as_str()),
         "transcode",
         "transcodage inconnu",
+    );
+    v.check(
+        (1..=65535).contains(&input.onvif_port),
+        "onvif_port",
+        "port de 1 à 65535",
     );
     if let Some(user) = &input.username {
         v.check(user.chars().count() <= 128, "username", "128 caractères maximum");
@@ -263,7 +286,7 @@ pub async fn validate_input(input: CameraInput, network: &NetworkPolicy) -> AppR
 
 const SELECT_CAMERA: &str =
     "SELECT id, name, location, room_id, stream_url, substream_url, enabled, protocol, transcode,
-    always_on, sort_order, path_name, created_at, updated_at FROM cameras";
+    always_on, sort_order, path_name, onvif_enabled, onvif_port, created_at, updated_at FROM cameras";
 
 pub async fn list_cameras(db: &PgPool) -> Result<Vec<CameraRow>, sqlx::Error> {
     sqlx::query_as(&format!("{SELECT_CAMERA} ORDER BY sort_order, name"))
@@ -292,8 +315,8 @@ pub async fn create_camera(app: &AppState, input: CameraInput) -> AppResult<Came
     };
     let mut tx = app.db.begin().await?;
     sqlx::query(
-        "INSERT INTO cameras (id, name, location, room_id, stream_url, substream_url, enabled, protocol, transcode, always_on, sort_order, path_name)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+        "INSERT INTO cameras (id, name, location, room_id, stream_url, substream_url, enabled, protocol, transcode, always_on, sort_order, path_name, onvif_enabled, onvif_port)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
     )
     .bind(id)
     .bind(i.name.trim())
@@ -307,6 +330,8 @@ pub async fn create_camera(app: &AppState, input: CameraInput) -> AppResult<Came
     .bind(i.always_on)
     .bind(sort_order)
     .bind(path_name_for(id))
+    .bind(i.onvif_enabled)
+    .bind(i.onvif_port)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -334,7 +359,8 @@ pub async fn update_camera(app: &AppState, id: Uuid, input: CameraInput) -> AppR
     let i = &valid.input;
     sqlx::query(
         "UPDATE cameras SET name = $2, location = $3, room_id = $4, stream_url = $5, substream_url = $6, enabled = $7,
-            protocol = $8, transcode = $9, always_on = $10, sort_order = COALESCE($11, sort_order), updated_at = now()
+            protocol = $8, transcode = $9, always_on = $10, sort_order = COALESCE($11, sort_order),
+            onvif_enabled = $12, onvif_port = $13, updated_at = now()
          WHERE id = $1",
     )
     .bind(id)
@@ -348,6 +374,8 @@ pub async fn update_camera(app: &AppState, id: Uuid, input: CameraInput) -> AppR
     .bind(&i.transcode)
     .bind(i.always_on)
     .bind(i.sort_order)
+    .bind(i.onvif_enabled)
+    .bind(i.onvif_port)
     .execute(&app.db)
     .await?;
 
@@ -398,6 +426,11 @@ async fn load_credentials(app: &AppState, id: Uuid) -> AppResult<Option<Credenti
     Ok(raw.and_then(|r| serde_json::from_str(&r).ok()))
 }
 
+/// Identifiants déchiffrés (usage interne : passerelle vidéo et ONVIF).
+pub(crate) async fn camera_credentials(app: &AppState, id: Uuid) -> AppResult<Option<(String, Option<String>)>> {
+    Ok(load_credentials(app, id).await?.map(|c| (c.username, c.password)))
+}
+
 pub async fn has_credentials(db: &PgPool, id: Uuid) -> bool {
     crypto::secret_exists(db, &secret_key(id)).await.unwrap_or(false)
 }
@@ -440,6 +473,8 @@ pub fn to_view(cam: &CameraRow, status: CameraStatus, admin: bool, has_credentia
         sort_order: cam.sort_order,
         path_name: cam.path_name.clone(),
         sub_path_name: cam.substream_url.as_ref().map(|_| format!("{}-sub", cam.path_name)),
+        onvif_enabled: cam.onvif_enabled,
+        onvif_port: cam.onvif_port,
         stream_url: admin.then(|| cam.stream_url.clone()),
         substream_url: if admin { cam.substream_url.clone() } else { None },
         has_credentials: admin.then_some(has_credentials),
@@ -460,6 +495,9 @@ pub struct CameraService {
     sync_requested: Notify,
     /// Enregistrements en cours, par caméra.
     recordings: Mutex<HashMap<Uuid, ActiveRecording>>,
+    /// Détection ONVIF, par caméra écoutée.
+    activity: RwLock<HashMap<Uuid, CameraActivity>>,
+    detection_reload: Notify,
 }
 
 impl CameraService {
@@ -475,11 +513,27 @@ impl CameraService {
             gateway: RwLock::new(gateway),
             sync_requested: Notify::new(),
             recordings: Mutex::new(HashMap::new()),
+            activity: RwLock::new(HashMap::new()),
+            detection_reload: Notify::new(),
         }
     }
 
     pub fn request_sync(&self) {
         self.sync_requested.notify_one();
+        self.detection_reload.notify_one();
+    }
+
+    pub fn activity(&self, id: Uuid) -> Option<CameraActivity> {
+        self.activity.read().expect("verrou détection").get(&id).cloned()
+    }
+
+    /// Modifie l'état de détection d'une caméra (créé au besoin).
+    pub fn update_activity<R>(&self, id: Uuid, f: impl FnOnce(&mut CameraActivity) -> R) -> R {
+        f(self.activity.write().expect("verrou détection").entry(id).or_default())
+    }
+
+    pub fn clear_activity(&self, id: Uuid) {
+        self.activity.write().expect("verrou détection").remove(&id);
     }
 
     fn recording_until(&self, id: Uuid) -> Option<DateTime<Utc>> {
@@ -499,6 +553,7 @@ impl CameraService {
             .cloned()
             .unwrap_or_default();
         status.recording_until = self.recording_until(id);
+        status.activity = self.activity(id);
         status
     }
 
@@ -506,6 +561,7 @@ impl CameraService {
         let mut all = self.statuses.read().expect("verrou caméras").clone();
         for (id, status) in all.iter_mut() {
             status.recording_until = self.recording_until(*id);
+            status.activity = self.activity(*id);
         }
         all
     }
@@ -729,6 +785,15 @@ async fn check_cameras(app: &AppState, paths: &HashMap<String, PathState>) {
                 _ => None,
             };
         }
+        match (previous.state, status.state) {
+            (CameraState::Online, CameraState::Unreachable) => {
+                app.automation.notify_camera(cam.id, &cam.name, CameraEvent::Offline)
+            }
+            (CameraState::Unreachable, CameraState::Online) => {
+                app.automation.notify_camera(cam.id, &cam.name, CameraEvent::Online)
+            }
+            _ => {}
+        }
         if previous.state != status.state && previous.state != CameraState::Unknown {
             match status.state {
                 CameraState::Unreachable => app.events.emit(
@@ -788,6 +853,8 @@ mod tests {
             username: None,
             password: None,
             clear_credentials: false,
+            onvif_enabled: false,
+            onvif_port: 80,
         }
     }
 

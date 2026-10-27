@@ -413,6 +413,22 @@ export interface CameraStatus {
   message: string | null;
   /** Fin prévue de l'enregistrement en cours. */
   recording_until?: IsoDate | null;
+  /** Détection ONVIF (absente si désactivée). */
+  activity?: CameraActivity | null;
+}
+
+export type Detection = 'motion' | 'person';
+export type CameraEvent = Detection | 'offline' | 'online';
+
+export interface CameraActivity {
+  /** Abonnement aux événements de la caméra actif. */
+  listening: boolean;
+  listening_since: IsoDate | null;
+  motion: boolean;
+  person: boolean;
+  last_motion_at: IsoDate | null;
+  last_person_at: IsoDate | null;
+  error: string | null;
 }
 
 export interface CameraView {
@@ -427,6 +443,8 @@ export interface CameraView {
   sort_order: number;
   path_name: string;
   sub_path_name: string | null;
+  onvif_enabled: boolean;
+  onvif_port: number;
   stream_url?: string;
   substream_url?: string | null;
   has_credentials?: boolean;
@@ -445,6 +463,8 @@ export interface CameraInput {
   protocol: CameraView['protocol'];
   transcode: CameraView['transcode'];
   always_on: boolean;
+  onvif_enabled: boolean;
+  onvif_port: number;
   username?: string | null;
   password?: string | null;
   clear_credentials?: boolean;
@@ -455,6 +475,21 @@ export interface ProbeResult {
   rtsp_status: number | null;
   codecs: string[];
   message: string;
+}
+
+export interface OnvifProbe {
+  ok: boolean;
+  port: number;
+  detections: Detection[];
+  /** Taille de la photo obtenue (octets). */
+  snapshot_bytes: number | null;
+  message: string;
+}
+
+export interface CameraTest {
+  main: ProbeResult;
+  substream: ProbeResult | null;
+  onvif: OnvifProbe;
 }
 
 export interface RecordingRow {
@@ -577,16 +612,23 @@ export type Trigger =
   | { type: 'measurement'; device_id: Uuid; kind: string; op: CompareOp; value: number }
   | { type: 'schedule'; at: string; days: number[] }
   | { type: 'interval'; minutes: number }
-  | { type: 'alert'; kind?: AlertKind | null };
+  | { type: 'alert'; kind?: AlertKind | null }
+  /** `camera_id` absent : toutes les caméras. */
+  | { type: 'camera'; camera_id?: Uuid | null; event: CameraEvent };
 
 export type Condition =
   | { type: 'measurement'; device_id: Uuid; kind: string; op: CompareOp; value: number }
   | { type: 'time_between'; start: string; end: string }
   | { type: 'weather'; field: string; op: CompareOp; value: number }
-  | { type: 'sensor_fresh'; device_id: Uuid };
+  | { type: 'sensor_fresh'; device_id: Uuid }
+  /** Activité dans les `within_minutes` dernières minutes (`detected`) ou absence d'activité. */
+  | { type: 'camera_activity'; camera_id: Uuid; detection: Detection; within_minutes: number; detected: boolean };
+
+/** Photo jointe : caméra du déclencheur ou caméra désignée. */
+export type PhotoSource = { from: 'trigger' } | { from: 'camera'; camera_id: Uuid };
 
 export type Action =
-  | { type: 'notify'; severity: Severity; message: string }
+  | { type: 'notify'; severity: Severity; message: string; photo?: PhotoSource | null }
   | { type: 'log_event'; message: string }
   | { type: 'device_command'; device_id: Uuid; command: ShutterCommand; value?: number | null }
   | { type: 'delay'; seconds: number }

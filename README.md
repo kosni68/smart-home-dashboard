@@ -41,6 +41,7 @@ Documentation complémentaire : [référence de l'API](docs/api.md) · [guide de
 | Mode kiosque | Page `/kiosk` pour tablette murale : grande horloge, météo, températures, conseil d'aération, alertes, caméra au choix ; plein écran, écran maintenu allumé, veille de nuit (réglages propres à chaque appareil) |
 | Caméras | Grille multi-flux (disposition configurable, nombre de flux simultanés limité), plein écran, reconnexion automatique, indicateur de connexion, sous-flux basse résolution pour la grille, transcodage H.264 optionnel |
 | Enregistrement | Vidéo sur événement (action de scénario ou bouton « Enregistrer »), prolongée si un nouvel événement survient, vérifiée à la fin ; relecture et téléchargement dans le navigateur ; conservation réglable. La caméra n'est sollicitée que pendant l'enregistrement |
+| Détection caméra | Mouvement et détection de personne de la caméra (événements ONVIF), indicateurs en direct sur la page Caméras ; photo instantanée jointe aux notifications push (ntfy, Telegram) |
 | Températures | Valeur actuelle, humidité, batterie, min/max du jour, fraîcheur des données (récente / ancienne / hors ligne présumé / topic muet / message invalide), historique 24 h / 7 j / 30 j avec bande min–max, filtrable par pièce et par type de mesure, vue tableau |
 | Aération | Pour chaque pièce : ouvrir, aérer brièvement ou garder fermé, d'après la température et l'**humidité absolue** intérieures et extérieures (capteur extérieur, à défaut météo), la pluie et le vent ; plages de confort réglables |
 | MQTT | Connexion au broker existant, reconnexion progressive avec gigue, file bornée, décodage configurable (nombre, champs JSON, détection stricte), page de diagnostic des messages reçus |
@@ -51,7 +52,7 @@ Documentation complémentaire : [référence de l'API](docs/api.md) · [guide de
 | Notifications | Interface web et **notifications push** sur le téléphone via ntfy (ntfy.sh ou auto-hébergé), Gotify ou un bot Telegram : gravité minimale, résolutions, envoi de test, jeton chiffré |
 | Énergie | Coût de l'électricité (base ou heures pleines/creuses, revente du surplus) et prévision de production photovoltaïque d'après l'irradiance prévue sur le plan des panneaux |
 | Journal | Événements filtrables (catégorie, gravité, équipement, période, texte), paginés, rétention configurable |
-| Scénarios | Déclencheurs (seuil de mesure, horaire, intervalle, alerte), conditions (mesure, plage horaire, météo), actions (notification, journal, délai, commande de volet, enregistrement vidéo), validation avant activation, anti-boucle, plafond d'exécutions, **arrêt d'urgence** |
+| Scénarios | Déclencheurs (seuil de mesure, horaire, intervalle, alerte, **événement caméra** : mouvement, personne, caméra hors ligne ou de retour), conditions (mesure, plage horaire, météo, activité caméra récente ou absente), actions (notification avec photo optionnelle et nom de la caméra `{camera}`, journal, délai, commande de volet, enregistrement vidéo), validation avant activation, anti-boucle, plafond d'exécutions, **arrêt d'urgence** |
 | Santé | API, PostgreSQL, MQTT, passerelle vidéo, enregistrement des mesures, dernière réception par capteur et par topic, caméras, erreurs récentes, version |
 | Sécurité | Comptes admin/lecteur, sessions révocables, limitation des tentatives, protection CSRF, contrôle d'accès aux flux vidéo, secrets chiffrés, protection SSRF |
 
@@ -226,6 +227,21 @@ Le lecteur tente WebRTC puis HLS. Si aucun ne peut décoder le codec, il l'indiq
 
 WebRTC a besoin que le navigateur joigne MediaMTX directement en UDP : définissez `WEBRTC_PUBLIC_HOST` avec l'IP LAN de la machine Docker et ouvrez le port `8189` en UDP (et TCP en secours). Si WebRTC échoue, le lecteur bascule automatiquement sur HLS (latence de 1 à 3 s).
 
+### Détection de mouvement et scénarios caméra
+
+La détection est celle de la caméra (zones et sensibilité réglées dans son application) ; le tableau de bord s'abonne à ses **événements ONVIF**. Aucune image n'est analysée par le serveur.
+
+1. **Configuration › Caméras › Modifier** : activer « Écouter les événements de la caméra » et indiquer le port ONVIF (80 pour la caméra installée ; souvent 2020 sur Tapo, 8000 sur Reolink). Les identifiants du flux RTSP sont réutilisés (jeton WS-Security ; Digest ou Basic pour la photo).
+2. **Tester** affiche les détections annoncées (mouvement, personne) et la taille d'une photo obtenue.
+3. **Scénarios** : déclencheur « Événement caméra ». Exemples :
+   - *Mouvement la nuit* : événement « Mouvement détecté », condition plage horaire 23:00–07:00, notification « Mouvement : {camera} » avec la photo de la caméra du déclencheur, puis « Enregistrer la caméra » 60 s ;
+   - *Caméra hors ligne* : événement « Caméra hors ligne », notification ;
+   - *Pas de mouvement depuis 2 h* : déclencheur horaire, condition « Aucun mouvement depuis 120 min ».
+
+La caméra `192.168.1.196` (Vatilon H80) annonce le mouvement (`CellMotionDetector`) et la détection de personne (`HumanShapeDetect`) sur le port 80. Elle répond aux requêtes ONVIF et fournit sa photo **sans authentification** : à protéger par un mot de passe ONVIF dans son application si elle le permet, ou en isolant les caméras sur un réseau dédié.
+
+Un scénario se déclenche au **début** de chaque détection ; l'intervalle minimal du scénario (5 min proposé) évite les rafales. L'état de détection est conservé en mémoire : une condition « aucun mouvement depuis N min » n'est évaluable qu'après N minutes d'écoute.
+
 ---
 
 ## Ports et pare-feu
@@ -295,8 +311,8 @@ npm ci
 npm run typecheck && npm run lint && npm test && npm run build
 ```
 
-- **Backend** : 134 tests unitaires (décodage des payloads, validation, horodatages, fraîcheur, topics, backoff, crypto, SSRF, sessions, règles d'alerte, scénarios, volets, météo, énergie) et 20 tests d'intégration sur PostgreSQL (routes HTTP, authentification, permissions, CSRF, persistance, erreurs SQL, reconnexion MQTT, pipeline MQTT → historique, commandes confirmées, arrêt d'urgence, amorçage). **Aucun test ne contacte d'équipement réel** : les commandes passent par un double de test.
-- **Frontend** : 36 tests (états de chargement/erreur/vide, cartes capteurs, fraîcheur, graphiques et vue tableau, formulaires et validations, droits d'accès, mises à jour WebSocket, navigation responsive).
+- **Backend** : 174 tests unitaires (décodage des payloads, validation, horodatages, fraîcheur, topics, backoff, crypto, SSRF, sessions, règles d'alerte, scénarios, volets, météo, énergie, notifications push, événements et authentification ONVIF) et 25 tests d'intégration sur PostgreSQL (routes HTTP, authentification, permissions, CSRF, persistance, erreurs SQL, reconnexion MQTT, pipeline MQTT → historique, commandes confirmées, arrêt d'urgence, amorçage). **Aucun test ne contacte d'équipement réel** : les commandes passent par un double de test.
+- **Frontend** : 52 tests (états de chargement/erreur/vide, cartes capteurs, fraîcheur, graphiques et vue tableau, formulaires et validations, droits d'accès, mises à jour WebSocket, navigation responsive, scénarios caméra).
 - **CI** (GitHub Actions, [`.github/workflows/ci.yml`](.github/workflows/ci.yml)) : formatage, Clippy, tests Rust avec PostgreSQL, vérification TypeScript, lint, tests et build frontend, validation de `compose.yaml` et construction des images Docker.
 
 Développement sans Rust installé, voir [docs/developpement.md](docs/developpement.md).
@@ -349,7 +365,7 @@ Développement sans Rust installé, voir [docs/developpement.md](docs/developpem
 - **Volets roulants** : topics, payloads et retours d'état inconnus, donc rien n'est présumé. Les commandes ne sont considérées exécutées qu'après un retour d'état cohérent.
 - **Photovoltaïque** : aucune source identifiée ; adaptateur MQTT opérationnel via les rôles d'énergie. Les API fabricants restent à développer selon le matériel choisi.
 - **Notifications** : interface web et push (ntfy, Gotify, Telegram) ; l'adaptateur e-mail est prévu mais non implémenté. Les services push publics (ntfy.sh, Telegram) reçoivent le texte des alertes : utilisez un serveur ntfy/Gotify local pour que rien ne quitte le domicile.
-- **Enregistrement vidéo** : pas de pré-enregistrement (la vidéo commence au déclenchement, après la connexion à la caméra) ; même codec que le flux en direct (H.265 lisible selon le navigateur, sinon téléchargement ou transcodage H.264). Pas de détection de mouvement intégrée : le déclenchement vient des scénarios.
+- **Enregistrement vidéo** : pas de pré-enregistrement (la vidéo commence au déclenchement, après la connexion à la caméra) ; même codec que le flux en direct (H.265 lisible selon le navigateur, sinon téléchargement ou transcodage H.264). Déclenchement par les scénarios (dont la détection de mouvement de la caméra).
 - **Coût de l'électricité** : estimation TTC hors abonnement, répartition heures pleines / creuses à l'heure près ; Tempo non pris en charge.
 - **Audio** : le G.711 de la caméra est transmis en WebRTC sans transcodage. En HLS, il n'est disponible qu'avec le transcodage (Opus).
 - **Protection DNS rebinding** : les noms d'hôte sont résolus et vérifiés lors de l'enregistrement et des tests ; préférez des adresses IP pour les caméras.

@@ -10,7 +10,7 @@ use crate::{
     auth::{Admin, Viewer},
     automation::{self, RuleInput, RuleRow, RunRow},
     cameras::{
-        self, CameraInput, CameraView, probe,
+        self, CameraInput, CameraView, onvif, probe,
         recording::{self, RecordInput, RecordingRow},
     },
     config::Secret,
@@ -335,6 +335,8 @@ pub async fn delete_camera(
 pub struct CameraTest {
     pub main: probe::ProbeResult,
     pub substream: Option<probe::ProbeResult>,
+    /// Service ONVIF (événements, photo) sur le port configuré.
+    pub onvif: onvif::OnvifProbe,
 }
 
 pub async fn test_camera(
@@ -361,7 +363,18 @@ pub async fn test_camera(
         Some(url) => Some(run(url).await?),
         None => None,
     };
-    Ok(Json(CameraTest { main, substream }))
+    let onvif = {
+        let parsed = parse_stream_url(&cam.stream_url).map_err(AppError::BadRequest)?;
+        let port = u16::try_from(cam.onvif_port).unwrap_or(onvif::DEFAULT_PORT);
+        let addrs = state
+            .network
+            .resolve_and_check(&parsed.host, port)
+            .await
+            .map_err(AppError::Forbidden)?;
+        let creds = cameras::camera_credentials(&state, cam.id).await?;
+        onvif::probe(&parsed.host, port, addrs[0], creds).await
+    };
+    Ok(Json(CameraTest { main, substream, onvif }))
 }
 
 pub async fn start_recording(
@@ -591,6 +604,7 @@ pub async fn test_push(
         severity: Severity::Info,
         alert_id: None,
         ts: chrono::Utc::now(),
+        image: None,
     };
     Ok(Json(
         match push::send(&state.network, &settings, token.as_deref(), &notification).await {
