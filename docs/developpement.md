@@ -1,0 +1,74 @@
+# Guide de développement
+
+## Backend Rust
+
+Rust stable (édition 2024, Rust ≥ 1.85). Sans Rust installé, tout peut s'exécuter dans Docker :
+
+```bash
+# Image d'outillage avec rustfmt et clippy
+docker build -t shd-rust-dev - <<'EOF'
+FROM rust:1-slim-bookworm
+RUN rustup component add rustfmt clippy
+EOF
+
+# PostgreSQL de test
+docker network create shd-test-net
+docker run -d --name shd-test-pg --network shd-test-net -e POSTGRES_PASSWORD=test postgres:17-alpine
+
+# Vérifications (caches cargo dans des volumes nommés)
+docker run --rm --network shd-test-net \
+  -e DATABASE_URL=postgres://postgres:test@shd-test-pg/postgres \
+  -v "$PWD/backend:/app" -v shd-cargo-registry:/usr/local/cargo/registry -v shd-target:/app/target \
+  -w /app shd-rust-dev sh -c "cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test"
+```
+
+- Les tests d'intégration (`backend/tests/api.rs`) utilisent `#[sqlx::test]` : une base temporaire est créée par test à partir de `DATABASE_URL`, puis les migrations sont appliquées.
+- `cargo test --lib` exécute uniquement les tests unitaires (aucune base requise).
+- Les requêtes SQL sont vérifiées à l'exécution (pas de macros `query!`) : aucune base n'est nécessaire pour compiler.
+- Nouvelle migration : ajouter `backend/migrations/AAAAMMJJHHMMSS_description.sql`. Ne jamais modifier une migration déjà appliquée.
+
+Lancer le backend hors Docker (avec la base du compose exposée temporairement, ou une base locale) :
+
+```bash
+cd backend
+DATABASE_URL=postgres://... APP_SECRET_KEY=$(openssl rand -hex 32) BIND_ADDR=127.0.0.1:8081 \
+  ADMIN_INITIAL_PASSWORD=motdepasse-dev-12c MEDIAMTX_ENABLED=false LOG_FORMAT=pretty cargo run
+```
+
+Sous-commandes du binaire : `healthcheck` (utilisé par Docker) et `migrate`.
+
+## Frontend
+
+```bash
+cd frontend
+npm ci
+npm run dev        # http://localhost:5173, relais vers VITE_BACKEND_URL (défaut http://localhost:8081)
+npm run typecheck
+npm run lint
+npm test
+npm run build
+```
+
+Variables du serveur de développement : `VITE_BACKEND_URL`, `VITE_MEDIA_URL` (WebRTC MediaMTX), `VITE_HLS_URL`.
+
+## Organisation du code
+
+| Dossier | Rôle |
+|---|---|
+| `backend/src/mqtt` | Connexion, reconnexion, abonnements, diagnostic |
+| `backend/src/sensors` | Décodage des payloads, registre des capteurs, pipeline de traitement |
+| `backend/src/storage` | Connexion, persistance par lots, historique, rétention |
+| `backend/src/cameras` | Modèle, validation, client MediaMTX, surveillance, sonde RTSP |
+| `backend/src/devices` | Équipements, liaisons MQTT, volets et commandes |
+| `backend/src/alerts.rs`, `automation.rs`, `weather.rs`, `energy.rs` | Modules fonctionnels |
+| `backend/src/api` | Routes HTTP et WebSocket |
+| `frontend/src/pages` | Une page par rubrique de navigation |
+| `frontend/src/features` | Composants métier (lecteur vidéo, graphiques, formulaires) |
+| `frontend/src/hooks` | Authentification, thème, temps réel, notifications |
+
+## Ajouter un fournisseur
+
+- **Météo** : implémenter le trait `WeatherProvider` (`backend/src/weather.rs`).
+- **Énergie (API fabricant)** : créer un équipement `energy_meter` et alimenter la table `measurements` (même pipeline que MQTT), puis associer les rôles dans les paramètres « énergie ».
+- **Notifications** : implémenter le trait `Notifier` (`backend/src/alerts.rs`) et l'enregistrer dans `AppState`.
+- **Équipement commandable** : s'inspirer de `devices/shutter.rs` (capacités, payloads, interprétation de l'état, logique de confirmation) ; toutes les publications passent par `CommandPublisher`, remplaçable dans les tests.

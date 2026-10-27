@@ -1,0 +1,370 @@
+# Smart Home Dashboard
+
+Tableau de bord domotique centralisé, auto-hébergé sur le réseau local : vidéosurveillance RTSP dans le navigateur, températures MQTT avec historique, pièces et équipements, préparation des volets roulants, météo, photovoltaïque, alertes, journal d'événements et scénarios.
+
+- **Backend** : Rust (Tokio, Axum 0.8, SQLx/PostgreSQL, rumqttc)
+- **Frontend** : React 19 + TypeScript strict, Vite, Tailwind CSS 4, Radix UI, Recharts, TanStack Query
+- **Passerelle vidéo** : MediaMTX (WebRTC faible latence, HLS en secours, FFmpeg uniquement si un transcodage est demandé)
+- **Déploiement** : Docker Compose (4 services), broker MQTT et caméras **externes**
+
+---
+
+## Sommaire
+
+1. [Fonctionnalités](#fonctionnalités)
+2. [Architecture](#architecture)
+3. [Prérequis](#prérequis)
+4. [Installation et premier démarrage](#installation-et-premier-démarrage)
+5. [Configuration du fichier `.env`](#configuration-du-fichier-env)
+6. [Broker MQTT et topics](#broker-mqtt-et-topics)
+7. [Caméras RTSP](#caméras-rtsp)
+8. [Ports et pare-feu](#ports-et-pare-feu)
+9. [Exploitation : commandes courantes](#exploitation--commandes-courantes)
+10. [Sauvegarde, restauration, mise à jour](#sauvegarde-restauration-mise-à-jour)
+11. [Tests et qualité](#tests-et-qualité)
+12. [Sécurité](#sécurité)
+13. [Problèmes courants](#problèmes-courants)
+14. [Limitations et fonctionnalités en attente de matériel](#limitations-et-fonctionnalités-en-attente-de-matériel)
+15. [Structure du dépôt](#structure-du-dépôt)
+
+Documentation complémentaire : [référence de l'API](docs/api.md) · [guide de développement](docs/developpement.md).
+
+---
+
+## Fonctionnalités
+
+### Opérationnelles
+
+| Module | Contenu |
+|---|---|
+| Vue d'ensemble | Températures des pièces et extérieure, aperçu caméras, disponibilité des capteurs, état MQTT, météo, énergie, alertes actives, derniers événements, date d'actualisation |
+| Caméras | Grille multi-flux (disposition configurable, nombre de flux simultanés limité), plein écran, reconnexion automatique, indicateur de connexion, sous-flux basse résolution pour la grille, transcodage H.264 optionnel |
+| Températures | Valeur actuelle, humidité, batterie, fraîcheur des données (récente / ancienne / hors ligne présumé / topic muet / message invalide), historique 24 h / 7 j / 30 j filtrable par pièce et par type de mesure, vue tableau |
+| MQTT | Connexion au broker existant, reconnexion progressive avec gigue, file bornée, décodage configurable (nombre, champs JSON, détection stricte), page de diagnostic des messages reçus |
+| Historique | Persistance PostgreSQL par lots avec reprise sur erreur, agrégation horaire, rétention configurable |
+| Configuration | Caméras, MQTT (hôte, port, identifiants, test de connexion, filtres de découverte), pièces, équipements, liaisons topic → équipement, météo, énergie, rétention, notifications, sécurité, comptes |
+| Météo | Open-Meteo : conditions actuelles, ressenti, humidité, vent, rafales, précipitations, prévisions horaires et sur 7 jours, cache serveur |
+| Alertes | Règles configurables (capteur muet, température basse/haute, caméra indisponible, perte MQTT, erreur de stockage, anomalie de service), temporisation, déduplication, rappel optionnel, acquittement, historique |
+| Journal | Événements filtrables (catégorie, gravité, équipement, période, texte), paginés, rétention configurable |
+| Scénarios | Déclencheurs (seuil de mesure, horaire, intervalle, alerte), conditions (mesure, plage horaire, météo), actions (notification, journal, délai, commande de volet), validation avant activation, anti-boucle, plafond d'exécutions, **arrêt d'urgence** |
+| Santé | API, PostgreSQL, MQTT, passerelle vidéo, enregistrement des mesures, dernière réception par capteur et par topic, caméras, erreurs récentes, version |
+| Sécurité | Comptes admin/lecteur, sessions révocables, limitation des tentatives, protection CSRF, contrôle d'accès aux flux vidéo, secrets chiffrés, protection SSRF |
+
+### Prêtes mais en attente de matériel
+
+- **Volets roulants** : abstraction complète (capacités, topics de commande et de retour d'état, formats, délais de confirmation, anti-rebond). Aucun topic ni payload n'est présumé : à renseigner quand le matériel sera connu.
+- **Photovoltaïque et énergie** : rôles (production, consommation, import, injection, compteurs cumulés) associables à n'importe quelle mesure ; affichage « En attente de configuration » tant qu'aucune source n'est raccordée.
+- **Notifications e-mail** : interface `Notifier` prévue, adaptateur non implémenté.
+
+Aucune donnée fictive n'est affichée en fonctionnement normal (pas de mode démonstration).
+
+---
+
+## Architecture
+
+```
+                         Réseau local (LAN)
+ ┌──────────────┐        ┌──────────────────────────────────────────────────────┐
+ │  Navigateur  │ HTTP   │ Docker Compose                                       │
+ │ (PC, tablette│───────►│ frontend (nginx :8080)                               │
+ │  smartphone) │        │   ├─ /            application React (statique)       │
+ └──────┬───────┘        │   ├─ /api, /ws ─────────► backend (Rust :8080)       │
+        │ WebRTC (ICE)   │   └─ /media/* ─(session vérifiée)─► mediamtx         │
+        │ UDP/TCP 8189   │                                │      │               │
+        └───────────────►│ mediamtx (WebRTC :8889, HLS :8888, API :9997)        │
+                         │      ▲ API de contrôle          │      │ RTSP        │
+                         │      └──── backend ─────────────┘      ▼             │
+                         │            │   │  postgres (réseau interne isolé)    │
+                         └────────────┼───┼─────────────────────────────────────┘
+                                      │   │                 │
+                     MQTT 1883 ◄──────┘   └──► Open-Meteo   ▼
+              broker existant (externe)       (Internet)   Caméra IP RTSP (externe)
+```
+
+- Le **frontend** ne contient aucun secret et ne communique qu'avec l'API et le WebSocket du backend. Nginx relaie les flux vidéo uniquement après vérification de la session (`auth_request`).
+- Le **backend** est le seul composant métier : services MQTT, capteurs, persistance, caméras (pilotage dynamique de MediaMTX par son API), équipements, alertes, scénarios, météo, énergie.
+- **PostgreSQL** est sur un réseau Docker `internal` sans accès extérieur. Les données sont dans le volume `postgres-data`.
+- **MediaMTX** reçoit les flux RTSP et les sert en WebRTC/HLS. Les chemins des caméras sont créés par le backend : aucune URL ni identifiant de caméra n'est écrit dans un fichier.
+
+Flux d'une mesure : message MQTT → file bornée → décodage et validation → état courant → file de persistance (lots, reprise) → événement interne → WebSocket → mise à jour de l'interface sans rechargement.
+
+---
+
+## Prérequis
+
+- Une machine du réseau local fonctionnant en continu (Linux recommandé ; Windows/macOS avec Docker Desktop possible), 2 Go de RAM minimum.
+- **Docker Engine 24+ et Docker Compose v2**.
+  - Linux : <https://docs.docker.com/engine/install/> puis `sudo usermod -aG docker $USER`.
+  - Windows/macOS : Docker Desktop.
+- Accès réseau depuis cette machine vers le broker MQTT (`192.168.1.171:1883`) et la caméra (`192.168.1.196:554`).
+- Pour le développement uniquement : Rust stable (ou Docker), Node.js 22.
+
+---
+
+## Installation et premier démarrage
+
+```bash
+git clone https://github.com/<compte>/smart-home-dashboard.git
+cd smart-home-dashboard
+cp .env.example .env
+# Éditez .env : mots de passe, APP_SECRET_KEY, MQTT_PASSWORD, WEBRTC_PUBLIC_HOST...
+docker compose up -d --build
+docker compose ps        # les 4 services doivent être « healthy »
+```
+
+Ouvrez ensuite `http://<adresse-IP-de-la-machine>:8080` et connectez-vous avec `ADMIN_USERNAME` / `ADMIN_INITIAL_PASSWORD`. **Changez ce mot de passe** (Configuration › Mon compte).
+
+### Configuration initiale appliquée au premier démarrage
+
+Le fichier [`backend/seed/initial-setup.json`](backend/seed/initial-setup.json) est appliqué **une seule fois**, sur une base vide :
+
+| Élément | Valeur |
+|---|---|
+| Pièces | Salon, Chambre des jumeaux, Extérieur |
+| Capteurs | `ShellyHTG3/salon`, `ShellyHTG3/chambre/jumeaux`, `ShellyHTG3/extérieur` (sous-topics inclus, décodage automatique strict) |
+| Caméra | `rtsp://192.168.1.196:554/stream1`, sous-flux `stream2` pour la grille |
+| Règles d'alerte | perte MQTT, capteur muet, caméra indisponible, erreur de stockage, anomalie de service ; seuils de température de la chambre des jumeaux **désactivés** (17 °C / 26 °C, à ajuster) |
+| Diagnostic | filtre de découverte `ShellyHTG3/#` |
+
+Toutes ces valeurs se modifient ensuite depuis l'interface. Le fichier ne contient aucun secret.
+
+### Étapes recommandées après le premier démarrage
+
+1. **Configuration › MQTT** : vérifier l'état de connexion (ou saisir le mot de passe si `MQTT_PASSWORD` n'est pas défini).
+2. **Diagnostic MQTT** (lien dans Configuration › MQTT) : observer les messages réellement publiés par les capteurs et ajuster les liaisons si besoin.
+3. **Configuration › Météo** : rechercher la commune puis activer le module.
+4. **Configuration › Caméras** : préciser le nom et l'emplacement ; activer le transcodage H.264 si le navigateur ne lit pas le H.265 (voir plus bas).
+5. **Alertes et événements › Règles** : activer et ajuster les seuils de température.
+
+---
+
+## Configuration du fichier `.env`
+
+Le fichier `.env` n'est **jamais versionné** (`.gitignore`). Modèle : [`.env.example`](.env.example).
+
+| Variable | Rôle | Exemple / défaut |
+|---|---|---|
+| `HTTP_PORT` | Port HTTP publié sur l'hôte | `8080` |
+| `HTTP_BIND` | Interface d'écoute (`127.0.0.1` pour un accès local uniquement) | `0.0.0.0` |
+| `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD` | Base de données | — |
+| `APP_SECRET_KEY` | Clé de chiffrement des secrets stockés en base (≥ 32 caractères, `openssl rand -hex 32`) | **obligatoire** |
+| `ADMIN_USERNAME`, `ADMIN_INITIAL_PASSWORD` | Premier compte administrateur, créé si aucun compte n'existe (≥ 12 caractères) | `admin` / — |
+| `ALLOWED_NETWORKS` | Réseaux autorisés pour les caméras et le broker (anti-SSRF) | `192.168.1.0/24` |
+| `MQTT_HOST`, `MQTT_PORT`, `MQTT_USERNAME` | Broker existant (valeurs initiales, modifiables dans l'interface) | `192.168.1.171`, `1883`, `ha-mqtt` |
+| `MQTT_PASSWORD` | Mot de passe MQTT (utilisé tant qu'aucun mot de passe n'est saisi dans l'interface) | — |
+| `MEDIAMTX_API_USER`, `MEDIAMTX_API_PASSWORD` | Identifiants de l'API interne de MediaMTX | — |
+| `WEBRTC_PUBLIC_HOST` | **IP LAN de la machine Docker**, annoncée aux navigateurs pour WebRTC | `192.168.1.20` |
+| `WEBRTC_PORT` | Port ICE WebRTC publié (UDP + TCP) | `8189` |
+| `COOKIE_SECURE` | `true` derrière un reverse proxy HTTPS | `false` |
+| `SESSION_TTL_HOURS` | Durée des sessions | `720` |
+| `LOG_FORMAT`, `RUST_LOG` | Format (`json`/`pretty`) et niveau des journaux | `json` |
+| `TZ` | Fuseau des conteneurs | `Europe/Paris` |
+
+---
+
+## Broker MQTT et topics
+
+Le broker existant reste **externe** : aucun broker n'est installé, le mode réseau hôte n'est pas utilisé. Le backend s'y connecte en client (identifiant unique `smart-home-dashboard-app-xxxxxx`, session propre, QoS 1 à l'abonnement).
+
+- **Mot de passe** : `MQTT_PASSWORD` dans `.env`, ou saisi dans Configuration › MQTT (alors chiffré en base et prioritaire). Il n'est jamais renvoyé au navigateur ni écrit dans les journaux. Sans mot de passe alors qu'un utilisateur est défini, **aucune connexion n'est tentée** (pas de tentatives refusées en boucle côté broker).
+- **Reconnexion** : délai exponentiel (1 s → 60 s par défaut, ±20 % de gigue) ; après un refus d'identifiants, nouvel essai toutes les 5 minutes.
+- **Surcharge** : file de 1 024 messages ; au-delà, les nouveaux messages sont abandonnés et comptés (page Santé, alerte « anomalie de service »). La boucle réseau n'est jamais bloquée par la base de données.
+- **Messages retenus** : affichés comme dernière valeur, mais **non historisés** s'ils ne contiennent pas d'horodatage (date réelle inconnue).
+
+### Liaisons et décodage
+
+Chaque équipement possède une ou plusieurs liaisons « topic → interprétation » (Pièces et équipements › bouton MQTT) :
+
+| Format | Usage |
+|---|---|
+| `auto` | Détection **stricte** : un nombre seul n'est accepté que si un type de mesure est configuré ; objets JSON avec clés non ambiguës (`temperature`, `humidity`, `tC`, `rh`, formats de notification Shelly Gen2/Gen3). Toute ambiguïté (valeurs contradictoires, clé inconnue) → aucune mesure. |
+| `number` | Le payload complet est un nombre (unité, facteur, décalage, bornes configurables). |
+| `json` | Un ou plusieurs champs par chemin à points (`params.temperature:0.tC`), unité, bornes, horodatage optionnel. |
+| `ignore` | Messages visibles dans le diagnostic uniquement. |
+
+**Exemples de payloads (illustratifs : ils ne décrivent pas nécessairement les messages réels de vos capteurs)** :
+
+```text
+21.7                                         → format number, type temperature
+{"temperature":21.7,"humidity":48}           → format json (ou auto)
+{"id":0,"tC":21.6,"tF":70.9}                 → auto : temperature = 21.6 °C
+{"method":"NotifyStatus","params":{"ts":1761555600,"temperature:0":{"tC":20.4}}}
+                                             → auto : temperature = 20.4 °C, horodatage du message
+```
+
+Les payloads réels n'ayant pas pu être observés lors de l'installation (mot de passe MQTT non fourni), les trois capteurs sont configurés en `auto` avec sous-topics inclus (`ShellyHTG3/salon/#` couvre `ShellyHTG3/salon` et ses sous-topics). **Vérifiez le diagnostic MQTT** : chaque message y apparaît avec son type, son contenu (valeurs sensibles masquées), le résultat de l'interprétation et les champs numériques détectés, réutilisables en un clic dans l'éditeur de liaison (bouton « Tester le décodage »).
+
+**Fraîcheur** : chaque liaison définit « données anciennes après » (défaut 2 h) et « hors ligne présumé après » (défaut 6 h), à adapter à la fréquence d'émission réelle (les capteurs sur batterie émettent rarement).
+
+---
+
+## Caméras RTSP
+
+- L'URL RTSP n'est **jamais** transmise au navigateur. Les identifiants éventuels (`rtsp://user:pass@...` ou champs dédiés) sont extraits, chiffrés en base et transmis uniquement à MediaMTX.
+- Destinations validées : schéma `rtsp`/`rtsps`, résolution DNS, adresse dans `ALLOWED_NETWORKS` ; boucle locale, link-local (dont `169.254.169.254`) et multicast toujours refusés.
+- Flux **à la demande** par défaut (démarré à l'ouverture, arrêté 20 s après le dernier lecteur) ; option « flux permanent ».
+- **Sous-flux** : utilisé dans la grille (charge réduite), le flux principal en plein écran.
+
+### Codec H.265 de la caméra installée
+
+La caméra `192.168.1.196` diffuse en **H.265** (4K 20 i/s sur `stream1`, 640×480 sur `stream2`) avec audio G.711. Le H.265 n'est pas lisible par tous les navigateurs :
+
+| Navigateur | H.265 |
+|---|---|
+| Safari (macOS / iOS) | oui |
+| Chrome / Edge | seulement avec décodage matériel H.265 (selon GPU et système) |
+| Firefox | non |
+
+Le lecteur tente WebRTC puis HLS. Si aucun ne peut décoder le codec, il l'indique clairement. Il suffit alors d'activer **Transcodage H.264** (720p ou 1080p) dans Configuration › Caméras : MediaMTX lance FFmpeg **uniquement pendant la lecture**. Coût : environ un cœur CPU par flux 4K décodé. Le sous-flux est transcodé à sa résolution d'origine (léger).
+
+### WebRTC en Docker
+
+WebRTC a besoin que le navigateur joigne MediaMTX directement en UDP : définissez `WEBRTC_PUBLIC_HOST` avec l'IP LAN de la machine Docker et ouvrez le port `8189` en UDP (et TCP en secours). Si WebRTC échoue, le lecteur bascule automatiquement sur HLS (latence de 1 à 3 s).
+
+---
+
+## Ports et pare-feu
+
+| Port hôte | Protocole | Service | Exposition |
+|---|---|---|---|
+| `8080` (`HTTP_PORT`) | TCP | Interface, API, WebSocket, flux relayés | réseau local uniquement |
+| `8189` (`WEBRTC_PORT`) | UDP + TCP | Transport média WebRTC | réseau local uniquement |
+
+PostgreSQL (5432), l'API MediaMTX (9997), RTSP interne (8554), WebRTC HTTP (8889) et HLS (8888) **ne sont pas publiés**. N'exposez ni le broker MQTT, ni les caméras, ni ces ports à Internet. Exemple avec `ufw` :
+
+```bash
+sudo ufw allow from 192.168.1.0/24 to any port 8080 proto tcp
+sudo ufw allow from 192.168.1.0/24 to any port 8189
+```
+
+Pour un accès hors du domicile, préférez un VPN (WireGuard) à une ouverture de ports. Si un reverse proxy HTTPS est utilisé, définissez `COOKIE_SECURE=true`.
+
+---
+
+## Exploitation : commandes courantes
+
+```bash
+docker compose build                      # construire les images
+docker compose up -d                      # démarrer
+docker compose down                       # arrêter (les données sont conservées)
+docker compose ps                         # état et healthchecks
+docker compose logs -f backend            # journaux (JSON structurés)
+docker compose logs -f mediamtx frontend
+docker compose run --rm backend migrate   # appliquer les migrations (aussi fait à chaque démarrage)
+docker compose restart backend
+```
+
+Points de santé : `GET /health` (processus vivant) et `GET /ready` (base de données joignable) sur le backend ; `GET /healthz` sur le frontend. Ils ne renvoient aucune information sensible.
+
+---
+
+## Sauvegarde, restauration, mise à jour
+
+| Action | Linux / macOS | Windows (PowerShell) |
+|---|---|---|
+| Sauvegarder | `./deploy/scripts/backup.sh` | `.\deploy\scripts\backup.ps1` |
+| Restaurer | `./deploy/scripts/restore.sh backups/<fichier>.dump` | `.\deploy\scripts\restore.ps1 -File backups\<fichier>.dump` |
+| Mettre à jour | `./deploy/scripts/update.sh` | `git pull` puis `docker compose up -d --build` |
+
+- Les sauvegardes (format `pg_dump` personnalisé) vont dans `backups/`, ignoré par Git. Elles contiennent l'historique domestique : conservez-les en lieu sûr.
+- Une restauration nécessite la **même `APP_SECRET_KEY`** pour relire les secrets chiffrés (mots de passe MQTT/RTSP saisis dans l'interface). Conservez cette clé avec vos sauvegardes, séparément.
+- La mise à jour sauvegarde d'abord, reconstruit les images et redémarre. Le volume `postgres-data` est conservé et les migrations s'appliquent automatiquement.
+
+Exemple de sauvegarde quotidienne (crontab) : `0 3 * * * cd /opt/smart-home-dashboard && ./deploy/scripts/backup.sh`.
+
+---
+
+## Tests et qualité
+
+```bash
+# Backend (nécessite une base PostgreSQL de test pour les tests d'intégration)
+cd backend
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+DATABASE_URL=postgres://postgres:test@localhost:5432/postgres cargo test
+
+# Frontend
+cd frontend
+npm ci
+npm run typecheck && npm run lint && npm test && npm run build
+```
+
+- **Backend** : 134 tests unitaires (décodage des payloads, validation, horodatages, fraîcheur, topics, backoff, crypto, SSRF, sessions, règles d'alerte, scénarios, volets, météo, énergie) et 20 tests d'intégration sur PostgreSQL (routes HTTP, authentification, permissions, CSRF, persistance, erreurs SQL, reconnexion MQTT, pipeline MQTT → historique, commandes confirmées, arrêt d'urgence, amorçage). **Aucun test ne contacte d'équipement réel** : les commandes passent par un double de test.
+- **Frontend** : 36 tests (états de chargement/erreur/vide, cartes capteurs, fraîcheur, graphiques et vue tableau, formulaires et validations, droits d'accès, mises à jour WebSocket, navigation responsive).
+- **CI** (GitHub Actions, [`.github/workflows/ci.yml`](.github/workflows/ci.yml)) : formatage, Clippy, tests Rust avec PostgreSQL, vérification TypeScript, lint, tests et build frontend, validation de `compose.yaml` et construction des images Docker.
+
+Développement sans Rust installé, voir [docs/developpement.md](docs/developpement.md).
+
+---
+
+## Sécurité
+
+- **Secrets** : uniquement dans `.env` (non versionné) ou chiffrés en base (ChaCha20-Poly1305, clé dérivée de `APP_SECRET_KEY`). Jamais renvoyés au navigateur, jamais journalisés (`Debug` masqué dans le code, valeurs sensibles masquées dans le diagnostic MQTT).
+- **Authentification** : mots de passe Argon2id ; jeton de session de 256 bits dans un cookie `HttpOnly; SameSite=Strict`, dont seul le condensat est stocké (révocation à la déconnexion, au changement de mot de passe, à la désactivation d'un compte) ; 5 échecs en 15 min bloquent la paire IP + identifiant ; aucun compte par défaut codé en dur.
+- **Autorisations** : lecture pour `viewer`, configuration et commandes pour `admin`. Le mode kiosque (lecture sans connexion) est désactivé par défaut. Les commandes physiques sont **désactivées par défaut** (Configuration › Sécurité).
+- **Web** : CSP stricte, `X-Frame-Options: DENY`, `nosniff`, contrôle de l'en-tête `Origin` sur les requêtes modifiantes et le WebSocket, corps limités à 64 Ko, délai de 30 s par requête, CORS fermé par défaut.
+- **Réseau** : PostgreSQL sur un réseau Docker interne isolé, ports publiés limités, aucun conteneur privilégié, images non-root (distroless pour le backend, nginx non privilégié).
+
+### Rotation des identifiants
+
+| Secret | Procédure |
+|---|---|
+| Mot de passe MQTT | Changer sur le broker, puis le saisir dans Configuration › MQTT (reconnexion immédiate) ou modifier `MQTT_PASSWORD` et `docker compose up -d backend`. |
+| Comptes de l'interface | Configuration › Utilisateurs / Mon compte (les autres sessions sont révoquées). |
+| `MEDIAMTX_API_PASSWORD` | Modifier `.env` puis `docker compose up -d mediamtx backend`. |
+| `POSTGRES_PASSWORD` | `docker compose exec postgres psql -U smarthome -c "ALTER USER smarthome PASSWORD '...'"`, puis modifier `.env` et `docker compose up -d backend`. |
+| `APP_SECRET_KEY` | Les secrets chiffrés deviennent illisibles : ressaisir ensuite les mots de passe MQTT/RTSP enregistrés dans l'interface. Les sessions ne sont pas affectées. |
+| Identifiants RTSP | Configuration › Caméras › Modifier (ou « Supprimer les identifiants enregistrés »). |
+
+---
+
+## Problèmes courants
+
+| Symptôme | Cause probable / solution |
+|---|---|
+| MQTT « Non configuré : mot de passe manquant » | Définir `MQTT_PASSWORD` dans `.env` (puis `docker compose up -d backend`) ou le saisir dans Configuration › MQTT. |
+| MQTT « Identifiants refusés » | Vérifier utilisateur/mot de passe ; nouvel essai automatique toutes les 5 min, ou immédiat après modification. |
+| MQTT « erreur réseau » | Tester depuis l'hôte : `nc -zv 192.168.1.171 1883` ; vérifier `ALLOWED_NETWORKS` et le pare-feu. Le bouton « Tester la connexion » donne le message exact. |
+| Capteur « Aucune donnée reçue » alors que MQTT est connecté | Ouvrir le Diagnostic MQTT : si les messages arrivent sur un autre topic, ajuster la liaison ; s'ils sont « ignorés », configurer un décodage `json` explicite. |
+| Capteur « Hors ligne (présumé) » à tort | Augmenter les délais de fraîcheur de la liaison (capteurs sur batterie). |
+| Caméra : « codec H265 non décodable » | Activer le transcodage H.264 de la caméra, ou utiliser Safari / un navigateur avec décodage matériel H.265. |
+| Caméra : connexion WebRTC sans image, puis bascule HLS | `WEBRTC_PUBLIC_HOST` absent ou erroné, port 8189/UDP bloqué par le pare-feu. |
+| Caméra injoignable | Vérifier depuis l'hôte : `ffprobe -rtsp_transport tcp rtsp://192.168.1.196:554/stream2`. |
+| `port is already allocated` au démarrage | Changer `HTTP_PORT` (ou `WEBRTC_PORT`) dans `.env`. |
+| Connexion impossible, « aucun compte » | Définir `ADMIN_INITIAL_PASSWORD` (12 caractères min.) puis redémarrer le backend. |
+| Météo « en attente » | Vérifier l'accès Internet sortant du conteneur backend et la localisation (page Santé). |
+
+---
+
+## Limitations et fonctionnalités en attente de matériel
+
+- **Payloads MQTT réels non vérifiés** : le mot de passe du broker n'était pas disponible lors de l'installation. La connexion, les abonnements et l'interprétation des trois topics restent à confirmer sur l'installation réelle, via le Diagnostic MQTT.
+- **Lecture H.265 dans le navigateur** : selon le navigateur ; transcodage H.264 disponible et vérifié (lecture WebRTC de bout en bout constatée avec le transcodage activé).
+- **Volets roulants** : topics, payloads et retours d'état inconnus, donc rien n'est présumé. Les commandes ne sont considérées exécutées qu'après un retour d'état cohérent.
+- **Photovoltaïque** : aucune source identifiée ; adaptateur MQTT opérationnel via les rôles d'énergie. Les API fabricants restent à développer selon le matériel choisi.
+- **Notifications** : interface web uniquement ; l'adaptateur e-mail est prévu mais non implémenté.
+- **Audio** : le G.711 de la caméra est transmis en WebRTC sans transcodage. En HLS, il n'est disponible qu'avec le transcodage (Opus).
+- **Protection DNS rebinding** : les noms d'hôte sont résolus et vérifiés lors de l'enregistrement et des tests ; préférez des adresses IP pour les caméras.
+- **Interface en HTTP** sur le réseau local par défaut : HTTPS via un reverse proxy si nécessaire.
+
+---
+
+## Structure du dépôt
+
+```
+backend/            Rust : API, MQTT, capteurs, caméras, équipements, alertes, scénarios, météo, énergie
+  migrations/       Migrations SQL versionnées (SQLx)
+  seed/             Configuration initiale (sans secret)
+  src/              Modules (api/, mqtt/, sensors/, cameras/, devices/, storage/, ...)
+  tests/            Tests d'intégration PostgreSQL
+frontend/           React + TypeScript
+  src/              pages/, features/, components/, hooks/, api/, types/, lib/, styles/
+  tests/            Vitest + Testing Library
+  nginx.conf        Serveur web + reverse proxy (API, WebSocket, flux vidéo authentifiés)
+deploy/
+  mediamtx/         Configuration de la passerelle vidéo
+  scripts/          Sauvegarde, restauration, mise à jour
+docs/               Référence de l'API, guide de développement
+compose.yaml        Services frontend, backend, postgres, mediamtx
+.env.example        Modèle de configuration (valeurs fictives)
+```

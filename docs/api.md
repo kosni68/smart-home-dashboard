@@ -1,0 +1,141 @@
+# Référence de l'API
+
+Base : `/api` (servie par le backend, relayée par nginx). Réponses JSON, dates ISO 8601 en UTC.
+
+**Authentification** : cookie de session `shd_session` (`HttpOnly`, `SameSite=Strict`) obtenu par `POST /api/auth/login`. Les requêtes modifiantes provenant d'un navigateur doivent avoir un en-tête `Origin` correspondant à l'hôte servi.
+
+**Rôles** : 👁 lecteur (`viewer`, ou invité si le mode kiosque est activé) · 🔑 connecté · 🛠 administrateur.
+
+**Erreurs** :
+
+```json
+{ "error": { "code": "validation_error", "message": "certaines valeurs sont invalides",
+             "fields": [ { "field": "stream_url", "message": "schéma « http » non pris en charge" } ] } }
+```
+
+| Code HTTP | `code` | Signification |
+|---|---|---|
+| 400 | `bad_request` | Requête mal formée |
+| 401 | `unauthorized` / `invalid_credentials` | Session absente ou identifiants refusés |
+| 403 | `forbidden` | Rôle insuffisant, origine refusée, commandes désactivées |
+| 404 | `not_found` | Ressource inconnue |
+| 409 | `conflict` | Doublon, équipement non configuré, dernier administrateur |
+| 422 | `validation_error` | Erreurs par champ (`fields`) |
+| 429 | `too_many_requests` | Tentatives de connexion, anti-rebond des commandes |
+| 503 | `unavailable` | Service externe indisponible |
+
+## Santé (hors `/api`, sans authentification)
+
+| Méthode | Chemin | Réponse |
+|---|---|---|
+| GET | `/health` | `{"status":"ok"}` : processus vivant |
+| GET | `/ready` | `200 {"status":"ready"}` ou `503 {"status":"not_ready"}` selon la base de données |
+
+## Authentification et comptes
+
+| Méthode | Chemin | Rôle | Description |
+|---|---|---|---|
+| POST | `/auth/login` | — | `{username, password}` → cookie de session + `{user, anonymous_read, setup_required, version}` |
+| POST | `/auth/logout` | 🔑 | Révoque la session |
+| GET | `/auth/me` | — | Utilisateur courant (ou `null`) |
+| GET | `/auth/media` | 👁 | 204 si la session autorise la lecture des flux (utilisé par nginx) |
+| POST | `/auth/password` | 🔑 | `{current_password, new_password}` ; révoque les autres sessions |
+| GET / POST | `/users` | 🛠 | Liste / création `{username, password, role}` |
+| PUT / DELETE | `/users/{id}` | 🛠 | `{role?, enabled?, password?}` / suppression |
+| POST | `/users/{id}/revoke-sessions` | 🛠 | Révoque les sessions d'un compte |
+
+## Données
+
+| Méthode | Chemin | Rôle | Description |
+|---|---|---|---|
+| GET | `/system/info` | — | Nom et version |
+| GET | `/system/health` | 👁 | Diagnostic complet (base, MQTT, passerelle vidéo, persistance, capteurs, caméras, erreurs récentes) |
+| GET | `/overview` | 👁 | Données de la vue d'ensemble |
+| GET | `/sensors` | 👁 | Capteurs : état de santé, fraîcheur, dernières valeurs, liaisons et statistiques |
+| GET | `/measurements/kinds` | 👁 | Types de mesures connus (unité, plage plausible) |
+| GET | `/measurements/history?kind=temperature&range=24h\|7d\|30d\|365d[&from&to][&device_ids=a,b]` | 👁 | Séries agrégées (`bucket_seconds`, `source` = `raw` ou `hourly`) |
+| GET | `/events?category&min_severity&device_id&camera_id&from&to&search&limit&offset` | 👁 | Journal paginé (`has_more`) |
+| GET | `/alerts?status=active\|resolved\|all&limit&offset` | 👁 | Alertes |
+| POST | `/alerts/{id}/ack` | 🔑 | Acquittement |
+| GET | `/weather` | 👁 | Instantané en cache, état du fournisseur, `stale` |
+| POST | `/weather/refresh` | 🛠 | Actualisation (une par minute au plus) |
+| GET | `/weather/geocode?q=` | 🛠 | Recherche de commune |
+| GET | `/energy/summary` | 👁 | Puissances, énergies du jour, autoconsommation (si calculable) |
+| GET | `/energy/history?role=pv_energy_total&period=day\|month\|year` | 👁 | Énergie par période (Wh) |
+| GET | `/shutters` | 👁 | Volets : capacités, configuration manquante, état rapporté, dernière commande |
+| GET | `/devices/{id}/commands` | 👁 | Historique des commandes |
+| POST | `/devices/{id}/commands` | 🛠 | `{command: open\|close\|stop\|set_position, value?}` → 202 ; statut `sent` (en attente de confirmation), `unconfirmable` (pas de retour d'état), puis `confirmed` ou `timeout` |
+
+## Configuration
+
+| Méthode | Chemin | Rôle | Description |
+|---|---|---|---|
+| GET / POST | `/rooms` | 👁 / 🛠 | Pièces `{name, icon?, sort_order?}` |
+| PUT / DELETE | `/rooms/{id}` | 🛠 | Les équipements sont conservés (sans pièce) |
+| GET / POST | `/devices` | 👁 / 🛠 | Équipements `{name, kind, room_id?, enabled, capabilities?, config?}` ; `kind` ∈ `sensor, shutter, switch, energy_meter, other` |
+| GET / PUT / DELETE | `/devices/{id}` | 👁 / 🛠 / 🛠 | Le type n'est pas modifiable ; la suppression efface l'historique |
+| GET / POST | `/devices/{id}/bindings` | 👁 / 🛠 | Liaisons MQTT `{topic, include_subtopics, enabled, decoder, stale_after_seconds, offline_after_seconds}` |
+| GET | `/bindings` | 👁 | Toutes les liaisons |
+| PUT / DELETE | `/bindings/{id}` | 🛠 | |
+| POST | `/bindings/preview` | 🛠 | `{decoder, payload}` → résultat du décodage, sans rien enregistrer |
+| GET / POST | `/cameras` | 👁 / 🛠 | Les URL et `has_credentials` ne sont renvoyés qu'aux administrateurs |
+| PUT / DELETE | `/cameras/{id}` | 🛠 | `{name, location?, room_id?, stream_url, substream_url?, enabled, protocol, transcode, always_on, username?, password?, clear_credentials?}` |
+| POST | `/cameras/{id}/test` | 🛠 | Test TCP + RTSP DESCRIBE (codecs) |
+| GET | `/settings` | 👁 | Tous les paramètres pour 🛠 (avec `meta`), sous-ensemble pour les lecteurs |
+| PUT | `/settings/{section}` | 🛠 | `general, weather, retention, cameras, mqtt, security, notifications, automation, energy` |
+| GET | `/mqtt/status` | 👁 | État de connexion |
+| PUT / DELETE | `/mqtt/password` | 🛠 | `{password}` (chiffré) / retour à `MQTT_PASSWORD` |
+| POST | `/mqtt/test` | 🛠 | `{host?, port?, username?, password?}` → `{ok, message}` (réseaux autorisés uniquement) |
+| GET / DELETE | `/mqtt/diagnostics?topic=` | 🛠 | Derniers messages reçus (en mémoire) / vidage |
+| GET / POST | `/alert-rules` | 👁 / 🛠 | `{name, kind, enabled, device_id?, camera_id?, threshold?, delay_seconds, severity, renotify_after_seconds}` |
+| PUT / DELETE | `/alert-rules/{id}` | 🛠 | |
+| GET / POST | `/automations` | 👁 / 🛠 | `{name, description?, enabled, definition: {trigger, conditions, actions}, min_interval_seconds}` |
+| POST | `/automations/validate` | 🛠 | `{valid, errors}` |
+| PUT / DELETE | `/automations/{id}` | 🛠 | |
+| PUT | `/automations/{id}/enabled` | 🛠 | `{enabled}` ; l'activation exige une définition valide |
+| GET | `/automations/runs?rule_id&limit` | 👁 | Journal d'exécution |
+| GET / PUT | `/automations/emergency-stop` | 👁 / 🛠 | `{active}` |
+
+### Décodeur (`decoder`)
+
+```json
+{ "format": "auto", "kind": "temperature" }
+{ "format": "number", "kind": "power", "unit": "kW", "scale": 1, "offset": 0, "min": 0, "max": 20000 }
+{ "format": "json", "fields": [
+    { "path": "params.temperature:0.tC", "kind": "temperature" },
+    { "path": "params.humidity:0.rh", "kind": "humidity", "optional": true }
+  ], "timestamp_path": "params.ts" }
+{ "format": "ignore" }
+```
+
+Unités converties vers l'unité canonique : °F/K → °C, kW → W, kWh/MWh → Wh, Pa → hPa, mA → A. Les bornes `min`/`max` s'expriment dans l'unité canonique.
+
+### Définition d'un scénario
+
+```json
+{
+  "trigger": { "type": "measurement", "device_id": "…", "kind": "temperature", "op": "<", "value": 17 },
+  "conditions": [ { "type": "time_between", "start": "22:00", "end": "07:00" } ],
+  "actions": [ { "type": "notify", "severity": "warning", "message": "Chambre des jumeaux froide" } ]
+}
+```
+
+Déclencheurs : `measurement` (sur front montant), `schedule` (`at` HH:MM, `days` 1–7), `interval` (`minutes`), `alert` (`kind?`). Conditions : `measurement` (mesure récente uniquement), `time_between`, `weather` (`temperature, apparent_temperature, humidity, wind_speed, wind_gusts, precipitation`), `sensor_fresh`. Actions : `notify`, `log_event`, `device_command` (volets ; bloquée par l'arrêt d'urgence), `delay` (≤ 1 h au total).
+
+## Temps réel : `GET /ws` (WebSocket)
+
+Authentifié par le cookie de session, origine contrôlée, session revérifiée toutes les 5 minutes. Messages serveur → client : `{"type": "...", "data": ...}`.
+
+| `type` | `data` |
+|---|---|
+| `hello` | `{version, server_time, user, role}` |
+| `measurement` | `{device_id, device_name, persisted, kind, value, unit, ts, ts_source, received_at, binding_id, topic}` |
+| `sensor_health` | `{device_id, health}` |
+| `mqtt_status` | état MQTT complet |
+| `event` | événement du journal |
+| `alert` | `{action: raised\|resolved\|acknowledged, alert}` |
+| `notification` | `{title, message, severity, alert_id, ts}` |
+| `camera_status` | `{camera_id, status}` |
+| `device_state`, `device_command` | état rapporté / commande |
+| `weather`, `automation_run`, `config_changed` | signaux d'actualisation |
+| `lagged` | `{skipped}` : client trop lent, recharger les données |
