@@ -49,6 +49,8 @@ import type {
   SensorView,
   Settings,
   SettingsResponse,
+  ShutterCommand,
+  ShutterGroupResult,
   ShutterView,
   SwitchView,
   TotpSetup,
@@ -177,6 +179,9 @@ export const api = {
   energySummary: () => http.get<EnergySummary>('/energy/summary'),
   energyHistory: (role: EnergyRole, period: string) => http.get<EnergyHistory>(`/energy/history${query({ role, period })}`),
   shutters: () => http.get<ShutterView[]>('/shutters'),
+  /** `deviceIds` absent : tous les volets activés. */
+  sendShutterGroupCommand: (command: ShutterCommand, deviceIds?: string[], value?: number) =>
+    http.post<{ results: ShutterGroupResult[] }>('/shutters/commands', { command, value, device_ids: deviceIds }),
   switches: () => http.get<SwitchView[]>('/switches'),
   commands: (deviceId: string) => http.get<CommandRecord[]>(`/devices/${deviceId}/commands`),
   sendCommand: (deviceId: string, command: DeviceCommand, value?: number) =>

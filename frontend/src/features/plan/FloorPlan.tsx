@@ -6,6 +6,7 @@ import { api, keys } from '@/api/endpoints';
 import { cameraStatus } from '@/components/status';
 import { Dialog } from '@/components/ui/dialog';
 import { CameraPlayer } from '@/features/cameras/CameraPlayer';
+import { ShutterPanel } from '@/features/devices/ShutterControls';
 import { useAuth } from '@/hooks/useAuth';
 import { useToast } from '@/hooks/useToast';
 import { cn } from '@/lib/cn';
@@ -24,6 +25,8 @@ export interface PlanData {
   cameras: CameraView[];
   comfort: ComfortSettings | undefined;
   unit: Unit;
+  /** Envoi de commandes autorisé (Configuration › Sécurité). */
+  commandsEnabled: boolean;
 }
 
 export function usePlanData(): PlanData {
@@ -41,6 +44,7 @@ export function usePlanData(): PlanData {
     cameras: cameras.data ?? [],
     comfort: settings.data?.comfort,
     unit: settings.data?.general?.temperature_unit ?? 'celsius',
+    commandsEnabled: settings.data?.security?.device_commands_enabled ?? false,
   };
 }
 
@@ -51,9 +55,10 @@ export interface MarkerInfo {
   tone: Tone;
   icon: LucideIcon;
   stale: boolean;
-  /** Élément interactif (caméra : lecteur, prise : bascule). */
+  /** Élément interactif (caméra : lecteur, prise : bascule, volet : commandes). */
   camera?: CameraView;
   sw?: SwitchView;
+  shutter?: ShutterView;
 }
 
 const shutterStates: Record<PhysicalState, string> = { open: 'Ouvert', closed: 'Fermé', opening: 'Ouverture…', closing: 'Fermeture…', stopped: 'Arrêté' };
@@ -80,7 +85,14 @@ export function describeItem(item: PlanItem, data: PlanData): MarkerInfo | null 
     const s = data.shutters.find((x) => x.id === device.id);
     const state = s?.state;
     const position = state?.position !== null && state?.position !== undefined ? ` ${Math.round(state.position)} %` : '';
-    return { name: device.name, value: state?.state ? `${shutterStates[state.state]}${position}` : position.trim() || 'État inconnu', tone: 'neutral', icon: Blinds, stale: !state };
+    return {
+      name: device.name,
+      value: state?.state ? `${shutterStates[state.state]}${position}` : position.trim() || 'État inconnu',
+      tone: 'neutral',
+      icon: Blinds,
+      stale: !state,
+      shutter: s,
+    };
   }
   const sensor = data.sensors.find((x) => x.device_id === device.id);
   const power = sensor?.readings.find((r) => r.kind === 'power');
@@ -158,6 +170,9 @@ export function PlanCanvas({
   const ref = useRef<HTMLDivElement>(null);
   const [dragging, setDragging] = useState<number | null>(null);
   const [camera, setCamera] = useState<CameraView | null>(null);
+  // Identifiant seul : la fenêtre suit l'état en direct du volet.
+  const [shutterId, setShutterId] = useState<string | null>(null);
+  const shutter = data.shutters.find((s) => s.id === shutterId);
   const qc = useQueryClient();
   const { isAdmin } = useAuth();
   const { push } = useToast();
@@ -260,6 +275,22 @@ export function PlanCanvas({
             </button>
           );
         }
+        if (info.shutter && isAdmin) {
+          const id = info.shutter.id;
+          return (
+            <button
+              key={`${item.kind}-${item.id}`}
+              type="button"
+              className={cn(base, 'hover:brightness-95')}
+              style={style}
+              title={info.name}
+              aria-label={`${label} (commander)`}
+              onClick={() => setShutterId(id)}
+            >
+              <MarkerBody info={info} />
+            </button>
+          );
+        }
         return (
           <div key={`${item.kind}-${item.id}`} className={base} style={style} title={info.name} role="img" aria-label={label}>
             <MarkerBody info={info} />
@@ -269,6 +300,11 @@ export function PlanCanvas({
       {camera && (
         <Dialog open wide onOpenChange={(o) => !o && setCamera(null)} title={camera.name}>
           <CameraPlayer camera={camera} />
+        </Dialog>
+      )}
+      {shutter && (
+        <Dialog open onOpenChange={(o) => !o && setShutterId(null)} title={shutter.name}>
+          <ShutterPanel shutter={shutter} commandsEnabled={data.commandsEnabled} />
         </Dialog>
       )}
     </div>

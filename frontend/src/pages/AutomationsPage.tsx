@@ -14,7 +14,7 @@ import { ConfirmDialog, Dialog } from '@/components/ui/dialog';
 import { Field, FormError, Input, Select } from '@/components/ui/form';
 import { Switch } from '@/components/ui/switch';
 import { describeTrigger, parsePhoto, photoValue } from '@/features/automations/scenario';
-import { commandLabels, scenarioCommands } from '@/features/devices/commands';
+import { commandLabels, scenarioCommands, scenarioCommandsFor } from '@/features/devices/commands';
 import { cameraEventLabels, detectionLabels, needsDetection } from '@/features/cameras/Detection';
 import { houseModeOrder, houseModes } from '@/features/house/HouseMode';
 import { useAuth } from '@/hooks/useAuth';
@@ -520,9 +520,9 @@ function RuleDialog({ rule, devices, onClose }: { rule: AutomationRule | null; d
                         aria-label="Équipement"
                         value={a.device_id}
                         onChange={(e) => {
-                          const kind = devices.find((d) => d.id === e.target.value)?.kind;
-                          const allowed = (kind && scenarioCommands[kind]) || [];
-                          update({ device_id: e.target.value, command: allowed.includes(a.command) ? a.command : allowed[1] ?? allowed[0] });
+                          const allowed = scenarioCommandsFor(devices.find((d) => d.id === e.target.value));
+                          const command = allowed.includes(a.command) ? a.command : (allowed[1] ?? allowed[0]);
+                          update({ device_id: e.target.value, command, value: command === 'set_position' ? a.value : null });
                         }}
                       >
                         {commandables.map((d) => (
@@ -531,13 +531,32 @@ function RuleDialog({ rule, devices, onClose }: { rule: AutomationRule | null; d
                           </option>
                         ))}
                       </Select>
-                      <Select aria-label="Commande" value={a.command} onChange={(e) => update({ command: e.target.value as DeviceCommand })}>
-                        {(scenarioCommands[devices.find((d) => d.id === a.device_id)?.kind ?? 'shutter'] ?? []).map((c) => (
+                      <Select
+                        aria-label="Commande"
+                        value={a.command}
+                        onChange={(e) => {
+                          const command = e.target.value as DeviceCommand;
+                          update({ command, value: command === 'set_position' ? (a.value ?? 50) : null });
+                        }}
+                      >
+                        {scenarioCommandsFor(devices.find((d) => d.id === a.device_id)).map((c) => (
                           <option key={c} value={c}>
                             {commandLabels[c]}
                           </option>
                         ))}
                       </Select>
+                      {a.command === 'set_position' && (
+                        <Input
+                          className="col-span-2"
+                          aria-label="Position (%, 0 = fermé, 100 = ouvert)"
+                          type="number"
+                          min={0}
+                          max={100}
+                          placeholder="Position en % (100 = ouvert)"
+                          value={a.value ?? ''}
+                          onChange={(e) => update({ value: e.target.value === '' ? null : Number(e.target.value) })}
+                        />
+                      )}
                     </div>
                   )}
                   {a.type === 'record_camera' && (

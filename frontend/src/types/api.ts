@@ -456,6 +456,14 @@ export interface ShutterView {
   pending_command: Uuid | null;
 }
 
+/** Issue d'une commande groupée pour un volet (`record` absent : refusée avant l'envoi). */
+export interface ShutterGroupResult {
+  device_id: Uuid;
+  name: string;
+  record: CommandRecord | null;
+  error: string | null;
+}
+
 // --- Prises et interrupteurs -----------------------------------------------
 
 export interface SwitchConfig {

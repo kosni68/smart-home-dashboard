@@ -15,6 +15,7 @@ export const widgetTitles = {
   weather: 'Météo actuelle',
   pollen: 'Pollens',
   energy: 'Énergie',
+  shutters: 'Volets roulants',
   switches: 'Prises et interrupteurs',
   events: 'Derniers événements',
 } as const;
@@ -56,6 +57,7 @@ export const defaultOverviewLayout: OverviewLayout = [
   { id: 'weather', size: 'third', hidden: false },
   { id: 'pollen', size: 'third', hidden: false },
   { id: 'energy', size: 'third', hidden: false },
+  { id: 'shutters', size: 'third', hidden: false },
   { id: 'switches', size: 'third', hidden: false },
   { id: 'events', size: 'full', hidden: false },
 ];
