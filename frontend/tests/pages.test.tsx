@@ -2,7 +2,8 @@ import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import { AppShell, navItems } from '@/components/layout/AppShell';
-import { HistoryChart, mergeSeries } from '@/features/sensors/HistoryChart';
+import { HistoryChart, mergeSeries, timeTicks, yScale } from '@/features/sensors/HistoryChart';
+import { formatNumber } from '@/lib/format';
 import { ShuttersPage } from '@/pages/ShuttersPage';
 import { EnergyPage } from '@/pages/EnergyPage';
 import type { HistoryResponse, ShutterView } from '@/types/api';
@@ -49,6 +50,89 @@ describe('graphique historique', () => {
     const table = screen.getByRole('table');
     expect(within(table).getByText('20,5')).toBeInTheDocument();
     expect(within(table).getByText('8,3')).toBeInTheDocument();
+  });
+
+  it('relie les capteurs à cadences différentes et coupe les silences', () => {
+    const at = (hm: string) => `2026-10-27T${hm}:00Z`;
+    const rows = mergeSeries(
+      {
+        ...history,
+        series: [
+          { device_id: 'a', unit: '°C', points: [{ ts: at('10:00'), avg: 20, min: 20, max: 20, count: 1 }, { ts: at('10:10'), avg: 21, min: 21, max: 21, count: 1 }, { ts: at('11:30'), avg: 22, min: 22, max: 22, count: 1 }] },
+          { device_id: 'b', unit: '°C', points: [{ ts: at('10:05'), avg: 8, min: 8, max: 8, count: 1 }, { ts: at('10:20'), avg: 9, min: 9, max: 9, count: 1 }] },
+        ],
+      },
+      [
+        { id: 'a', label: 'Salon', colorIndex: 0 },
+        { id: 'b', label: 'Extérieur', colorIndex: 2 },
+      ],
+    );
+    const byTime = new Map(rows.map((r) => [new Date(r.ts).toISOString().slice(11, 16), r]));
+    expect([...byTime.keys()]).toEqual(['10:00', '10:05', '10:10', '10:15', '10:20', '11:30']);
+    expect(byTime.get('10:05')).toMatchObject({ a: 20.5, a__est: 1, b: 8 });
+    expect(byTime.get('10:10')).toMatchObject({ a: 21, b: 8.33, b__est: 1 });
+    // 80 min sans mesure pour « a » : la courbe est coupée, pas reliée d'un trait droit.
+    expect(byTime.get('10:15')!.a).toBeNull();
+    expect(byTime.get('10:20')!.a).toBeNull();
+    expect(byTime.get('11:30')!.b).toBeUndefined();
+  });
+
+  it('gradue l’axe vertical sans libellés en double', () => {
+    for (const values of [[20.2, 20.9], [20, 20], [18.3, 21.6], [41, 67]]) {
+      const scale = yScale(values)!;
+      const labels = scale.ticks.map((t) => formatNumber(t, scale.digits));
+      expect(new Set(labels).size).toBe(labels.length);
+      expect(scale.ticks.length).toBeLessThanOrEqual(6);
+      expect(scale.domain[0]).toBeLessThanOrEqual(Math.min(...values));
+      expect(scale.domain[1]).toBeGreaterThanOrEqual(Math.max(...values));
+    }
+    expect(yScale([20, 20])!.digits).toBeLessThanOrEqual(1);
+    // Plage de confort proche : l'axe l'englobe ; lointaine (capteur extérieur) : ignorée.
+    expect(yScale([20.2, 20.9], { min: 19, max: 24 })).toMatchObject({ band: true, domain: [18, 26] });
+    const outdoor = yScale([3, 8], { min: 19, max: 24 })!;
+    expect(outdoor.band).toBe(false);
+    expect(outdoor.domain[1]).toBeLessThan(19);
+  });
+
+  it('aligne les graduations temporelles sur l’heure locale', () => {
+    const from = new Date(2026, 9, 20, 13, 20).getTime();
+    const day = timeTicks(from, from + 24 * 3_600_000, '24h');
+    expect(new Date(day[0]!).getHours()).toBe(15);
+    expect(day.every((t) => new Date(t).getHours() % 3 === 0 && new Date(t).getMinutes() === 0)).toBe(true);
+    const week = timeTicks(from, from + 7 * 86_400_000, '7d');
+    expect(week).toHaveLength(7);
+    expect(week.every((t) => new Date(t).getHours() === 0)).toBe(true);
+  });
+
+  it('masque une courbe depuis la légende sans pouvoir tout masquer', async () => {
+    mockFetch({ '/measurements/history': history });
+    renderWithProviders(
+      <HistoryChart
+        kind="temperature"
+        range="24h"
+        series={[
+          { id: 'a', label: 'Salon', colorIndex: 0 },
+          { id: 'b', label: 'Extérieur', colorIndex: 2 },
+        ]}
+      />,
+    );
+    const salon = await screen.findByRole('button', { name: /salon/i });
+    const outside = screen.getByRole('button', { name: /extérieur/i });
+    await userEvent.click(salon);
+    expect(salon).toHaveAttribute('aria-pressed', 'false');
+    await userEvent.click(outside);
+    expect(outside).toHaveAttribute('aria-pressed', 'true');
+    await userEvent.click(screen.getByRole('button', { name: /tableau/i }));
+    expect(within(screen.getByRole('table')).queryByText('20,5')).not.toBeInTheDocument();
+  });
+
+  it('convertit l’historique en °F selon la préférence', async () => {
+    mockFetch({ '/measurements/history': history });
+    renderWithProviders(<HistoryChart kind="temperature" range="24h" temperatureUnit="fahrenheit" series={[{ id: 'a', label: 'Salon', colorIndex: 0 }]} />);
+    await userEvent.click(await screen.findByRole('button', { name: /tableau/i }));
+    const table = screen.getByRole('table');
+    expect(within(table).getByText(/Salon \(°F\)/)).toBeInTheDocument();
+    expect(within(table).getByText('68,9')).toBeInTheDocument();
   });
 
   it('indique l’absence de données', async () => {

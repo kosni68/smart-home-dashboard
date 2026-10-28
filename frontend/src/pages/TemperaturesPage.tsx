@@ -7,7 +7,7 @@ import { ErrorState, LoadingState, NotConfigured } from '@/components/states';
 import { Card, CardBody, CardHeader } from '@/components/ui/card';
 import { Select } from '@/components/ui/form';
 import { ComfortInsightsPanel } from '@/features/comfort/ComfortInsights';
-import { HistoryChart, type ChartSeries, type HistoryRange } from '@/features/sensors/HistoryChart';
+import { HistoryChart, type ChartSeries, type ComfortBand, type HistoryRange } from '@/features/sensors/HistoryChart';
 import { SensorCard } from '@/features/sensors/SensorCard';
 import { cn } from '@/lib/cn';
 import { kindLabel } from '@/lib/format';
@@ -33,14 +33,25 @@ export function TemperaturesPage() {
     return [...set];
   }, [all]);
   const rooms = useMemo(() => [...new Map(all.filter((s) => s.room_id).map((s) => [s.room_id!, s.room_name ?? ''])).entries()], [all]);
-  const visible = all.filter((s) => room === 'all' || s.room_id === room);
+  const visible = useMemo(() => all.filter((s) => room === 'all' || s.room_id === room), [all, room]);
   // La couleur suit l'entité (rang dans la liste complète), pas sa position filtrée.
-  const series: ChartSeries[] = visible.map((s) => ({
-    id: s.device_id,
-    label: s.room_name ?? s.name,
-    colorIndex: all.findIndex((x) => x.device_id === s.device_id),
-  }));
+  const series: ChartSeries[] = useMemo(
+    () =>
+      visible.map((s) => ({
+        id: s.device_id,
+        label: s.room_name ?? s.name,
+        colorIndex: all.findIndex((x) => x.device_id === s.device_id),
+      })),
+    [all, visible],
+  );
   const unit = settings.data?.general?.temperature_unit ?? 'celsius';
+  const comfort = settings.data?.comfort;
+  const comfortBand: ComfortBand | undefined =
+    comfort && kind === 'temperature'
+      ? { min: comfort.temperature_min, max: comfort.temperature_max }
+      : comfort && kind === 'humidity'
+        ? { min: comfort.humidity_min, max: comfort.humidity_max }
+        : undefined;
 
   return (
     <>
@@ -81,7 +92,7 @@ export function TemperaturesPage() {
           <Card>
             <CardHeader
               title={`Historique — ${kindLabel(kind)}`}
-              description="Les températures sont stockées en °C ; les écarts entre capteurs dépendent de leur emplacement."
+              description="Survolez la courbe pour lire les valeurs ; cliquez sur un capteur de la légende pour masquer ou afficher sa courbe."
               actions={
                 <div className="flex flex-wrap items-center gap-2">
                   <div role="group" aria-label="Période" className="flex rounded-lg border border-line p-0.5">
@@ -119,7 +130,7 @@ export function TemperaturesPage() {
               }
             />
             <CardBody>
-              <HistoryChart kind={kind} range={range} series={series} />
+              <HistoryChart kind={kind} range={range} series={series} temperatureUnit={unit} comfort={comfortBand} />
             </CardBody>
           </Card>
           <p className="text-xs text-muted">

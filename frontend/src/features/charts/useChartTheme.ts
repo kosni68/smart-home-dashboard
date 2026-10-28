@@ -7,6 +7,7 @@ export interface ChartTheme {
   ink: string;
   ink2: string;
   surface: string;
+  good: string;
 }
 
 const FALLBACK: ChartTheme = {
@@ -16,6 +17,7 @@ const FALLBACK: ChartTheme = {
   ink: '#0b0b0b',
   ink2: '#52514e',
   surface: '#fcfcfb',
+  good: '#0ca30c',
 };
 
 function readChartTheme(): ChartTheme {
@@ -29,6 +31,7 @@ function readChartTheme(): ChartTheme {
     ink: read('--ink', FALLBACK.ink),
     ink2: read('--ink-2', FALLBACK.ink2),
     surface: read('--surface', FALLBACK.surface),
+    good: read('--good', FALLBACK.good),
   };
 }
 
