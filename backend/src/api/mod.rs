@@ -5,6 +5,7 @@
 //! Lecture : rôle `viewer` (ou invité en mode kiosque) ; modification et
 //! commandes : rôle `admin`.
 
+mod allergy_routes;
 mod auth_routes;
 mod config_routes;
 mod data_routes;
@@ -83,6 +84,11 @@ pub fn router(state: AppState) -> Router {
         .route("/weather", get(data_routes::weather))
         .route("/weather/refresh", post(data_routes::weather_refresh))
         .route("/weather/geocode", get(data_routes::geocode))
+        .route("/allergies", get(allergy_routes::list))
+        .route(
+            "/allergies/{day}",
+            put(allergy_routes::upsert).delete(allergy_routes::delete),
+        )
         .route("/energy/summary", get(data_routes::energy_summary))
         .route("/energy/history", get(data_routes::energy_history))
         .route("/shutters", get(data_routes::shutters))

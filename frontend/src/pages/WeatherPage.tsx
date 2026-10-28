@@ -10,6 +10,7 @@ import { EmptyState, ErrorState, LoadingState, NotConfigured } from '@/component
 import { TimeAgo } from '@/components/status';
 import { Button } from '@/components/ui/button';
 import { Card, CardBody, CardHeader } from '@/components/ui/card';
+import { PollenCard } from '@/features/allergies/Pollen';
 import { colorForIndex, useChartTheme } from '@/features/charts/useChartTheme';
 import { useToast } from '@/hooks/useToast';
 import { formatNumber, formatTemperature } from '@/lib/format';
@@ -63,7 +64,10 @@ export function WeatherPage() {
           {!data.snapshot ? (
             <EmptyState title="Aucune donnée météo pour le moment" description="La première récupération est en cours ou a échoué." />
           ) : (
-            <WeatherContent snapshot={data.snapshot} unit={unit} stale={data.stale} />
+            <>
+              <WeatherContent snapshot={data.snapshot} unit={unit} stale={data.stale} />
+              <PollenCard weather={data} journalLink />
+            </>
           )}
         </div>
       )}

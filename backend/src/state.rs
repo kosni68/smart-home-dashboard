@@ -105,9 +105,13 @@ impl AppState {
         let publisher = options
             .publisher
             .unwrap_or_else(|| Arc::new(MqttCommandPublisher(mqtt.clone())));
-        let weather_provider = options
-            .weather_provider
-            .unwrap_or_else(|| Arc::new(OpenMeteo::new(http.clone(), &config.weather_api_base)));
+        let weather_provider = options.weather_provider.unwrap_or_else(|| {
+            Arc::new(OpenMeteo::new(
+                http.clone(),
+                &config.weather_api_base,
+                &config.air_quality_api_base,
+            ))
+        });
         let gateway =
             (config.mediamtx.enabled && !options.disable_gateway).then(|| MediaMtxClient::new(&config.mediamtx));
 

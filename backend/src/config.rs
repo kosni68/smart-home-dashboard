@@ -75,6 +75,7 @@ pub struct AppConfig {
     pub trust_proxy_headers: bool,
     pub log_format: LogFormat,
     pub weather_api_base: String,
+    pub air_quality_api_base: String,
     pub geocoding_api_base: String,
 }
 
@@ -188,6 +189,8 @@ impl AppConfig {
             trust_proxy_headers: parse_bool(&get, "TRUST_PROXY_HEADERS", true)?,
             log_format,
             weather_api_base: get("WEATHER_API_BASE").unwrap_or_else(|| "https://api.open-meteo.com".into()),
+            air_quality_api_base: get("AIR_QUALITY_API_BASE")
+                .unwrap_or_else(|| "https://air-quality-api.open-meteo.com".into()),
             geocoding_api_base: get("GEOCODING_API_BASE")
                 .unwrap_or_else(|| "https://geocoding-api.open-meteo.com".into()),
         })

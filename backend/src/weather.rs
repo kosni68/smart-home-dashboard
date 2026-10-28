@@ -3,7 +3,8 @@
 //! le backend interroge le fournisseur, au rythme configuré.
 //!
 //! Open-Meteo : gratuit pour un usage non commercial, sans clé API, données
-//! sous licence CC BY 4.0 (attribution affichée dans l'interface).
+//! sous licence CC BY 4.0 (attribution affichée dans l'interface). Les pollens
+//! sont récupérés au même rythme, auprès de son API qualité de l'air.
 
 use std::{
     sync::{Arc, Mutex, RwLock},
@@ -18,7 +19,11 @@ use sqlx::PgPool;
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
-use crate::{events::Category, state::AppState};
+use crate::{
+    events::Category,
+    pollen::{self, POLLEN_VARIABLES, PollenData},
+    state::AppState,
+};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct CurrentWeather {
@@ -90,6 +95,9 @@ pub struct WeatherData {
     /// Plan utilisé pour l'irradiance (nouvelle requête s'il change).
     #[serde(default)]
     pub solar_plane: Option<SolarPlane>,
+    /// Absents si le fournisseur ne les propose pas ou si leur récupération a échoué.
+    #[serde(default)]
+    pub pollen: Option<PollenData>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -113,24 +121,33 @@ pub struct WeatherStatus {
     pub last_attempt_at: Option<DateTime<Utc>>,
     pub last_error: Option<String>,
     pub last_error_at: Option<DateTime<Utc>>,
+    /// Échec de la dernière récupération des pollens (la météo reste disponible).
+    pub pollen_error: Option<String>,
 }
 
 pub trait WeatherProvider: Send + Sync {
     fn id(&self) -> &'static str;
     fn attribution(&self) -> &'static str;
     fn fetch(&self, latitude: f64, longitude: f64, plane: SolarPlane) -> BoxFuture<'_, Result<WeatherData, String>>;
+
+    /// Pollens ; `Ok(None)` si le fournisseur ne les propose pas.
+    fn fetch_pollen(&self, _latitude: f64, _longitude: f64) -> BoxFuture<'_, Result<Option<PollenData>, String>> {
+        Box::pin(async { Ok(None) })
+    }
 }
 
 pub struct OpenMeteo {
     http: reqwest::Client,
     base: String,
+    air_quality_base: String,
 }
 
 impl OpenMeteo {
-    pub fn new(http: reqwest::Client, base: &str) -> Self {
+    pub fn new(http: reqwest::Client, base: &str, air_quality_base: &str) -> Self {
         Self {
             http,
             base: base.trim_end_matches('/').to_string(),
+            air_quality_base: air_quality_base.trim_end_matches('/').to_string(),
         }
     }
 }
@@ -192,6 +209,40 @@ impl WeatherProvider for OpenMeteo {
             let mut data = parse_open_meteo(&body)?;
             data.solar_plane = Some(plane);
             Ok(data)
+        })
+    }
+
+    fn fetch_pollen(&self, latitude: f64, longitude: f64) -> BoxFuture<'_, Result<Option<PollenData>, String>> {
+        Box::pin(async move {
+            let variables = POLLEN_VARIABLES.join(",");
+            let resp = self
+                .http
+                .get(format!("{}/v1/air-quality", self.air_quality_base))
+                .query(&[
+                    ("latitude", format!("{latitude:.4}")),
+                    ("longitude", format!("{longitude:.4}")),
+                    ("current", variables.clone()),
+                    ("hourly", variables),
+                    ("timezone", "auto".into()),
+                    // Veille comprise : complète l'historique après une interruption.
+                    ("past_days", "1".into()),
+                    ("forecast_days", "4".into()),
+                ])
+                .send()
+                .await
+                .map_err(|e| format!("service des pollens injoignable : {}", e.without_url()))?;
+            let status = resp.status();
+            let body: Value = resp
+                .json()
+                .await
+                .map_err(|e| format!("réponse pollens illisible : {}", e.without_url()))?;
+            if !status.is_success() {
+                let reason = body.get("reason").and_then(Value::as_str).unwrap_or("erreur inconnue");
+                return Err(format!("service des pollens : {status} {reason}"));
+            }
+            let mut data = pollen::parse_open_meteo(&body)?;
+            data.attribution = "Pollens : Open-Meteo.com, prévisions CAMS Europe de Copernicus (CC BY 4.0)".into();
+            Ok(Some(data))
         })
     }
 }
@@ -295,6 +346,7 @@ pub fn parse_open_meteo(body: &Value) -> Result<WeatherData, String> {
         hourly,
         daily,
         solar_plane: None,
+        pollen: None,
     })
 }
 
@@ -371,7 +423,8 @@ impl WeatherService {
             "wind_speed" => c.wind_speed,
             "wind_gusts" => c.wind_gusts,
             "precipitation" => c.precipitation,
-            _ => None,
+            // Pollens : nom de la variable Open-Meteo (`grass_pollen`...).
+            other => snap.data.pollen.as_ref()?.current.get(other),
         }
     }
 
@@ -423,7 +476,8 @@ impl WeatherService {
         self.status.write().expect("verrou météo").last_attempt_at = Some(now);
         let plane = app.settings.get().energy.pv_system.plane();
         match self.provider.fetch(location.latitude, location.longitude, plane).await {
-            Ok(data) => {
+            Ok(mut data) => {
+                data.pollen = self.fetch_pollen(app, &location).await;
                 let snapshot = WeatherSnapshot {
                     provider: self.provider.id().into(),
                     attribution: self.provider.attribution().into(),
@@ -471,6 +525,43 @@ impl WeatherService {
                         format!("Récupération de la météo impossible : {e}"),
                     );
                 }
+            }
+        }
+    }
+
+    /// Pollens d'une récupération réussie : pics journaliers ajoutés à
+    /// l'historique ; en cas d'échec, l'erreur est mémorisée et seule la météo
+    /// est mise à jour.
+    async fn fetch_pollen(&self, app: &AppState, location: &WeatherLocation) -> Option<PollenData> {
+        match self.provider.fetch_pollen(location.latitude, location.longitude).await {
+            Ok(data) => {
+                self.status.write().expect("verrou météo").pollen_error = None;
+                if let Some(data) = &data {
+                    let tz: chrono_tz::Tz = app
+                        .settings
+                        .get()
+                        .general
+                        .timezone
+                        .parse()
+                        .unwrap_or(chrono_tz::Europe::Paris);
+                    let today = Utc::now().with_timezone(&tz).date_naive();
+                    if let Err(e) = pollen::store_history(&app.db, data, today).await {
+                        tracing::warn!(erreur = %crate::storage::describe_db_error(&e), "historique des pollens non enregistré");
+                    }
+                }
+                data
+            }
+            Err(e) => {
+                let previous = self
+                    .status
+                    .write()
+                    .expect("verrou météo")
+                    .pollen_error
+                    .replace(e.clone());
+                if previous.is_none() {
+                    tracing::warn!(erreur = %e, "pollens non récupérés");
+                }
+                None
             }
         }
     }

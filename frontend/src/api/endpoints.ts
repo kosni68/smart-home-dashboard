@@ -1,5 +1,8 @@
 import { http, query } from './client';
 import type {
+  AllergyEntry,
+  AllergyEntryInput,
+  AllergyJournal,
   AlertRecord,
   AlertRule,
   AlertRuleInput,
@@ -93,6 +96,8 @@ export const keys = {
   commands: (id: string) => ['commands', id] as const,
   commandsAll: ['commands'] as const,
   weather: ['weather'] as const,
+  allergies: (from: string, to: string) => ['allergies', from, to] as const,
+  allergiesAll: ['allergies'] as const,
   energy: ['energy'] as const,
   energyHistory: (role: string, period: string) => ['energy', 'history', role, period] as const,
   automations: ['automations'] as const,
@@ -156,6 +161,9 @@ export const api = {
   weather: () => http.get<WeatherResponse>('/weather'),
   refreshWeather: () => http.post<void>('/weather/refresh'),
   geocode: (q: string) => http.get<{ results: GeoResult[] }>(`/weather/geocode${query({ q })}`),
+  allergies: (from: string, to: string) => http.get<AllergyJournal>(`/allergies${query({ from, to })}`),
+  saveAllergy: (day: string, input: AllergyEntryInput) => http.put<AllergyEntry>(`/allergies/${day}`, input),
+  deleteAllergy: (day: string) => http.del(`/allergies/${day}`),
   energySummary: () => http.get<EnergySummary>('/energy/summary'),
   energyHistory: (role: EnergyRole, period: string) => http.get<EnergyHistory>(`/energy/history${query({ role, period })}`),
   shutters: () => http.get<ShutterView[]>('/shutters'),

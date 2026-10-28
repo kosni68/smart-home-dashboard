@@ -844,7 +844,7 @@ export interface WeatherSnapshot {
   attribution: string;
   location: { name: string | null; latitude: number; longitude: number };
   fetched_at: IsoDate;
-  data: { timezone: string | null; current: CurrentWeather; hourly: HourlyPoint[]; daily: DailyPoint[] };
+  data: { timezone: string | null; current: CurrentWeather; hourly: HourlyPoint[]; daily: DailyPoint[]; pollen?: PollenData | null };
 }
 
 export interface WeatherResponse {
@@ -853,7 +853,7 @@ export interface WeatherResponse {
   location_name: string | null;
   refresh_minutes: number;
   snapshot: WeatherSnapshot | null;
-  status: { last_attempt_at: IsoDate | null; last_error: string | null; last_error_at: IsoDate | null };
+  status: { last_attempt_at: IsoDate | null; last_error: string | null; last_error_at: IsoDate | null; pollen_error?: string | null };
   stale: boolean;
 }
 
@@ -863,6 +863,58 @@ export interface GeoResult {
   country: string | null;
   latitude: number;
   longitude: number;
+}
+
+// --- Pollens et allergies ---------------------------------------------------
+
+export type PollenTaxon = 'alder' | 'birch' | 'grass' | 'mugwort' | 'olive' | 'ragweed';
+
+/** Concentration par taxon (grains/m³). */
+export type PollenLevels = Record<PollenTaxon, number | null>;
+
+export interface PollenDay {
+  /** Date locale AAAA-MM-JJ. */
+  date: string;
+  /** Pic de la journée. */
+  levels: PollenLevels;
+}
+
+export interface PollenData {
+  attribution: string;
+  current: PollenLevels;
+  daily: PollenDay[];
+}
+
+export type Symptom =
+  | 'sneezing'
+  | 'runny_nose'
+  | 'blocked_nose'
+  | 'itchy_eyes'
+  | 'itchy_throat'
+  | 'cough'
+  | 'breathing'
+  | 'skin'
+  | 'fatigue'
+  | 'headache';
+
+export interface AllergyEntryInput {
+  /** 0 (aucune gêne) à 4 (très forte). */
+  severity: number;
+  symptoms: Symptom[];
+  medication: boolean;
+  note: string | null;
+}
+
+export interface AllergyEntry extends AllergyEntryInput {
+  day: string;
+  updated_at: IsoDate;
+}
+
+export interface AllergyJournal {
+  from: string;
+  to: string;
+  entries: AllergyEntry[];
+  pollen: PollenDay[];
 }
 
 // --- Énergie ----------------------------------------------------------------

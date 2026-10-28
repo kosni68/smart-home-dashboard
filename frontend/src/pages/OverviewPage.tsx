@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { BellRing, Check, CloudSun, Cpu, LayoutGrid, ListChecks, Map as MapIcon, MonitorPlay, Moon, Plug, RefreshCw, RotateCcw, Thermometer, Video, Wind, Zap } from 'lucide-react';
+import { BellRing, Check, CloudSun, Cpu, Flower2, LayoutGrid, ListChecks, Map as MapIcon, MonitorPlay, Moon, Plug, RefreshCw, RotateCcw, Thermometer, Video, Wind, Zap } from 'lucide-react';
 import { Link } from 'react-router';
 import { api, keys } from '@/api/endpoints';
 import { PageHeader } from '@/components/PageHeader';
@@ -9,6 +9,7 @@ import { StatusBadge, TimeAgo, cameraStatus, mqttStatus, sensorHealthStatus, sev
 import { Button } from '@/components/ui/button';
 import { Card, CardBody, CardHeader } from '@/components/ui/card';
 import { CameraPlayer } from '@/features/cameras/CameraPlayer';
+import { PollenNow } from '@/features/allergies/Pollen';
 import { ComfortInsightsPanel } from '@/features/comfort/ComfortInsights';
 import { VentilationAdvice } from '@/features/comfort/VentilationAdvice';
 import { SwitchRow } from '@/features/devices/SwitchControls';
@@ -19,6 +20,7 @@ import { SensorCard } from '@/features/sensors/SensorCard';
 import { useNow } from '@/hooks/useNow';
 import { cn } from '@/lib/cn';
 import { formatAgo, formatDateTime, formatNumber, formatTemperature, freshnessOf, liveHealth } from '@/lib/format';
+import { hasPollenData } from '@/lib/pollen';
 import { describeWeather } from '@/lib/weather';
 import type { FloorPlan, Overview } from '@/types/api';
 
@@ -131,6 +133,7 @@ function OverviewContent({
   const outdoorTemp = outdoor?.readings.find((r) => r.kind === 'temperature');
   const indoor = data.sensors.filter((s) => s.device_id !== outdoorId);
   const weather = data.weather.snapshot?.data.current;
+  const pollen = data.weather.snapshot?.data.pollen;
   const cameras = data.cameras.filter((c) => c.enabled).slice(0, previews);
 
   const widgets: Record<WidgetId, ReactNode> = {
@@ -349,6 +352,23 @@ function OverviewContent({
             <EmptyState title="Météo en attente" description={data.weather.status.last_error ?? 'Première récupération en cours.'} />
           ) : (
             <WeatherMini data={data} unit={unit} />
+          )}
+        </CardBody>
+      </Card>
+    ),
+
+    pollen: (
+      <Card>
+        <CardHeader title="Pollens" icon={<Flower2 className="size-4" aria-hidden />} actions={<Link to="/allergies" className="text-sm text-accent hover:underline">Journal →</Link>} />
+        <CardBody>
+          {!data.weather.configured || !data.weather.enabled ? (
+            <NotConfigured description="Les pollens suivent la localisation du module météo." link={{ to: '/settings?tab=weather', label: 'Configurer la météo' }} />
+          ) : !pollen ? (
+            <EmptyState title="Pollens en attente" description={data.weather.status.pollen_error ?? 'Première récupération en cours.'} />
+          ) : !hasPollenData(pollen.current) ? (
+            <EmptyState title="Aucune donnée pollinique" description="Prévisions disponibles en Europe uniquement." />
+          ) : (
+            <PollenNow levels={pollen.current} compact />
           )}
         </CardBody>
       </Card>

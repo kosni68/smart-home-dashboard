@@ -19,6 +19,7 @@ import { cameraEventLabels, detectionLabels, needsDetection } from '@/features/c
 import { houseModeOrder, houseModes } from '@/features/house/HouseMode';
 import { useAuth } from '@/hooks/useAuth';
 import { useToast } from '@/hooks/useToast';
+import { taxa } from '@/lib/pollen';
 import type { Action, AutomationInput, AutomationRule, AutomationRun, CameraEvent, CompareOp, Condition, Detection, Device, DeviceCommand, HouseMode, Trigger } from '@/types/api';
 
 const runLabels: Record<AutomationRun['status'], { label: string; tone: 'good' | 'warning' | 'critical' | 'neutral' }> = {
@@ -404,6 +405,13 @@ function RuleDialog({ rule, devices, onClose }: { rule: AutomationRule | null; d
                       <option value="wind_gusts">Rafales</option>
                       <option value="precipitation">Précipitations</option>
                       <option value="humidity">Humidité</option>
+                      <optgroup label="Pollens (grains/m³)">
+                        {taxa.map((t) => (
+                          <option key={t.id} value={`${t.id}_pollen`}>
+                            Pollens : {t.label.toLowerCase()}
+                          </option>
+                        ))}
+                      </optgroup>
                     </Select>
                     <Select aria-label="Opérateur" value={c.op} onChange={(e) => setDef({ conditions: def.conditions.map((x, j) => (j === i ? { ...c, op: e.target.value as CompareOp } : x)) })}>
                       {ops.map((o) => (

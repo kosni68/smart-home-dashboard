@@ -5,6 +5,7 @@
 //! depuis `tests/`.
 
 pub mod alerts;
+pub mod allergies;
 pub mod api;
 pub mod app;
 pub mod auth;
@@ -22,6 +23,7 @@ pub mod house;
 pub mod hub;
 pub mod mqtt;
 pub mod netguard;
+pub mod pollen;
 pub mod push;
 pub mod rooms;
 pub mod seed;

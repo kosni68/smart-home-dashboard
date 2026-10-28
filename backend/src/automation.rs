@@ -38,6 +38,7 @@ use crate::{
     error::{AppError, AppResult, FieldError, Validator},
     events::{Category, NewEvent, Severity},
     house::{self, HouseMode},
+    pollen::POLLEN_VARIABLES,
     sensors::{Freshness, compute_freshness, kinds::validate_kind_name},
     settings::MAX_RECORDING_SECONDS,
     state::AppState,
@@ -201,6 +202,7 @@ pub struct Definition {
     pub actions: Vec<Action>,
 }
 
+/// Données météo utilisables en condition, en plus des pollens ([`POLLEN_VARIABLES`]).
 pub const WEATHER_FIELDS: [&str; 6] = [
     "temperature",
     "apparent_temperature",
@@ -371,7 +373,7 @@ pub fn validate_definition(def: &Definition, ctx: &ValidationContext) -> Vec<Fie
                 }
             }
             Condition::Weather { field, value, .. } => {
-                if !WEATHER_FIELDS.contains(&field.as_str()) {
+                if !WEATHER_FIELDS.contains(&field.as_str()) && !POLLEN_VARIABLES.contains(&field.as_str()) {
                     err(format!("{p}.field"), "donnée météo inconnue");
                 }
                 if !value.is_finite() {
