@@ -6,6 +6,9 @@
 //!   Tasmota, ESPHome, Shelly…), regroupées par appareil ;
 //! - **Shelly Gen2/Gen3** : topics `<préfixe>/status/temperature:0`… et
 //!   `<préfixe>/events/rpc`, liés au préfixe avec le décodage automatique ;
+//! - **volets Shelly Gen2/Gen3** : composant `cover:<id>` (topic
+//!   `<préfixe>/status/cover:0` ou notifications `events/rpc`), proposé comme
+//!   volet avec ses topics et payloads de commande ;
 //! - **JSON** : payload dont le décodage automatique reconnaît des mesures ;
 //! - **topics numériques** : `<base>/temperature`, `<base>/humidity`… (dont
 //!   Shelly Gen1), regroupés par topic parent.
@@ -29,6 +32,7 @@ use sqlx::PgPool;
 use super::topic::validate_topic_name;
 use crate::{
     crypto::sha256_hex,
+    devices::shutter::{CommandPayloads, ShutterCapabilities, ShutterConfig, StateFormat, StateValues},
     sensors::{
         decoder::{DecoderConfig, FieldMapping, decode, parse_plain_number, suggest_kind},
         kinds::{normalize_unit, validate_value},
@@ -66,6 +70,16 @@ pub struct ProposedBinding {
     sample_topic: String,
 }
 
+/// Volet proposé à l'ajout, avec sa configuration de commande.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct ProposedShutter {
+    pub capabilities: ShutterCapabilities,
+    pub config: ShutterConfig,
+    /// Dernier état rapporté (`open`, `closing`, `calibrating`…).
+    pub state: Option<String>,
+    pub position: Option<f64>,
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Sample {
     pub kind: String,
@@ -83,6 +97,8 @@ pub struct DiscoveredDevice {
     pub model: Option<String>,
     pub manufacturer: Option<String>,
     pub bindings: Vec<ProposedBinding>,
+    /// Volet : équipement commandable, créé sans liaison de mesure.
+    pub shutter: Option<ProposedShutter>,
     pub samples: Vec<Sample>,
     /// Mesures annoncées mais non prises en charge.
     pub issues: Vec<String>,
@@ -116,6 +132,8 @@ struct Device {
     samples: BTreeMap<String, Sample>,
     /// Problèmes par topic d'annonce.
     issues: BTreeMap<String, String>,
+    /// Volet Shelly.
+    cover: Option<Cover>,
     first_seen: DateTime<Utc>,
     last_seen: DateTime<Utc>,
 }
@@ -131,6 +149,7 @@ impl Device {
             bindings: BTreeMap::new(),
             samples: BTreeMap::new(),
             issues: BTreeMap::new(),
+            cover: None,
             first_seen: now,
             last_seen: now,
         }
@@ -214,6 +233,105 @@ impl Device {
             })
             .collect();
         (bindings, issues)
+    }
+}
+
+/// Volet Shelly Gen2/Gen3 (composant `cover:<id>`).
+#[derive(Debug, Clone)]
+struct Cover {
+    prefix: String,
+    id: u8,
+    /// `status/cover:<id>` reçu : option « Generic status update over MQTT »
+    /// activée, indispensable au retour d'état.
+    status_seen: bool,
+    /// Volet calibré : positionnement en % possible.
+    pos_control: Option<bool>,
+    state: Option<String>,
+    position: Option<f64>,
+}
+
+impl Cover {
+    fn state_topic(&self) -> String {
+        format!("{}/status/cover:{}", self.prefix, self.id)
+    }
+
+    fn command_topic(&self) -> String {
+        format!("{}/command/cover:{}", self.prefix, self.id)
+    }
+
+    /// Met à jour l'état d'après un statut complet ou partiel.
+    fn update(&mut self, status: &Map<String, Value>) {
+        if let Some(state) = status.get("state").and_then(Value::as_str) {
+            self.state = Some(state.to_string());
+        }
+        if let Some(calibrated) = status.get("pos_control").and_then(Value::as_bool) {
+            self.pos_control = Some(calibrated);
+        }
+        match status.get("current_pos") {
+            // Position perdue (coupure de courant).
+            Some(Value::Null) => self.position = None,
+            Some(pos) => {
+                if let Some(p) = pos.as_f64().filter(|p| (0.0..=100.0).contains(p)) {
+                    self.position = Some(p);
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// Commandes MQTT Shelly : `open`, `close`, `stop`, `pos,<0–100>` ;
+    /// 100 % = ouvert, comme dans l'application.
+    fn proposed(&self) -> ProposedShutter {
+        let values = |v: &str| vec![v.to_string()];
+        ProposedShutter {
+            capabilities: ShutterCapabilities {
+                open: true,
+                close: true,
+                stop: true,
+                position: self.pos_control == Some(true),
+            },
+            config: ShutterConfig {
+                command_topic: Some(self.command_topic()),
+                payloads: CommandPayloads {
+                    open: Some("open".into()),
+                    close: Some("close".into()),
+                    stop: Some("stop".into()),
+                    position: Some("pos,{{position}}".into()),
+                },
+                state_topic: Some(self.state_topic()),
+                state_format: StateFormat::Json,
+                state_path: Some("state".into()),
+                position_path: Some("current_pos".into()),
+                state_values: StateValues {
+                    open: values("open"),
+                    closed: values("closed"),
+                    opening: values("opening"),
+                    closing: values("closing"),
+                    stopped: values("stopped"),
+                },
+                ..ShutterConfig::default()
+            },
+            state: self.state.clone(),
+            position: self.position,
+        }
+    }
+
+    fn issues(&self) -> Vec<String> {
+        let mut issues = Vec::new();
+        if !self.status_seen {
+            issues.push(
+                "aucun retour d'état : activez « Generic status update over MQTT » sur le module, \
+                 sans quoi les commandes ne peuvent pas être confirmées"
+                    .to_string(),
+            );
+        }
+        if self.pos_control == Some(false) {
+            issues.push(
+                "volet non calibré : positionnement en % désactivé (calibrez-le depuis l'application Shelly)"
+                    .to_string(),
+            );
+        }
+        issues
     }
 }
 
@@ -319,10 +437,24 @@ impl DiscoveryService {
             }
             return;
         }
-        let is_object = serde_json::from_slice::<Value>(payload).is_ok_and(|v| v.is_object());
+        let json = serde_json::from_slice::<Value>(payload).ok().filter(Value::is_object);
+        if let Some((prefix, id)) = shelly_cover_status(topic) {
+            if let Some(Value::Object(status)) = &json {
+                observe_cover(&mut inner, prefix, id, status, true, now);
+            }
+            return;
+        }
         if let Some(prefix) = shelly_prefix(topic) {
+            // Notifications `events/rpc` : statut des composants dans `params`.
+            if let Some(params) = json.as_ref().and_then(|j| j.get("params")).and_then(Value::as_object) {
+                for (component, status) in params {
+                    if let (Some(("cover", id)), Some(status)) = (shelly_component(component), status.as_object()) {
+                        observe_cover(&mut inner, prefix, id, status, false, now);
+                    }
+                }
+            }
             observe_shelly(&mut inner, prefix, topic, payload, now);
-        } else if is_object {
+        } else if json.is_some() {
             observe_json(&mut inner, topic, payload, now);
         } else {
             observe_numeric(&mut inner, topic, payload, now);
@@ -377,8 +509,14 @@ impl DiscoveryService {
         inner.rebuild_ha_index();
     }
 
-    /// Propositions, avec les capteurs déjà liés (`is_bound`) et écartés.
-    pub fn snapshot(&self, is_bound: impl Fn(&str) -> bool) -> Vec<DiscoveredDevice> {
+    /// Propositions, avec les capteurs déjà liés (`is_bound`), les volets
+    /// déjà configurés (`is_controlled` : topic de commande ou d'état utilisé)
+    /// et les propositions écartées.
+    pub fn snapshot(
+        &self,
+        is_bound: impl Fn(&str) -> bool,
+        is_controlled: impl Fn(&str) -> bool,
+    ) -> Vec<DiscoveredDevice> {
         let ignored = self.ignored.read().expect("verrou découverte").clone();
         let inner = self.inner.lock().expect("verrou découverte");
         let mut out: Vec<DiscoveredDevice> = inner
@@ -387,17 +525,25 @@ impl DiscoveryService {
             .filter_map(|(key, d)| {
                 let (bindings, mut issues) = d.proposed();
                 issues.extend(d.issues.values().cloned());
-                if bindings.is_empty() && issues.is_empty() {
+                if let Some(cover) = &d.cover {
+                    issues.extend(cover.issues());
+                }
+                if bindings.is_empty() && issues.is_empty() && d.cover.is_none() {
                     return None;
                 }
+                let configured = match &d.cover {
+                    Some(c) => is_controlled(&c.state_topic()) || is_controlled(&c.command_topic()),
+                    None => bindings.iter().any(|b| is_bound(&b.sample_topic)),
+                };
                 Some(DiscoveredDevice {
                     key: key.clone(),
                     source: d.source,
                     name: d.name.clone(),
                     model: d.model.clone(),
                     manufacturer: d.manufacturer.clone(),
-                    configured: bindings.iter().any(|b| is_bound(&b.sample_topic)),
+                    configured,
                     bindings,
+                    shutter: d.cover.as_ref().map(Cover::proposed),
                     samples: d.samples.values().cloned().collect(),
                     issues,
                     first_seen: d.first_seen,
@@ -415,8 +561,15 @@ impl DiscoveryService {
         out
     }
 
-    pub fn get(&self, key: &str, is_bound: impl Fn(&str) -> bool) -> Option<DiscoveredDevice> {
-        self.snapshot(is_bound).into_iter().find(|d| d.key == key)
+    pub fn get(
+        &self,
+        key: &str,
+        is_bound: impl Fn(&str) -> bool,
+        is_controlled: impl Fn(&str) -> bool,
+    ) -> Option<DiscoveredDevice> {
+        self.snapshot(is_bound, is_controlled)
+            .into_iter()
+            .find(|d| d.key == key)
     }
 }
 
@@ -651,11 +804,28 @@ fn shelly_prefix(topic: &str) -> Option<&str> {
         return Some(prefix).filter(|p| !p.is_empty());
     }
     let (head, component) = topic.rsplit_once('/')?;
-    let (name, id) = component.split_once(':')?;
-    (SHELLY_COMPONENTS.contains(&name) && id.parse::<u8>().is_ok())
+    let (name, _) = shelly_component(component)?;
+    SHELLY_COMPONENTS
+        .contains(&name)
         .then(|| head.strip_suffix("/status"))
         .flatten()
         .filter(|p| !p.is_empty())
+}
+
+/// Composant Shelly Gen2/Gen3 : `cover:1` → `("cover", 1)`.
+fn shelly_component(component: &str) -> Option<(&str, u8)> {
+    let (name, id) = component.split_once(':')?;
+    Some((name, id.parse().ok()?))
+}
+
+/// Préfixe et numéro d'un volet Shelly Gen2/Gen3 (`<préfixe>/status/cover:0`).
+fn shelly_cover_status(topic: &str) -> Option<(&str, u8)> {
+    let (head, component) = topic.rsplit_once('/')?;
+    let ("cover", id) = shelly_component(component)? else {
+        return None;
+    };
+    let prefix = head.strip_suffix("/status").filter(|p| !p.is_empty())?;
+    Some((prefix, id))
 }
 
 fn upsert_binding(
@@ -699,6 +869,39 @@ fn auto_binding(topic: &str, include_subtopics: bool, sample_topic: &str) -> Pro
 fn observe_shelly(inner: &mut Inner, prefix: &str, topic: &str, payload: &[u8], now: DateTime<Utc>) {
     let binding = auto_binding(prefix, true, topic);
     upsert_binding(inner, "shelly", Source::Shelly, prefix, binding, payload, now);
+}
+
+fn observe_cover(
+    inner: &mut Inner,
+    prefix: &str,
+    id: u8,
+    status: &Map<String, Value>,
+    from_status_topic: bool,
+    now: DateTime<Utc>,
+) {
+    let key = key_of("shelly-cover", &format!("{prefix}/cover:{id}"));
+    let device = inner.device(&key, || {
+        // Modules à deux volets (Pro Dual Cover) : cover:0, cover:1.
+        let name = match id {
+            0 => humanize(prefix),
+            _ => truncate_name(format!("{} {}", humanize(prefix), id + 1)),
+        };
+        let mut device = Device::new(Source::Shelly, name, now);
+        device.cover = Some(Cover {
+            prefix: prefix.to_string(),
+            id,
+            status_seen: false,
+            pos_control: None,
+            state: None,
+            position: None,
+        });
+        device
+    });
+    device.last_seen = now;
+    if let Some(cover) = &mut device.cover {
+        cover.status_seen |= from_status_topic;
+        cover.update(status);
+    }
 }
 
 fn observe_json(inner: &mut Inner, topic: &str, payload: &[u8], now: DateTime<Utc>) {
@@ -811,7 +1014,7 @@ mod tests {
             r#"{"temperature":21.4,"humidity":48,"linkquality":90}"#,
         );
 
-        let found = s.snapshot(unbound);
+        let found = s.snapshot(unbound, unbound);
         assert_eq!(found.len(), 1);
         let d = &found[0];
         assert_eq!(d.source, Source::HomeAssistant);
@@ -828,12 +1031,12 @@ mod tests {
         assert!(fields.iter().all(|f| f.optional));
         let kinds: Vec<&str> = d.samples.iter().map(|x| x.kind.as_str()).collect();
         assert_eq!(kinds, ["humidity", "temperature"]);
-        assert!(s.snapshot(|t| t == "zigbee2mqtt/bureau")[0].configured);
+        assert!(s.snapshot(|t| t == "zigbee2mqtt/bureau", unbound)[0].configured);
 
         // Annonces retirées (payload vide) : l'appareil disparaît.
         observe(&s, "homeassistant/sensor/0x00158d0001/temperature/config", "");
         observe(&s, "homeassistant/sensor/0x00158d0001/humidity/config", "");
-        assert!(s.snapshot(unbound).is_empty());
+        assert!(s.snapshot(unbound, unbound).is_empty());
     }
 
     #[test]
@@ -850,7 +1053,7 @@ mod tests {
             r#"{"name":"Salon humidité","state_topic":"esp-salon/sensor/hum/state","device_class":"humidity","value_template":"{{ (value | float) * 100 }}","device":{"identifiers":"esp-salon","name":"ESP salon"}}"#,
         );
         observe(&s, "esp-salon/sensor/temp/state", "20.5");
-        let d = &s.snapshot(unbound)[0];
+        let d = &s.snapshot(unbound, unbound)[0];
         assert_eq!(d.bindings.len(), 1);
         assert!(matches!(&d.bindings[0].decoder, DecoderConfig::Number { kind, .. } if kind == "temperature"));
         assert_eq!(d.samples[0].value, 20.5);
@@ -899,7 +1102,7 @@ mod tests {
             r#"{"id":0,"battery":{"V":5.9,"percent":88},"external":{"present":false}}"#,
         );
         observe(&s, "ShellyHTG3/bureau/online", "true");
-        let found = s.snapshot(unbound);
+        let found = s.snapshot(unbound, unbound);
         assert_eq!(found.len(), 1, "{found:?}");
         let d = &found[0];
         assert_eq!(d.source, Source::Shelly);
@@ -909,7 +1112,87 @@ mod tests {
         assert!(d.bindings[0].include_subtopics);
         assert_eq!(d.bindings[0].kinds, ["battery", "humidity", "temperature"]);
         // Une liaison existante sur le préfixe couvre les topics de statut.
-        assert!(s.snapshot(|t| t.starts_with("ShellyHTG3/bureau/"))[0].configured);
+        assert!(s.snapshot(|t| t.starts_with("ShellyHTG3/bureau/"), unbound)[0].configured);
+    }
+
+    #[test]
+    fn shelly_covers_are_proposed_as_shutters() {
+        let s = service();
+        observe(
+            &s,
+            "shellyshutter/cuisine/status/cover:0",
+            r#"{"id":0,"source":"limit_switch","state":"stopped","apower":0.0,"voltage":231.4,"current":0.0,
+                "aenergy":{"total":1.2},"temperature":{"tC":41.3,"tF":106.4},"pos_control":true,
+                "last_direction":"open","current_pos":42}"#,
+        );
+        observe(&s, "shellyshutter/cuisine/online", "true");
+        let found = s.snapshot(unbound, unbound);
+        assert_eq!(found.len(), 1, "{found:?}");
+        let d = &found[0];
+        assert_eq!(d.source, Source::Shelly);
+        assert_eq!(d.name, "shellyshutter cuisine");
+        assert!(d.bindings.is_empty());
+        assert!(d.issues.is_empty(), "{:?}", d.issues);
+        let shutter = d.shutter.as_ref().expect("volet proposé");
+        assert_eq!(shutter.state.as_deref(), Some("stopped"));
+        assert_eq!(shutter.position, Some(42.0));
+        assert!(shutter.capabilities.position);
+        let cfg = &shutter.config;
+        assert_eq!(
+            cfg.command_topic.as_deref(),
+            Some("shellyshutter/cuisine/command/cover:0")
+        );
+        assert_eq!(cfg.state_topic.as_deref(), Some("shellyshutter/cuisine/status/cover:0"));
+        assert!(crate::devices::shutter::validate(cfg).is_empty());
+        // Le statut publié par le module est interprété par la configuration proposée.
+        let report =
+            crate::devices::shutter::parse_state(cfg, br#"{"id":0,"state":"opening","current_pos":60}"#).unwrap();
+        assert_eq!(report.position, Some(60.0));
+        assert!(s.snapshot(unbound, |t| t == "shellyshutter/cuisine/command/cover:0")[0].configured);
+        assert!(
+            !s.snapshot(|_| true, unbound)[0].configured,
+            "liaison de mesure sans effet"
+        );
+    }
+
+    #[test]
+    fn shelly_covers_are_found_from_rpc_notifications() {
+        let s = service();
+        observe(
+            &s,
+            "volets/pro/events/rpc",
+            r#"{"src":"shellypro2cover-abc","dst":"volets/pro/events","method":"NotifyStatus",
+                "params":{"ts":1730000000.5,"cover:1":{"id":1,"state":"closing"},"input:0":{"id":0,"state":false}}}"#,
+        );
+        observe(
+            &s,
+            "volets/pro/events/rpc",
+            r#"{"method":"NotifyStatus","params":{"cover:1":{"id":1,"pos_control":false,"current_pos":null}}}"#,
+        );
+        let found = s.snapshot(unbound, unbound);
+        assert_eq!(found.len(), 1, "{found:?}");
+        let d = &found[0];
+        assert_eq!(d.name, "volets pro 2");
+        let shutter = d.shutter.as_ref().unwrap();
+        assert_eq!(shutter.state.as_deref(), Some("closing"));
+        assert_eq!(shutter.position, None);
+        assert!(!shutter.capabilities.position, "volet non calibré");
+        assert_eq!(
+            shutter.config.command_topic.as_deref(),
+            Some("volets/pro/command/cover:1")
+        );
+        assert_eq!(d.issues.len(), 2, "{:?}", d.issues);
+        assert!(d.issues[0].contains("Generic status update"), "{:?}", d.issues);
+
+        // Le statut générique arrive ensuite : le retour d'état est disponible.
+        observe(
+            &s,
+            "volets/pro/status/cover:1",
+            r#"{"id":1,"state":"closed","pos_control":false}"#,
+        );
+        let d = &s.snapshot(unbound, unbound)[0];
+        assert_eq!(d.issues.len(), 1, "{:?}", d.issues);
+        assert_eq!(d.shutter.as_ref().unwrap().state.as_deref(), Some("closed"));
     }
 
     #[test]
@@ -926,7 +1209,7 @@ mod tests {
         observe(&s, "shellies/shellyht-ABC123/sensor/humidity", "60");
         observe(&s, "shellies/shellyht-ABC123/sensor/battery", "250");
         observe(&s, "maison/volet/position", "50");
-        let found = s.snapshot(unbound);
+        let found = s.snapshot(unbound, unbound);
         assert_eq!(found.len(), 2, "{found:?}");
         let gen1 = found.iter().find(|d| d.source == Source::Topics).unwrap();
         assert_eq!(gen1.name, "shellyht ABC123");
@@ -950,7 +1233,7 @@ mod tests {
         for i in 0..MAX_DEVICES + 10 {
             observe(&s, &format!("capteurs/{i}/temperature"), "20");
         }
-        assert_eq!(s.snapshot(unbound).len(), MAX_DEVICES);
+        assert_eq!(s.snapshot(unbound, unbound).len(), MAX_DEVICES);
     }
 
     #[test]

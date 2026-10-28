@@ -221,12 +221,14 @@ Pièces et équipements › « Capteurs découverts » propose les capteurs rep�
 |---|---|---|
 | Annonces Home Assistant | `homeassistant/sensor/…/config`, retenues : Zigbee2MQTT (intégration Home Assistant activée), Tasmota (`SetOption19 1`), ESPHome, Shelly, rtl_433… | Topic d'état, champs JSON du modèle de valeur (`{{ value_json.temperature }}`…) ou valeur brute ; mesures regroupées par appareil |
 | Shelly Gen2 / Gen3 | `<préfixe>/status/temperature:0`, `humidity:0`, `devicepower:0`, `<préfixe>/events/rpc` | Préfixe avec sous-topics, décodage `auto` |
+| Volets Shelly Gen2 / Gen3 (Plus 2PM, 2PM Gen3, Pro Dual Cover…) | `<préfixe>/status/cover:0`, ou `cover:0` dans `<préfixe>/events/rpc` | Équipement `shutter` : commandes `open`, `close`, `stop`, `pos,<n>` sur `<préfixe>/command/cover:0`, retour d'état `status/cover:0` (champs `state` et `current_pos`), position en % si le volet est calibré |
 | JSON | Payload dont le décodage `auto` reconnaît des mesures (ex. `zigbee2mqtt/<appareil>`) | Topic exact, décodage `auto` |
 | Topics numériques | `<base>/temperature`, `<base>/humidity`… (dont Shelly Gen1 `shellies/<id>/sensor/…`) | Un topic par mesure, format `number` |
 
 - Les annonces Home Assistant et les capteurs Shelly Gen1 sont écoutés **en permanence** (Configuration › MQTT › « Découverte automatique des capteurs », préfixe réglable). Pour les autres, **« Rechercher (30 s) »** souscrit temporairement à `#` : les messages retenus arrivent aussitôt, les capteurs sur batterie peuvent n'émettre que toutes les quelques minutes. Sur un broker très actif, des messages peuvent être abandonnés pendant la recherche (file bornée).
 - Les mesures sans équivalent (qualité de lien, signal…) sont écartées ; les modèles de valeur calculés (`{{ value | float * 10 }}`) ou les unités inconnues sont signalés sans être proposés.
-- Un capteur dont un topic est déjà lié à un équipement est marqué « déjà configuré » ; « Ignorer » le retire des propositions (mémorisé en base).
+- Un volet Shelly ne publie son état que lorsqu'il change : actionnez-le pendant la recherche. Le retour d'état nécessite l'option « Generic status update over MQTT » du module (signalée si elle manque).
+- Un capteur dont un topic est déjà lié à un équipement est marqué « déjà configuré » (volets : topic de commande ou de retour d'état déjà utilisé) ; « Ignorer » le retire des propositions (mémorisé en base).
 
 ---
 

@@ -1072,6 +1072,15 @@ export interface ProposedBinding {
   kinds: string[];
 }
 
+/** Volet découvert (Shelly Gen2/Gen3), proposé avec sa configuration de commande. */
+export interface ProposedShutter {
+  capabilities: ShutterCapabilities;
+  config: ShutterConfig;
+  /** Dernier état rapporté par le module (`stopped`, `closing`, `calibrating`…). */
+  state: string | null;
+  position: number | null;
+}
+
 export interface DiscoveredDevice {
   key: string;
   source: DiscoverySource;
@@ -1079,6 +1088,8 @@ export interface DiscoveredDevice {
   model: string | null;
   manufacturer: string | null;
   bindings: ProposedBinding[];
+  /** Volet : créé sans liaison de mesure. */
+  shutter: ProposedShutter | null;
   samples: { kind: string; value: number; unit: string }[];
   issues: string[];
   first_seen: IsoDate;

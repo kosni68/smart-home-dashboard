@@ -475,6 +475,14 @@ impl DeviceRuntime {
         .filter(|t| !t.is_empty())
     }
 
+    fn command_topic(&self) -> Option<&str> {
+        match &self.controller {
+            Controller::Shutter { config, .. } => config.command_topic.as_deref(),
+            Controller::Switch(config) => config.command_topic.as_deref(),
+        }
+        .filter(|t| !t.is_empty())
+    }
+
     /// QoS, retain, délai de confirmation (s) et intervalle minimal (ms).
     fn delivery(&self) -> (u8, bool, u32, u64) {
         match &self.controller {
@@ -588,6 +596,16 @@ impl DeviceService {
             .filter(|d| d.enabled)
             .filter_map(|d| d.state_topic().map(str::to_string))
             .collect()
+    }
+
+    /// Un équipement commandable, même désactivé, utilise-t-il ce topic
+    /// (commande, ou retour d'état correspondant) ?
+    pub fn uses_topic(&self, topic: &str) -> bool {
+        self.devices
+            .read()
+            .expect("verrou équipements")
+            .iter()
+            .any(|d| d.command_topic() == Some(topic) || d.state_topic().is_some_and(|t| topic_matches(t, topic)))
     }
 
     pub fn state_of(&self, device_id: Uuid) -> Option<DeviceStateView> {

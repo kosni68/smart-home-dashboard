@@ -2,6 +2,7 @@ import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import { DiscoveryCard } from '@/features/devices/DiscoveryCard';
+import { emptyShutterConfig } from '@/features/devices/ShutterConfigForm';
 import type { DiscoveredDevice, DiscoveryResponse, Room } from '@/types/api';
 import { mockFetch, renderWithProviders } from './utils';
 
@@ -15,6 +16,7 @@ function discovered(overrides: Partial<DiscoveredDevice> = {}): DiscoveredDevice
     model: null,
     manufacturer: null,
     bindings: [{ topic: 'ShellyHTG3/garage', include_subtopics: true, decoder: { format: 'auto', kind: null }, kinds: ['humidity', 'temperature'] }],
+    shutter: null,
     samples: [{ kind: 'temperature', value: 12.5, unit: '°C' }],
     issues: [],
     first_seen: now,
@@ -78,6 +80,50 @@ describe('découverte des capteurs', () => {
     const post = fetch.mock.calls.find(([url]) => String(url).endsWith('/adopt'));
     expect(JSON.parse(String(post![1]!.body))).toEqual({ name: 'Capteur garage', room_id: 'r1' });
     expect(await screen.findByText('Capteur ajouté')).toBeInTheDocument();
+  });
+
+  it('ajoute un volet Shelly découvert', async () => {
+    const shutter = discovered({
+      key: 'aaaabbbbccccdddd',
+      name: 'shellyshutter cuisine',
+      bindings: [],
+      samples: [],
+      shutter: {
+        capabilities: { open: true, close: true, stop: true, position: true },
+        config: {
+          ...emptyShutterConfig,
+          command_topic: 'shellyshutter/cuisine/command/cover:0',
+          payloads: { open: 'open', close: 'close', stop: 'stop', position: 'pos,{{position}}' },
+          state_topic: 'shellyshutter/cuisine/status/cover:0',
+          state_path: 'state',
+          position_path: 'current_pos',
+        },
+        state: 'stopped',
+        position: 42,
+      },
+    });
+    const fetch = mockFetch({
+      'GET /discovery': response([shutter]),
+      'POST /discovery/aaaabbbbccccdddd/adopt': { id: 'd2', name: 'Volet cuisine', kind: 'shutter', room_id: null },
+    });
+    renderWithProviders(<DiscoveryCard rooms={rooms} />);
+    const row = (await screen.findByText('shellyshutter cuisine')).closest('li')!;
+    expect(within(row).getByText('Volet')).toBeInTheDocument();
+    expect(within(row).getByText('Arrêté')).toBeInTheDocument();
+    expect(within(row).getByText('Position 42 %')).toBeInTheDocument();
+    expect(within(row).getByText('shellyshutter/cuisine/command/cover:0')).toBeInTheDocument();
+    await userEvent.click(within(row).getByRole('button', { name: /Ajouter/ }));
+    const dialog = screen.getByRole('dialog');
+    expect(within(dialog).getByText('Ajouter le volet')).toBeInTheDocument();
+    expect(within(dialog).getByText('Commandes : ouvrir, fermer, arrêter, positionner (%)')).toBeInTheDocument();
+    const name = screen.getByLabelText('Nom');
+    await userEvent.clear(name);
+    await userEvent.type(name, 'Volet cuisine');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Ajouter' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    const post = fetch.mock.calls.find(([url]) => String(url).endsWith('/adopt'));
+    expect(JSON.parse(String(post![1]!.body))).toEqual({ name: 'Volet cuisine', room_id: null });
+    expect(await screen.findByText('Volet ajouté')).toBeInTheDocument();
   });
 
   it('ignore une proposition et lance une recherche', async () => {

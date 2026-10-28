@@ -11,7 +11,8 @@ import { Field, FormError, Input, Select } from '@/components/ui/form';
 import { useNow } from '@/hooks/useNow';
 import { useToast } from '@/hooks/useToast';
 import { formatReading, kindLabel } from '@/lib/format';
-import type { DiscoveredDevice, DiscoverySource, Room } from '@/types/api';
+import type { DiscoveredDevice, DiscoverySource, PhysicalState, ProposedShutter, Room } from '@/types/api';
+import { shutterStateLabels } from './ShutterConfigForm';
 
 const sourceLabels: Record<DiscoverySource, string> = {
   home_assistant: 'Annonce Home Assistant',
@@ -58,7 +59,7 @@ export function DiscoveryCard({ rooms }: { rooms: Room[] }) {
       <CardHeader
         title="Capteurs découverts"
         icon={<Radar className="size-4" aria-hidden />}
-        description="Annonces Home Assistant (Zigbee2MQTT, Tasmota, ESPHome…), Shelly et topics MQTT reconnus. Rien n'est ajouté sans votre accord."
+        description="Annonces Home Assistant (Zigbee2MQTT, Tasmota, ESPHome…), capteurs et volets Shelly, topics MQTT reconnus. Rien n'est ajouté sans votre accord."
         actions={
           <Button size="sm" onClick={() => scan.mutate()} loading={scan.isPending || remaining > 0}>
             {remaining > 0 ? `Recherche… ${remaining} s` : 'Rechercher (30 s)'}
@@ -72,7 +73,7 @@ export function DiscoveryCard({ rooms }: { rooms: Room[] }) {
         {discovery.error && <FormError message={errorMessage(discovery.error)} />}
         {data && list.length === 0 && (
           <p className="text-sm text-muted">
-            Aucun nouveau capteur. Les annonces Home Assistant sont détectées en permanence ; lancez une recherche pour repérer les autres capteurs (Shelly, JSON, topics numériques). Un capteur sur batterie peut n'émettre que toutes les quelques minutes.
+            Aucun nouveau capteur. Les annonces Home Assistant sont détectées en permanence ; lancez une recherche pour repérer les autres capteurs (Shelly, JSON, topics numériques). Un capteur sur batterie peut n'émettre que toutes les quelques minutes ; un volet Shelly publie son état quand il bouge : actionnez-le pendant la recherche.
           </p>
         )}
         {list.length > 0 && (
@@ -83,6 +84,7 @@ export function DiscoveryCard({ rooms }: { rooms: Room[] }) {
                   <p className="flex flex-wrap items-center gap-2 text-sm font-medium text-ink">
                     {d.name}
                     <Badge>{sourceLabels[d.source]}</Badge>
+                    {d.shutter && <Badge>Volet</Badge>}
                     {d.configured && <Badge tone="good">Déjà configuré</Badge>}
                     {d.ignored && <Badge tone="neutral">Ignoré</Badge>}
                   </p>
@@ -96,7 +98,14 @@ export function DiscoveryCard({ rooms }: { rooms: Room[] }) {
                         </span>
                       );
                     })}
+                    {d.shutter &&
+                      shutterFacts(d.shutter).map((fact) => (
+                        <span key={fact} className="rounded-md bg-surface-2 px-1.5 py-0.5">
+                          {fact}
+                        </span>
+                      ))}
                   </p>
+                  {d.shutter?.config.command_topic && <code className="truncate text-xs text-muted">{d.shutter.config.command_topic}</code>}
                   {d.bindings.map((b) => (
                     <code key={b.topic} className="truncate text-xs text-muted">
                       {b.topic}
@@ -110,7 +119,7 @@ export function DiscoveryCard({ rooms }: { rooms: Room[] }) {
                   ))}
                 </div>
                 <div className="flex shrink-0 gap-2">
-                  {!d.configured && d.bindings.length > 0 && (
+                  {!d.configured && (d.bindings.length > 0 || d.shutter) && (
                     <Button size="sm" variant="primary" onClick={() => setAdopting(d)}>
                       <Plus className="size-4" aria-hidden /> Ajouter
                     </Button>
@@ -140,16 +149,35 @@ function kindsOf(d: DiscoveredDevice): string[] {
   return [...new Set(d.bindings.flatMap((b) => b.kinds))].sort();
 }
 
+/** État et position rapportés par le volet. */
+function shutterFacts(s: ProposedShutter): string[] {
+  const facts: string[] = [];
+  if (s.state) facts.push(s.state === 'calibrating' ? 'En calibration' : (shutterStateLabels[s.state as PhysicalState] ?? s.state));
+  if (s.position !== null) facts.push(`Position ${formatReading({ kind: 'position', value: s.position, unit: '%' })}`);
+  return facts;
+}
+
+/** Commandes disponibles d'après les capacités proposées. */
+function shutterCommands(s: ProposedShutter): string {
+  const c = s.capabilities;
+  return [c.open && 'ouvrir', c.close && 'fermer', c.stop && 'arrêter', c.position && 'positionner (%)'].filter(Boolean).join(', ');
+}
+
 function AdoptDialog({ device, rooms, onClose }: { device: DiscoveredDevice; rooms: Room[]; onClose: () => void }) {
   const qc = useQueryClient();
   const { push } = useToast();
   const [name, setName] = useState(device.name);
   const [roomId, setRoomId] = useState<string | null>(null);
+  const shutter = device.shutter;
   const adopt = useMutation({
     mutationFn: () => api.adoptDiscovered(device.key, { name: name.trim(), room_id: roomId }),
     onSuccess: (created) => {
-      push({ title: 'Capteur ajouté', message: `« ${created.name} » est relié à ${device.bindings.length} topic(s) MQTT.`, tone: 'success' });
-      for (const k of [keys.discovery, keys.devices, keys.sensors, keys.bindings]) void qc.invalidateQueries({ queryKey: k });
+      push(
+        shutter
+          ? { title: 'Volet ajouté', message: `« ${created.name} » est commandé via ${shutter.config.command_topic}.`, tone: 'success' }
+          : { title: 'Capteur ajouté', message: `« ${created.name} » est relié à ${device.bindings.length} topic(s) MQTT.`, tone: 'success' },
+      );
+      for (const k of [keys.discovery, keys.devices, keys.sensors, keys.shutters, keys.bindings]) void qc.invalidateQueries({ queryKey: k });
       onClose();
     },
   });
@@ -158,8 +186,12 @@ function AdoptDialog({ device, rooms, onClose }: { device: DiscoveredDevice; roo
     <Dialog
       open
       onOpenChange={(o) => !o && onClose()}
-      title="Ajouter le capteur"
-      description="L'équipement et ses liaisons MQTT sont créés ; ils restent modifiables ensuite."
+      title={shutter ? 'Ajouter le volet' : 'Ajouter le capteur'}
+      description={
+        shutter
+          ? 'Le volet est créé avec les topics et payloads Shelly ; ils restent modifiables ensuite. Les commandes doivent être autorisées dans Configuration › Sécurité.'
+          : "L'équipement et ses liaisons MQTT sont créés ; ils restent modifiables ensuite."
+      }
       footer={
         <>
           <Button onClick={onClose}>Annuler</Button>
@@ -186,7 +218,7 @@ function AdoptDialog({ device, rooms, onClose }: { device: DiscoveredDevice; roo
           )}
         </Field>
         <div className="text-sm text-ink-2">
-          Mesures : {kindsOf(device).map(kindLabel).join(', ') || '—'}
+          {shutter ? `Commandes : ${shutterCommands(shutter)}` : `Mesures : ${kindsOf(device).map(kindLabel).join(', ') || '—'}`}
         </div>
         <FormError message={adopt.error && !error?.fields.length ? errorMessage(adopt.error) : null} />
       </div>

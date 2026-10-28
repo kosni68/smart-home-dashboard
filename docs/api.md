@@ -111,9 +111,9 @@ Base : `/api` (servie par le backend, relayée par nginx). Réponses JSON, dates
 | PUT / DELETE | `/mqtt/password` | 🛠 | `{password}` (chiffré) / retour à `MQTT_PASSWORD` |
 | POST | `/mqtt/test` | 🛠 | `{host?, port?, username?, password?}` → `{ok, message}` (réseaux autorisés uniquement) |
 | GET / DELETE | `/mqtt/diagnostics?topic=` | 🛠 | Derniers messages reçus (en mémoire) / vidage |
-| GET | `/discovery` | 🛠 | `{auto_discovery, scan_ends_at, devices}` : capteurs découverts (`key`, `source` ∈ `home_assistant, shelly, json, topics`, `name`, `model`, `manufacturer`, `bindings` proposées, `samples`, `issues`, `configured`, `ignored`) |
+| GET | `/discovery` | 🛠 | `{auto_discovery, scan_ends_at, devices}` : capteurs et volets découverts (`key`, `source` ∈ `home_assistant, shelly, json, topics`, `name`, `model`, `manufacturer`, `bindings` proposées, `shutter` (volet Shelly : `capabilities`, `config`, `state`, `position`, sinon `null`), `samples`, `issues`, `configured`, `ignored`) |
 | POST | `/discovery/scan` | 🛠 | Souscrit `#` pendant 30 s → 202 `{ends_at}` ; 503 si le broker n'est pas connecté |
-| POST | `/discovery/{key}/adopt` | 🛠 | `{name, room_id?}` → 201 équipement `sensor` créé avec les liaisons proposées ; 409 si déjà configuré |
+| POST | `/discovery/{key}/adopt` | 🛠 | `{name, room_id?}` → 201 équipement `sensor` créé avec les liaisons proposées, ou `shutter` avec la configuration de commande proposée ; 409 si déjà configuré |
 | PUT | `/discovery/{key}/ignored` | 🛠 | `{ignored}` : écarte une proposition (ou la rétablit), mémorisé en base |
 | GET | `/network/scan` | 🛠 | `{scan, suggestions, allowed_networks, max_hosts, ports}` : dernier scan en mémoire (`target`, `state` ∈ `running, done, cancelled`, `total`, `scanned`, `ping` (ping utilisable), `hosts` : `{ip, hostname, latency_ms, open_ports, http_title, http_server, hint, known}`, nom et page web complétés après le sondage des ports) et réseaux proposés |
 | POST / DELETE | `/network/scan` | 🛠 | `{target}` (adresse, réseau CIDR ou intervalle `192.168.1.10-50`, 1 024 adresses au plus, toutes dans `ALLOWED_NETWORKS`) → 202, scan en tâche de fond (ping ICMP sans privilège, puis ports TCP) ; 409 si un scan est en cours / interruption |
