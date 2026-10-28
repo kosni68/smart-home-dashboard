@@ -762,6 +762,123 @@ async fn shutter_commands_are_protected_and_confirmed(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn shutter_group_commands_report_each_shutter(pool: PgPool) {
+    let app = setup(pool).await;
+    let admin = app.admin().await;
+    let viewer = app.viewer().await;
+    let mut ids = Vec::new();
+    for (name, topic, stop) in [
+        ("Volet bureau", "test/bureau/set", true),
+        ("Volet cuisine", "test/cuisine/set", false),
+        ("Volet salon", "test/salon/set", true),
+    ] {
+        let (s, device, _) = app
+            .call(
+                Method::POST,
+                "/api/devices",
+                Some(&admin),
+                Some(json!({
+                    "name": name, "kind": "shutter", "enabled": name != "Volet salon",
+                    "capabilities": {"open": true, "close": true, "stop": stop, "position": true},
+                    "config": {
+                        "command_topic": topic,
+                        "payloads": {"open": "OPEN", "close": "CLOSE", "stop": "STOP", "position": "pos,{{position}}"}
+                    }
+                })),
+            )
+            .await;
+        assert_eq!(s, StatusCode::CREATED, "{device}");
+        ids.push(device["id"].as_str().unwrap().to_string());
+    }
+
+    let (s, _, _) = app
+        .call(
+            Method::POST,
+            "/api/shutters/commands",
+            Some(&viewer),
+            Some(json!({"command": "stop"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "commande groupée refusée aux lecteurs");
+    let (s, _, _) = app
+        .call(
+            Method::POST,
+            "/api/shutters/commands",
+            Some(&admin),
+            Some(json!({"command": "stop"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "commandes désactivées par défaut");
+    assert!(app.publisher.published.lock().unwrap().is_empty());
+
+    app.call(
+        Method::PUT,
+        "/api/settings/security",
+        Some(&admin),
+        Some(json!({"device_commands_enabled": true})),
+    )
+    .await;
+
+    // Tous les volets activés : le refus de l'un n'empêche pas les autres envois.
+    let (s, body, _) = app
+        .call(
+            Method::POST,
+            "/api/shutters/commands",
+            Some(&admin),
+            Some(json!({"command": "stop"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{body}");
+    let results = body["results"].as_array().unwrap();
+    assert_eq!(results.len(), 2, "volet désactivé exclu : {body}");
+    assert_eq!(results[0]["name"], "Volet bureau");
+    assert_eq!(results[0]["record"]["status"], "unconfirmable");
+    assert!(results[0]["error"].is_null());
+    assert_eq!(results[1]["name"], "Volet cuisine");
+    assert!(results[1]["record"].is_null());
+    assert!(results[1]["error"].as_str().unwrap().contains("capacité"), "{body}");
+    assert_eq!(
+        app.publisher.published.lock().unwrap().as_slice(),
+        &[("test/bureau/set".to_string(), "STOP".to_string())]
+    );
+
+    // Sélection explicite : positionnement des seuls volets désignés.
+    let (s, body, _) = app
+        .call(
+            Method::POST,
+            "/api/shutters/commands",
+            Some(&admin),
+            Some(json!({"command": "set_position", "value": 40, "device_ids": [ids[1]]})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(body["results"][0]["record"]["value"], 40.0);
+    assert_eq!(
+        app.publisher.published.lock().unwrap().last().unwrap(),
+        &("test/cuisine/set".to_string(), "pos,40".to_string())
+    );
+
+    let (s, body, _) = app
+        .call(
+            Method::POST,
+            "/api/shutters/commands",
+            Some(&admin),
+            Some(json!({"command": "open", "device_ids": [Uuid::new_v4()]})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "volet inconnu : {body}");
+    let (s, _, _) = app
+        .call(
+            Method::POST,
+            "/api/shutters/commands",
+            Some(&admin),
+            Some(json!({"command": "on"})),
+        )
+        .await;
+    assert!(s.is_client_error(), "commande de prise refusée");
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn automations_are_validated_and_emergency_stop_blocks_commands(pool: PgPool) {
     let app = setup(pool).await;
     let admin = app.admin().await;

@@ -79,6 +79,7 @@ Base : `/api` (servie par le backend, relayée par nginx). Réponses JSON, dates
 | GET | `/energy/summary` | 👁 | Puissances, énergies du jour, autoconsommation (si calculable), coût (`cost` ou `cost_reason`), prévision photovoltaïque (`pv_forecast`) |
 | GET | `/energy/history?role=pv_energy_total&period=day\|month\|year` | 👁 | Énergie par période (Wh) |
 | GET | `/shutters` | 👁 | Volets : capacités, configuration manquante, état rapporté, dernière commande |
+| POST | `/shutters/commands` | 🛠 | Commande groupée `{command, value?, device_ids?}` → 202 `{results}` ; `command` ∈ `open, close, stop, set_position` ; `device_ids` absent : tous les volets activés (liste vide ou volet inconnu : 422) ; un résultat par volet, dans l'ordre des noms : `{device_id, name, record, error}` (`record` : commande enregistrée, `null` si refusée — capacité absente, volet désactivé, commande trop rapprochée… — avec la raison dans `error`) ; un refus n'interrompt pas les envois suivants ; 403 si l'envoi de commandes est désactivé |
 | GET | `/switches` | 👁 | Prises et interrupteurs : configuration manquante, état rapporté (`state.on`), dernière commande |
 | GET | `/devices/{id}/commands` | 👁 | Historique des commandes |
 | POST | `/devices/{id}/commands` | 🛠 | `{command, value?}` → 202 ; volets : `open\|close\|stop\|set_position` ; prises : `on\|off\|toggle` (`toggle` est résolu d'après l'état rapporté, 409 s'il est inconnu) ; statut `sent` (en attente de confirmation), `unconfirmable` (pas de retour d'état), puis `confirmed` ou `timeout` |

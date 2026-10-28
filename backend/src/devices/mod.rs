@@ -437,6 +437,17 @@ impl From<SwitchCommand> for DeviceCommand {
     }
 }
 
+/// Issue d'une commande groupée pour un volet.
+#[derive(Debug, Clone, Serialize)]
+pub struct GroupCommandResult {
+    pub device_id: Uuid,
+    pub name: String,
+    /// Commande enregistrée (absente si elle a été refusée avant l'envoi).
+    pub record: Option<CommandRecord>,
+    /// Raison du refus ou de l'échec de l'envoi.
+    pub error: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct DeviceStateView {
     pub device_id: Uuid,
@@ -766,6 +777,70 @@ impl DeviceService {
             return Err(AppError::Unavailable(format!("commande non transmise : {e}")));
         }
         Ok(record)
+    }
+
+    /// Commande plusieurs volets à la suite (`device_ids` absent : tous les
+    /// volets activés). Chaque volet garde ses propres protections ; un refus
+    /// n'interrompt pas les envois suivants.
+    pub async fn send_shutter_group(
+        &self,
+        app: &AppState,
+        cmd: ShutterCommand,
+        value: Option<f64>,
+        device_ids: Option<&[Uuid]>,
+        source: &str,
+    ) -> AppResult<Vec<GroupCommandResult>> {
+        if !app.settings.get().security.device_commands_enabled {
+            return Err(AppError::Forbidden(
+                "l'envoi de commandes aux équipements est désactivé (Configuration > Sécurité)".into(),
+            ));
+        }
+        let shutters: Vec<(Uuid, String, bool)> = self
+            .devices
+            .read()
+            .expect("verrou équipements")
+            .iter()
+            .filter(|d| matches!(d.controller, Controller::Shutter { .. }))
+            .map(|d| (d.id, d.name.clone(), d.enabled))
+            .collect();
+        let targets: Vec<(Uuid, String)> = match device_ids {
+            Some(ids) => {
+                if ids.is_empty() {
+                    return Err(AppError::field("device_ids", "au moins un volet attendu"));
+                }
+                if let Some(unknown) = ids.iter().find(|id| !shutters.iter().any(|(s, _, _)| s == *id)) {
+                    return Err(AppError::field("device_ids", format!("volet introuvable : {unknown}")));
+                }
+                shutters
+                    .into_iter()
+                    .filter(|(id, _, _)| ids.contains(id))
+                    .map(|(id, name, _)| (id, name))
+                    .collect()
+            }
+            None => shutters
+                .into_iter()
+                .filter(|(_, _, enabled)| *enabled)
+                .map(|(id, name, _)| (id, name))
+                .collect(),
+        };
+        if targets.is_empty() {
+            return Err(AppError::Conflict("aucun volet activé à commander".into()));
+        }
+        let mut results = Vec::with_capacity(targets.len());
+        for (device_id, name) in targets {
+            let outcome = self.send_command(app, device_id, cmd.into(), value, source).await;
+            let (record, error) = match outcome {
+                Ok(record) => (Some(record), None),
+                Err(e) => (None, Some(e.to_string())),
+            };
+            results.push(GroupCommandResult {
+                device_id,
+                name,
+                record,
+                error,
+            });
+        }
+        Ok(results)
     }
 
     /// Traite un éventuel message de retour d'état (volet, prise).

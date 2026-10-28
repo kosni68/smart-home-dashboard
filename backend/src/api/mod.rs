@@ -93,6 +93,7 @@ pub fn router(state: AppState) -> Router {
         .route("/energy/summary", get(data_routes::energy_summary))
         .route("/energy/history", get(data_routes::energy_history))
         .route("/shutters", get(data_routes::shutters))
+        .route("/shutters/commands", post(data_routes::send_shutter_group_command))
         .route("/switches", get(data_routes::switches))
         .route(
             "/devices/{id}/commands",
