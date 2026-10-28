@@ -1,5 +1,6 @@
 //! Types de mesures connus : unité canonique, libellé et plage plausible.
 //! Les types personnalisés sont acceptés (nom en snake_case) sans plage.
+//! Les états binaires (`smoke`) valent 1 quand ils sont actifs, 0 sinon.
 
 use serde::Serialize;
 
@@ -32,6 +33,7 @@ pub const KNOWN_KINDS: &[KindInfo] = &[
     k("voltage", "Tension", "V", 0.0, 1_000.0),
     k("current", "Courant", "A", -1_000.0, 1_000.0),
     k("position", "Position", "%", 0.0, 100.0),
+    k("smoke", "Fumée", "", 0.0, 1.0),
     k("power", "Puissance", "W", -1_000_000.0, 1_000_000.0),
     k("energy", "Énergie", "Wh", 0.0, 1e12),
     k("pv_power", "Puissance photovoltaïque", "W", 0.0, 1_000_000.0),
@@ -158,6 +160,8 @@ mod tests {
         assert!(validate_value("temperature", 250.0, None, None).is_err());
         assert!(validate_value("humidity", -1.0, None, None).is_err());
         assert!(validate_value("temperature", 21.0, Some(25.0), None).is_err());
+        assert!(validate_value("smoke", 1.0, None, None).is_ok());
+        assert!(validate_value("smoke", 2.0, None, None).is_err());
         assert!(validate_value("custom", f64::NAN, None, None).is_err());
     }
 

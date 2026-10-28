@@ -242,6 +242,9 @@ pub async fn delete_binding(
 pub struct PreviewInput {
     pub decoder: DecoderConfig,
     pub payload: String,
+    /// Topic du message d'exemple (statuts Shelly `…/status/smoke:0`).
+    #[serde(default)]
+    pub topic: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -261,7 +264,7 @@ pub async fn preview_decoder(Admin(_): Admin, ApiJson(input): ApiJson<PreviewInp
     let bytes = input.payload.as_bytes();
     let config_errors = decoder::validate_config(&input.decoder);
     let (outcome, error) = if config_errors.is_empty() {
-        match decoder::decode(&input.decoder, bytes) {
+        match decoder::decode(&input.decoder, &input.topic, bytes) {
             Ok(o) => (Some(o), None),
             Err(e) => (None, Some(e.0)),
         }

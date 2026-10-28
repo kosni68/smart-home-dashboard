@@ -8,6 +8,10 @@
 //! Les règles à seuil acceptent une hystérésis : une alerte active ne se
 //! résout qu'une fois la valeur revenue au-delà du seuil augmenté de cette
 //! marge, ce qui évite les alternances déclenchement/résolution autour du seuil.
+//!
+//! L'alarme de fumée (`smoke_alarm`) suit le dernier état rapporté par le
+//! détecteur, quelle que soit son ancienneté : seul un retour explicite à la
+//! normale la résout, pas le silence du détecteur.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -35,12 +39,13 @@ use crate::{
     storage::{describe_db_error, persister::PersistStatsView},
 };
 
-pub const ALERT_KINDS: [&str; 9] = [
+pub const ALERT_KINDS: [&str; 10] = [
     "sensor_stale",
     "temperature_low",
     "temperature_high",
     "measurement_low",
     "measurement_high",
+    "smoke_alarm",
     "camera_down",
     "mqtt_down",
     "storage_error",
@@ -209,7 +214,10 @@ pub fn validate_rule(input: &AlertRuleInput) -> AppResult<()> {
         }
     }
     v.check(
-        input.device_id.is_none() || is_temperature || is_measurement || input.kind == "sensor_stale",
+        input.device_id.is_none()
+            || is_temperature
+            || is_measurement
+            || matches!(input.kind.as_str(), "sensor_stale" | "smoke_alarm"),
         "device_id",
         "ce type d'alerte ne concerne pas un capteur",
     );
@@ -510,6 +518,29 @@ pub fn evaluate(rules: &[AlertRule], snap: &Snapshot) -> Vec<Candidate> {
                         )
                     };
                     out.push(mk(suffix, "sensor", Some(s.device_id), None, message, Some(v)));
+                }
+            }
+            "smoke_alarm" => {
+                for s in sensors {
+                    let Some(r) = s.readings.iter().find(|r| r.reading.kind == "smoke") else {
+                        continue;
+                    };
+                    if r.reading.value < 0.5 {
+                        continue;
+                    }
+                    let silent = if r.freshness == crate::sensors::Freshness::Fresh {
+                        String::new()
+                    } else {
+                        format!(" — détecteur muet depuis {}", format_duration(r.age_seconds))
+                    };
+                    out.push(mk(
+                        s.device_id.to_string(),
+                        "sensor",
+                        Some(s.device_id),
+                        None,
+                        format!("Fumée détectée — {}{silent}", sensor_label(s)),
+                        Some(r.reading.value),
+                    ));
                 }
             }
             "camera_down" => {
@@ -856,6 +887,7 @@ pub async fn run_alert_evaluator(app: AppState, shutdown: CancellationToken) {
     loop {
         tokio::select! {
             _ = interval.tick() => {}
+            _ = app.alert_check.notified() => {}
             _ = shutdown.cancelled() => return,
         }
         let loaded = async {
@@ -1063,6 +1095,36 @@ mod tests {
     }
 
     #[test]
+    fn smoke_alarm_follows_the_last_reported_state() {
+        let now = Utc::now();
+        let rules = vec![rule("smoke_alarm", None, 0)];
+        let detector = |value: f64, freshness: Freshness| {
+            let mut s = sensor(SensorHealth::Ok, None, now);
+            s.name = "Détecteur cuisine".into();
+            s.room_name = Some("Cuisine".into());
+            let mut r = reading("smoke", value, "", now);
+            r.freshness = freshness;
+            r.age_seconds = 7200;
+            s.readings = vec![r, reading("battery", 80.0, "%", now)];
+            s
+        };
+        let c = evaluate(&rules, &snapshot(vec![detector(1.0, Freshness::Fresh)]));
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].message, "Fumée détectée — « Détecteur cuisine » (Cuisine)");
+        assert_eq!(c[0].value, Some(1.0));
+        assert!(evaluate(&rules, &snapshot(vec![detector(0.0, Freshness::Fresh)])).is_empty());
+        // Détecteur devenu muet en pleine alarme : l'alerte n'est pas résolue.
+        let c = evaluate(&rules, &snapshot(vec![detector(1.0, Freshness::Offline)]));
+        assert_eq!(c.len(), 1);
+        assert!(c[0].message.ends_with("détecteur muet depuis 2 h"), "{}", c[0].message);
+        // Capteur sans détection de fumée ou règle limitée à un autre capteur.
+        assert!(evaluate(&rules, &snapshot(vec![sensor(SensorHealth::Ok, Some(20.0), now)])).is_empty());
+        let mut other = rules[0].clone();
+        other.device_id = Some(Uuid::new_v4());
+        assert!(evaluate(&[other], &snapshot(vec![detector(1.0, Freshness::Fresh)])).is_empty());
+    }
+
+    #[test]
     fn stale_and_silent_sensors() {
         let now = Utc::now();
         let rules = vec![rule("sensor_stale", None, 0)];
@@ -1140,6 +1202,24 @@ mod tests {
             ..base.clone()
         };
         assert!(validate_rule(&battery).is_ok());
+        let smoke = AlertRuleInput {
+            kind: "smoke_alarm".into(),
+            device_id: Some(Uuid::new_v4()),
+            threshold: None,
+            hysteresis: None,
+            delay_seconds: 0,
+            severity: "critical".into(),
+            ..base.clone()
+        };
+        assert!(validate_rule(&smoke).is_ok());
+        assert!(
+            validate_rule(&AlertRuleInput {
+                threshold: Some(1.0),
+                ..smoke
+            })
+            .is_err(),
+            "pas de seuil pour l'alarme de fumée"
+        );
         for invalid in [
             AlertRuleInput {
                 measurement_kind: None,

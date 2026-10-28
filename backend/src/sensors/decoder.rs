@@ -5,7 +5,10 @@
 //! - `json` : un ou plusieurs champs extraits par chemin (`params.temperature:0.tC`) ;
 //! - `auto` : détection **stricte** — un nombre seul n'est accepté que si un type
 //!   de mesure est configuré, et seules des clés JSON non ambiguës sont
-//!   reconnues (`temperature`, `humidity`, `tC`, `rh`, formats Shelly Gen2/Gen3) ;
+//!   reconnues (`temperature`, `humidity`, `tC`, `rh`, formats Shelly Gen2/Gen3,
+//!   dont l'alarme du détecteur de fumée `smoke:0.alarm`) ; le statut publié
+//!   sur `<préfixe>/status/<composant>` est rattaché à son composant d'après
+//!   le topic (`status/smoke:0` et `status/flood:0` ont le même contenu) ;
 //! - `ignore` : messages visibles en diagnostic uniquement.
 //!
 //! Un message dont l'interprétation est ambiguë ne produit aucune mesure.
@@ -146,9 +149,13 @@ const AUTO_RULES: &[(&str, &[&str])] = &[
     ),
 ];
 
+/// États binaires reconnus par le mode `auto` (`true` → 1, `false` → 0).
+const AUTO_STATE_RULES: &[(&str, &[&str])] = &[("smoke", &["params.smoke:0.alarm", "smoke:0.alarm"])];
+
 const AUTO_TIMESTAMP_PATHS: &[&str] = &["params.ts", "ts", "timestamp", "time"];
 
-pub fn decode(config: &DecoderConfig, payload: &[u8]) -> Result<DecodeOutcome, DecodeError> {
+/// Décode un message ; le topic ne sert qu'au mode `auto` (statuts Shelly).
+pub fn decode(config: &DecoderConfig, topic: &str, payload: &[u8]) -> Result<DecodeOutcome, DecodeError> {
     match config {
         DecoderConfig::Ignore => Ok(DecodeOutcome::ignored("liaison configurée pour ignorer les messages")),
         DecoderConfig::Number {
@@ -168,8 +175,20 @@ pub fn decode(config: &DecoderConfig, payload: &[u8]) -> Result<DecodeOutcome, D
             Ok(DecodeOutcome::values(vec![value]))
         }
         DecoderConfig::Json { fields, timestamp_path } => decode_json(fields, timestamp_path.as_deref(), payload),
-        DecoderConfig::Auto { kind } => decode_auto(kind.as_deref(), payload),
+        DecoderConfig::Auto { kind } => decode_auto(kind.as_deref(), topic, payload),
     }
+}
+
+/// Composant d'un statut Shelly Gen2/Gen3 : `<préfixe>/status/smoke:0` → `smoke:0`.
+fn shelly_status_component(topic: &str) -> Option<&str> {
+    let (head, component) = topic.rsplit_once('/')?;
+    let (name, id) = component.split_once(':')?;
+    let status = head == "status" || head.ends_with("/status");
+    (status && !name.is_empty() && !id.is_empty() && id.chars().all(|c| c.is_ascii_digit())).then_some(component)
+}
+
+fn state_value(value: &Value) -> Option<f64> {
+    value.as_bool().map(f64::from)
 }
 
 fn decode_json(
@@ -227,7 +246,7 @@ fn decode_json(
     })
 }
 
-fn decode_auto(kind: Option<&str>, payload: &[u8]) -> Result<DecodeOutcome, DecodeError> {
+fn decode_auto(kind: Option<&str>, topic: &str, payload: &[u8]) -> Result<DecodeOutcome, DecodeError> {
     let Ok(text) = std::str::from_utf8(payload) else {
         return Ok(DecodeOutcome::ignored("payload binaire non interprétable"));
     };
@@ -248,18 +267,28 @@ fn decode_auto(kind: Option<&str>, payload: &[u8]) -> Result<DecodeOutcome, Deco
     let Ok(json) = serde_json::from_str::<Value>(text) else {
         return Ok(DecodeOutcome::ignored("texte non interprétable automatiquement"));
     };
-    if !json.is_object() {
+    let Value::Object(mut map) = json else {
         return Ok(DecodeOutcome::ignored(
             "valeur JSON non numérique (booléen, texte ou tableau)",
         ));
+    };
+    // Statut d'un composant (`…/status/smoke:0`) : également lisible sous son
+    // nom, comme dans les notifications `events/rpc`.
+    if let Some(component) = shelly_status_component(topic).filter(|c| !map.contains_key(*c)) {
+        let status = Value::Object(map.clone());
+        map.insert(component.to_string(), status);
     }
+    let json = Value::Object(map);
 
     let mut values = Vec::new();
     let mut problems = Vec::new();
-    for (kind, paths) in AUTO_RULES {
+    type Extract = fn(&Value) -> Option<f64>;
+    let numeric = AUTO_RULES.iter().map(|rule| (rule, Value::as_f64 as Extract));
+    let states = AUTO_STATE_RULES.iter().map(|rule| (rule, state_value as Extract));
+    for (&(kind, paths), extract) in numeric.chain(states) {
         let found: Vec<(&str, f64)> = paths
             .iter()
-            .filter_map(|p| lookup_path(&json, p).and_then(Value::as_f64).map(|x| (*p, x)))
+            .filter_map(|p| lookup_path(&json, p).and_then(extract).map(|x| (*p, x)))
             .collect();
         let Some(&(path, first)) = found.first() else { continue };
         if found.iter().any(|(_, x)| (x - first).abs() > 1e-9) {
@@ -666,7 +695,7 @@ mod tests {
             min: None,
             max: None,
         };
-        let out = decode(&cfg, b" 21.7\n").unwrap();
+        let out = decode(&cfg, "", b" 21.7\n").unwrap();
         assert_eq!(out.values.len(), 1);
         assert_eq!(out.values[0].value, 21.7);
         assert_eq!(out.values[0].unit, "°C");
@@ -682,9 +711,9 @@ mod tests {
             min: None,
             max: None,
         };
-        assert!(decode(&cfg, br#"{"temperature":21.7}"#).is_err());
-        assert!(decode(&cfg, b"NaN").is_err());
-        assert!(decode(&cfg, b"21,7").is_err());
+        assert!(decode(&cfg, "", br#"{"temperature":21.7}"#).is_err());
+        assert!(decode(&cfg, "", b"NaN").is_err());
+        assert!(decode(&cfg, "", b"21,7").is_err());
     }
 
     #[test]
@@ -697,7 +726,7 @@ mod tests {
             min: None,
             max: None,
         };
-        let out = decode(&cfg, b"2500").unwrap();
+        let out = decode(&cfg, "", b"2500").unwrap();
         assert!((out.values[0].value - 2500.0).abs() < 1e-9);
         assert_eq!(out.values[0].unit, "W");
     }
@@ -729,7 +758,7 @@ mod tests {
             ],
             timestamp_path: None,
         };
-        let out = decode(&cfg, br#"{"temperature":21.7,"humidity":48}"#).unwrap();
+        let out = decode(&cfg, "", br#"{"temperature":21.7,"humidity":48}"#).unwrap();
         assert_eq!(out.values.len(), 2);
         assert_eq!(out.values[1].kind, "humidity");
         assert_eq!(out.values[1].value, 48.0);
@@ -750,9 +779,9 @@ mod tests {
             }],
             timestamp_path: None,
         };
-        let e = decode(&cfg, br#"{"params":{}}"#).unwrap_err();
+        let e = decode(&cfg, "", br#"{"params":{}}"#).unwrap_err();
         assert!(e.0.contains("absent"));
-        assert!(decode(&cfg, b"pas du json").is_err());
+        assert!(decode(&cfg, "", b"pas du json").is_err());
     }
 
     #[test]
@@ -782,7 +811,7 @@ mod tests {
             ],
             timestamp_path: None,
         };
-        let out = decode(&cfg, br#"{"t":20.5}"#).unwrap();
+        let out = decode(&cfg, "", br#"{"t":20.5}"#).unwrap();
         assert_eq!(out.values.len(), 1);
         assert_eq!(out.warnings.len(), 1);
     }
@@ -802,34 +831,75 @@ mod tests {
             }],
             timestamp_path: Some("ts".into()),
         };
-        let out = decode(&cfg, br#"{"v":19.0,"ts":1761555600}"#).unwrap();
+        let out = decode(&cfg, "", br#"{"v":19.0,"ts":1761555600}"#).unwrap();
         assert_eq!(out.payload_timestamp.unwrap().timestamp(), 1_761_555_600);
     }
 
     #[test]
     fn auto_mode_refuses_ambiguous_bare_numbers() {
-        let out = decode(&auto(None), b"21.7").unwrap();
+        let out = decode(&auto(None), "", b"21.7").unwrap();
         assert!(out.values.is_empty());
         assert!(out.ignored_reason.unwrap().contains("ambiguë"));
-        let out = decode(&auto(Some("temperature")), b"21.7").unwrap();
+        let out = decode(&auto(Some("temperature")), "", b"21.7").unwrap();
         assert_eq!(out.values[0].value, 21.7);
     }
 
     #[test]
     fn auto_mode_reads_generic_json() {
-        let out = decode(&auto(None), br#"{"temperature":21.7,"humidity":48}"#).unwrap();
+        let out = decode(&auto(None), "", br#"{"temperature":21.7,"humidity":48}"#).unwrap();
         let kinds: Vec<&str> = out.values.iter().map(|v| v.kind.as_str()).collect();
         assert_eq!(kinds, vec!["temperature", "humidity"]);
     }
 
     #[test]
     fn auto_mode_reads_shelly_component_status() {
-        let out = decode(&auto(None), br#"{"id":0,"tC":21.6,"tF":70.9}"#).unwrap();
+        let out = decode(
+            &auto(None),
+            "ShellyHTG3/salon/status/temperature:0",
+            br#"{"id":0,"tC":21.6,"tF":70.9}"#,
+        )
+        .unwrap();
         assert_eq!(out.values.len(), 1);
         assert_eq!(out.values[0].kind, "temperature");
         assert_eq!(out.values[0].value, 21.6);
-        let out = decode(&auto(None), br#"{"id":0,"rh":52.3}"#).unwrap();
+        assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+        let out = decode(&auto(None), "", br#"{"id":0,"rh":52.3}"#).unwrap();
         assert_eq!(out.values[0].kind, "humidity");
+    }
+
+    #[test]
+    fn auto_mode_reads_shelly_smoke_alarm() {
+        let status = br#"{"id":0,"alarm":true,"mute":false}"#;
+        let out = decode(&auto(None), "detecteurs/cuisine/status/smoke:0", status).unwrap();
+        assert_eq!(out.values.len(), 1);
+        assert_eq!((out.values[0].kind.as_str(), out.values[0].value), ("smoke", 1.0));
+        assert_eq!(out.values[0].unit, "");
+        // Même contenu pour un détecteur de fuite d'eau : le topic tranche.
+        let out = decode(&auto(None), "detecteurs/cave/status/flood:0", status).unwrap();
+        assert!(out.values.is_empty());
+        let out = decode(&auto(None), "", status).unwrap();
+        assert!(out.values.is_empty(), "composant inconnu sans topic");
+
+        let notification = json!({
+            "src": "shellyplussmoke-441793cc9d30", "dst": "detecteurs/cuisine/events", "method": "NotifyStatus",
+            "params": {"ts": 1761555600.5, "smoke:0": {"id": 0, "alarm": false}}
+        });
+        let out = decode(
+            &auto(None),
+            "detecteurs/cuisine/events/rpc",
+            notification.to_string().as_bytes(),
+        )
+        .unwrap();
+        assert_eq!((out.values[0].kind.as_str(), out.values[0].value), ("smoke", 0.0));
+        assert_eq!(out.payload_timestamp.unwrap().timestamp(), 1_761_555_600);
+        // Notification de mise en sourdine seule : pas d'état d'alarme.
+        let muted = br#"{"method":"NotifyStatus","params":{"smoke:0":{"id":0,"mute":true}}}"#;
+        assert!(
+            decode(&auto(None), "detecteurs/cuisine/events/rpc", muted)
+                .unwrap()
+                .values
+                .is_empty()
+        );
     }
 
     #[test]
@@ -843,21 +913,21 @@ mod tests {
                 "devicepower:0": {"id": 0, "battery": {"V": 5.9, "percent": 96}}
             }
         });
-        let out = decode(&auto(None), payload.to_string().as_bytes()).unwrap();
+        let out = decode(&auto(None), "", payload.to_string().as_bytes()).unwrap();
         assert_eq!(out.values.len(), 3);
         assert_eq!(out.payload_timestamp.unwrap().timestamp(), 1_761_555_600);
     }
 
     #[test]
     fn auto_mode_rejects_contradictory_values() {
-        let err = decode(&auto(None), br#"{"temperature":21.0,"tC":25.0}"#).unwrap_err();
+        let err = decode(&auto(None), "", br#"{"temperature":21.0,"tC":25.0}"#).unwrap_err();
         assert!(err.0.contains("contradictoires"));
     }
 
     #[test]
     fn auto_mode_ignores_unknown_shapes() {
         for payload in [&b"true"[..], b"online", br#"{"foo":1}"#, b"", br#"[1,2]"#] {
-            let out = decode(&auto(None), payload).unwrap();
+            let out = decode(&auto(None), "", payload).unwrap();
             assert!(out.values.is_empty());
             assert!(out.ignored_reason.is_some());
         }
@@ -865,7 +935,7 @@ mod tests {
 
     #[test]
     fn auto_mode_flags_out_of_range_values() {
-        assert!(decode(&auto(None), br#"{"temperature":500}"#).is_err());
+        assert!(decode(&auto(None), "", br#"{"temperature":500}"#).is_err());
     }
 
     #[test]

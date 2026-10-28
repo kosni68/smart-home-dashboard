@@ -69,7 +69,7 @@ pub async fn process_message(state: &AppState, msg: InboundMessage) {
                 continue;
             }
         };
-        match decoder::decode(decoder, &msg.payload) {
+        match decoder::decode(decoder, &msg.topic, &msg.payload) {
             Ok(outcome) if outcome.values.is_empty() => {
                 let reason = outcome.ignored_reason.unwrap_or_else(|| "aucune valeur".into());
                 state.sensors.record_ignored(binding.id, &reason);
@@ -113,6 +113,10 @@ pub async fn process_message(state: &AppState, msg: InboundMessage) {
                             received_at: reading.received_at,
                         });
                     if update.stored {
+                        // Alarme de fumée : alertes évaluées sans attendre le cycle suivant.
+                        if reading.kind == "smoke" {
+                            state.alert_check.notify_one();
+                        }
                         state.hub.publish(
                             "measurement",
                             &MeasurementMessage {
