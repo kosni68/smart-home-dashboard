@@ -1117,6 +1117,8 @@ export interface NetworkScan {
   finished_at: IsoDate | null;
   total: number;
   scanned: number;
+  /** Ping utilisable (sinon, détection par ports TCP uniquement). */
+  ping: boolean;
   hosts: ScannedHost[];
 }
 

@@ -128,8 +128,8 @@ export function NetworkPage() {
               )}
               <p className="text-xs text-muted">
                 Réseau (192.168.1.0/24), intervalle (192.168.1.10-50) ou adresse seule : {data.max_hosts} adresses au plus, dans les réseaux autorisés (
-                {data.allowed_networks.join(', ') || 'aucun'}). Détection TCP sur {data.ports.length} ports courants : un appareil qui ne répond sur aucun d'eux
-                (téléphone en veille, pare-feu) n'apparaît pas, et les adresses MAC ne sont pas visibles depuis le conteneur.
+                {data.allowed_networks.join(', ') || 'aucun'}). Détection par ping puis sur {data.ports.length} ports TCP courants : un appareil qui ignore le ping
+                et tous ces ports (téléphone en veille, pare-feu) n'apparaît pas, et les adresses MAC ne sont pas visibles depuis le conteneur.
               </p>
               <FormError message={start.error && !fieldError ? errorMessage(start.error) : null} />
             </CardBody>
@@ -140,7 +140,7 @@ export function NetworkPage() {
             <EmptyState
               icon={<Radar className="size-6" aria-hidden />}
               title="Aucun scan lancé"
-              description="Choisissez un réseau puis lancez le scan. Comptez environ 25 secondes pour un réseau /24 ; les appareils s'affichent au fur et à mesure."
+              description="Choisissez un réseau puis lancez le scan. Les appareils qui répondent au ping s'affichent en quelques secondes ; l'analyse complète d'un réseau /24 dure environ 30 secondes."
             />
           )}
         </>
@@ -195,6 +195,11 @@ function ScanResults({ scan, filter, onFilter }: { scan: NetworkScan; filter: st
           >
             <div className="h-full rounded-full bg-accent transition-[width]" style={{ width: `${percent}%` }} />
           </div>
+        )}
+        {!scan.ping && (
+          <p className="text-xs text-warning">
+            Ping indisponible sur ce serveur : seuls les appareils qui ont un port ouvert parmi ceux testés sont détectés.
+          </p>
         )}
       </div>
       {scan.hosts.length > 0 && (

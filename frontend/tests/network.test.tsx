@@ -25,7 +25,7 @@ function host(overrides: Partial<ScannedHost> = {}): ScannedHost {
 }
 
 function scan(overrides: Partial<NetworkScan> = {}): NetworkScan {
-  return { target: '192.168.1.0/24', state: 'done', started_at: now, finished_at: now, total: 254, scanned: 254, hosts: [], ...overrides };
+  return { target: '192.168.1.0/24', state: 'done', started_at: now, finished_at: now, total: 254, scanned: 254, ping: true, hosts: [], ...overrides };
 }
 
 function response(overrides: Partial<NetworkScanResponse> = {}): NetworkScanResponse {
@@ -110,6 +110,20 @@ describe('scanner réseau', () => {
     await userEvent.type(screen.getByLabelText('Filtrer les appareils'), 'rtsp');
     expect(screen.getByText('192.168.1.196')).toBeInTheDocument();
     expect(screen.queryByText('192.168.1.254')).not.toBeInTheDocument();
+    expect(screen.queryByText(/Ping indisponible/)).not.toBeInTheDocument();
+  });
+
+  it('prévient quand le ping est indisponible et liste les appareils sans port ouvert', async () => {
+    mockFetch({
+      'GET /network/scan': response({
+        scan: scan({ ping: false, hosts: [host({ ip: '192.168.1.180', hostname: null, http_title: null, hint: null, known: null, open_ports: [] })] }),
+      }),
+    });
+    renderWithProviders(<NetworkPage />);
+    expect(await screen.findByText(/Ping indisponible sur ce serveur/)).toBeInTheDocument();
+    const phone = screen.getByText('192.168.1.180').closest('li')!;
+    expect(within(phone).getByText('Aucun port ouvert parmi ceux testés')).toBeInTheDocument();
+    expect(within(phone).queryByRole('link', { name: /Ouvrir/ })).not.toBeInTheDocument();
   });
 
   it('signale une plage refusée sous le champ', async () => {

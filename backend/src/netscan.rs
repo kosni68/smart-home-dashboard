@@ -1,15 +1,17 @@
 //! Scanner d'adresses IP du réseau local.
 //!
-//! Le backend tourne dans un réseau Docker « bridge » : ni ARP (adresses MAC)
-//! ni ping ICMP fiable. Un hôte est donc détecté en TCP : il est actif dès
-//! qu'un des ports sondés accepte la connexion ou la refuse (RST). Un appareil
-//! qui ignore tous ces ports (pare-feu, téléphone en veille) reste invisible.
-//! Toutes les adresses sondées doivent appartenir aux réseaux autorisés
-//! (`ALLOWED_NETWORKS`), vérifiés par l'appelant.
+//! Le backend tourne dans un réseau Docker « bridge » : pas d'ARP (adresses
+//! MAC). Un hôte est actif s'il répond au ping (socket ICMP sans privilège,
+//! permise dans les conteneurs) ou si l'un des ports sondés accepte la
+//! connexion ou la refuse (RST). Un appareil qui ignore le ping et tous ces
+//! ports (pare-feu, téléphone en veille) reste invisible. Toutes les adresses
+//! sondées doivent appartenir aux réseaux autorisés (`ALLOWED_NETWORKS`),
+//! vérifiés par l'appelant.
 
 use std::{
+    collections::{HashMap, HashSet},
     io,
-    net::{IpAddr, Ipv4Addr},
+    net::{IpAddr, Ipv4Addr, SocketAddr},
     pin::pin,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -19,12 +21,25 @@ use chrono::{DateTime, Utc};
 use futures_util::{StreamExt, future::join_all, stream};
 use ipnet::{IpNet, Ipv4Net};
 use serde::Serialize;
-use tokio::{net::TcpStream, sync::Semaphore};
+use tokio::{
+    net::{TcpStream, UdpSocket},
+    sync::Semaphore,
+};
 use tokio_util::sync::CancellationToken;
 
 /// Nombre maximal d'adresses par scan (un /22).
 pub const MAX_HOSTS: usize = 1024;
+/// Délai des sondes TCP vers une adresse qui n'a pas répondu au ping.
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(1000);
+/// Délai des sondes TCP vers un appareil qui a répondu au ping : sous Docker
+/// Desktop, le relais Windows ne transmet un refus qu'après environ 2 s.
+const ALIVE_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+/// Envois de ping par tour, au plus (adresses restées muettes).
+const PING_ROUNDS: usize = 2;
+/// Attente des réponses après le dernier envoi d'un tour.
+const PING_WAIT: Duration = Duration::from_secs(1);
+/// Envois successifs avant une courte pause.
+const PING_BATCH: usize = 32;
 /// Connexions TCP simultanées, tous hôtes confondus.
 const MAX_CONNECTIONS: usize = 256;
 const HOST_CONCURRENCY: usize = 64;
@@ -50,6 +65,8 @@ pub const PORTS: &[(u16, &str)] = &[
     (3389, "Bureau à distance"),
     (5000, "UPnP / DSM"),
     (5900, "VNC"),
+    (6053, "ESPHome"),
+    (6668, "Tuya"),
     (7000, "AirPlay"),
     (8008, "Google Cast"),
     (8080, "HTTP"),
@@ -147,7 +164,7 @@ pub struct Host {
     pub ip: Ipv4Addr,
     /// Nom obtenu par résolution DNS inverse (souvent fourni par la box).
     pub hostname: Option<String>,
-    /// Temps de la réponse TCP la plus rapide.
+    /// Temps de réponse au ping, à défaut de la réponse TCP la plus rapide.
     pub latency_ms: f64,
     pub open_ports: Vec<OpenPort>,
     /// Titre de la page web de l'appareil.
@@ -158,6 +175,32 @@ pub struct Host {
     pub hint: Option<&'static str>,
     /// Appareil déjà configuré dans le tableau de bord (renseigné à la lecture).
     pub known: Option<String>,
+}
+
+impl Host {
+    fn new(ip: Ipv4Addr, latency: Duration, open_ports: Vec<OpenPort>) -> Self {
+        let mut host = Self {
+            ip,
+            hostname: None,
+            latency_ms: (latency.as_secs_f64() * 10_000.0).round() / 10.0,
+            open_ports: Vec::new(),
+            http_title: None,
+            http_server: None,
+            hint: None,
+            known: None,
+        };
+        host.set_ports(open_ports);
+        host
+    }
+
+    fn ports(&self) -> Vec<u16> {
+        self.open_ports.iter().map(|p| p.port).collect()
+    }
+
+    fn set_ports(&mut self, open_ports: Vec<OpenPort>) {
+        self.open_ports = open_ports;
+        self.hint = device_hint(&self.ports(), "");
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -176,6 +219,8 @@ pub struct ScanView {
     pub finished_at: Option<DateTime<Utc>>,
     pub total: usize,
     pub scanned: usize,
+    /// Ping utilisable (sinon, détection par ports TCP uniquement).
+    pub ping: bool,
     /// Hôtes actifs, triés par adresse.
     pub hosts: Vec<Host>,
 }
@@ -184,6 +229,7 @@ struct Progress {
     state: ScanState,
     finished_at: Option<DateTime<Utc>>,
     scanned: usize,
+    ping: bool,
     hosts: Vec<Host>,
 }
 
@@ -211,6 +257,7 @@ impl Scan {
             finished_at: p.finished_at,
             total: self.total,
             scanned: p.scanned,
+            ping: p.ping,
             hosts,
         }
     }
@@ -251,6 +298,7 @@ impl NetScanService {
                 state: ScanState::Running,
                 finished_at: None,
                 scanned: 0,
+                ping: true,
                 hosts: Vec::new(),
             }),
         });
@@ -271,30 +319,59 @@ impl NetScanService {
     }
 }
 
-/// Sonde chaque adresse ; les hôtes actifs sont publiés au fil de l'eau, puis
-/// complétés (nom, page web) une fois toutes les sondes terminées : les
-/// connexions en attente vers des adresses inoccupées ralentissent sinon les
-/// réponses des petits modules.
+/// Déroulement, les hôtes actifs étant publiés au fil de l'eau : ping de
+/// toutes les adresses, ports TCP des appareils qui ont répondu, puis des
+/// autres adresses (appareils qui ignorent le ping), enfin nom et page web.
+/// Les phases se suivent : sous Docker Desktop, les connexions en attente vers
+/// des adresses inoccupées engorgent le relais réseau et feraient manquer les
+/// réponses des appareils actifs.
 pub async fn run(scan: Arc<Scan>, addrs: Vec<Ipv4Addr>) {
+    let pinged = match ping_sweep(&addrs, &scan.cancel).await {
+        Ok(pinged) => pinged,
+        Err(e) => {
+            tracing::warn!(error = %e, "ping indisponible : détection par ports TCP uniquement");
+            scan.lock().ping = false;
+            HashMap::new()
+        }
+    };
+    scan.lock()
+        .hosts
+        .extend(pinged.iter().map(|(&ip, &rtt)| Host::new(ip, rtt, Vec::new())));
+    let (alive, silent): (Vec<Ipv4Addr>, Vec<Ipv4Addr>) = addrs.into_iter().partition(|ip| pinged.contains_key(ip));
     let permits = Semaphore::new(MAX_CONNECTIONS);
+    probe_phase(&scan, alive, ALIVE_CONNECT_TIMEOUT, &permits).await;
+    probe_phase(&scan, silent, CONNECT_TIMEOUT, &permits).await;
+    describe_phase(&scan).await;
+    scan.finish(if scan.cancel.is_cancelled() {
+        ScanState::Cancelled
+    } else {
+        ScanState::Done
+    });
+}
+
+/// Ports TCP de chaque adresse : une adresse qui accepte ou refuse une
+/// connexion est active.
+async fn probe_phase(scan: &Scan, ips: Vec<Ipv4Addr>, timeout: Duration, permits: &Semaphore) {
     let mut probes = pin!(
-        stream::iter(addrs)
-            .map(|ip| probe_host(ip, &permits))
+        stream::iter(ips)
+            .map(|ip| async move { (ip, probe_ports(ip, timeout, permits).await) })
             .buffer_unordered(HOST_CONCURRENCY)
             .take_until(scan.cancel.cancelled())
     );
-    while let Some(host) = probes.next().await {
+    while let Some((ip, (latency, open_ports))) = probes.next().await {
         let mut p = scan.lock();
         p.scanned += 1;
-        p.hosts.extend(host);
+        if let Some(host) = p.hosts.iter_mut().find(|h| h.ip == ip) {
+            host.set_ports(open_ports);
+        } else if let Some(latency) = latency {
+            p.hosts.push(Host::new(ip, latency, open_ports));
+        }
     }
+}
 
-    let found: Vec<(Ipv4Addr, Vec<u16>)> = scan
-        .lock()
-        .hosts
-        .iter()
-        .map(|h| (h.ip, h.open_ports.iter().map(|p| p.port).collect()))
-        .collect();
+/// Nom et page web des appareils trouvés.
+async fn describe_phase(scan: &Scan) {
+    let found: Vec<(Ipv4Addr, Vec<u16>)> = scan.lock().hosts.iter().map(|h| (h.ip, h.ports())).collect();
     let web = web_client();
     let web = web.as_ref();
     let mut details = pin!(
@@ -320,11 +397,99 @@ pub async fn run(scan: Arc<Scan>, addrs: Vec<Ipv4Addr>) {
             host.http_server = page.server;
         }
     }
-    scan.finish(if scan.cancel.is_cancelled() {
-        ScanState::Cancelled
-    } else {
-        ScanState::Done
-    });
+}
+
+/// Balayage ICMP : délai de réponse de chaque adresse qui répond au ping.
+/// Socket « datagramme » sans privilège, permise dans les conteneurs Docker
+/// (`net.ipv4.ping_group_range`) ; erreur si le système la refuse.
+async fn ping_sweep(addrs: &[Ipv4Addr], cancel: &CancellationToken) -> io::Result<HashMap<Ipv4Addr, Duration>> {
+    let socket = icmp_socket()?;
+    let targets: HashSet<Ipv4Addr> = addrs.iter().copied().collect();
+    let base = Instant::now();
+    let micros = || base.elapsed().as_micros() as u64;
+    let mut alive = HashMap::new();
+    for _ in 0..PING_ROUNDS {
+        let pending: Vec<Ipv4Addr> = addrs.iter().filter(|ip| !alive.contains_key(*ip)).copied().collect();
+        if pending.is_empty() || cancel.is_cancelled() {
+            break;
+        }
+        let send = async {
+            for (i, ip) in pending.iter().enumerate() {
+                // Échec d'envoi (réseau inaccessible…) : adresse simplement absente.
+                let _ = socket.send_to(&echo_request(i as u16, micros()), (*ip, 0)).await;
+                if i % PING_BATCH == PING_BATCH - 1 {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            }
+            tokio::time::sleep(PING_WAIT).await;
+        };
+        let receive = async {
+            let mut buf = [0u8; 256];
+            while alive.len() < targets.len() {
+                let Ok((len, SocketAddr::V4(from))) = socket.recv_from(&mut buf).await else {
+                    continue;
+                };
+                let rtt = echo_reply_rtt(&buf[..len], micros()).filter(|_| targets.contains(from.ip()));
+                if let Some(rtt) = rtt {
+                    alive.entry(*from.ip()).or_insert(rtt);
+                }
+            }
+        };
+        tokio::select! {
+            _ = send => {}
+            _ = receive => {}
+            _ = cancel.cancelled() => {}
+        }
+    }
+    Ok(alive)
+}
+
+fn icmp_socket() -> io::Result<UdpSocket> {
+    let socket = socket2::Socket::new(
+        socket2::Domain::IPV4,
+        socket2::Type::DGRAM,
+        Some(socket2::Protocol::ICMPV4),
+    )?;
+    socket.set_nonblocking(true)?;
+    // Manipulée comme une socket UDP : envoi et réception de datagrammes.
+    UdpSocket::from_std(socket.into())
+}
+
+/// Demande d'écho ICMP portant l'instant d'envoi (µs) ; le noyau remplace
+/// l'identifiant et recalcule la somme de contrôle.
+fn echo_request(seq: u16, sent_us: u64) -> [u8; 16] {
+    let mut packet = [0u8; 16];
+    packet[0] = 8;
+    packet[6..8].copy_from_slice(&seq.to_be_bytes());
+    packet[8..16].copy_from_slice(&sent_us.to_be_bytes());
+    let sum = icmp_checksum(&packet);
+    packet[2..4].copy_from_slice(&sum.to_be_bytes());
+    packet
+}
+
+fn icmp_checksum(data: &[u8]) -> u16 {
+    let mut sum: u32 = data
+        .chunks(2)
+        .map(|c| u32::from(u16::from_be_bytes([c[0], c.get(1).copied().unwrap_or(0)])))
+        .sum();
+    while sum >> 16 != 0 {
+        sum = (sum & 0xffff) + (sum >> 16);
+    }
+    !(sum as u16)
+}
+
+/// Délai d'une réponse d'écho d'après l'instant d'envoi qu'elle renvoie. L'en-tête
+/// IP, présent sur certains systèmes, est ignoré.
+fn echo_reply_rtt(packet: &[u8], now_us: u64) -> Option<Duration> {
+    let packet = match packet.first() {
+        Some(b) if b >> 4 == 4 => packet.get(usize::from(b & 0x0f) * 4..)?,
+        _ => packet,
+    };
+    if packet.len() < 16 || packet[0] != 0 {
+        return None;
+    }
+    let sent = u64::from_be_bytes(packet[8..16].try_into().ok()?);
+    Some(Duration::from_micros(now_us.checked_sub(sent)?))
 }
 
 enum PortProbe {
@@ -333,44 +498,35 @@ enum PortProbe {
     Silent,
 }
 
-async fn probe_port(ip: Ipv4Addr, port: u16, permits: &Semaphore) -> PortProbe {
+async fn probe_port(ip: Ipv4Addr, port: u16, timeout: Duration, permits: &Semaphore) -> PortProbe {
     let Ok(_permit) = permits.acquire().await else {
         return PortProbe::Silent;
     };
     let start = Instant::now();
-    match tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect((ip, port))).await {
+    match tokio::time::timeout(timeout, TcpStream::connect((ip, port))).await {
         Ok(Ok(_)) => PortProbe::Open(start.elapsed()),
         Ok(Err(e)) if e.kind() == io::ErrorKind::ConnectionRefused => PortProbe::Refused(start.elapsed()),
         _ => PortProbe::Silent,
     }
 }
 
-async fn probe_host(ip: Ipv4Addr, permits: &Semaphore) -> Option<Host> {
-    let probes = join_all(PORTS.iter().map(|&(port, _)| probe_port(ip, port, permits))).await;
+/// Ports ouverts et délai de la réponse la plus rapide (`None` : aucune).
+async fn probe_ports(ip: Ipv4Addr, timeout: Duration, permits: &Semaphore) -> (Option<Duration>, Vec<OpenPort>) {
+    let probes = join_all(PORTS.iter().map(|&(port, _)| probe_port(ip, port, timeout, permits))).await;
     let latency = probes
         .iter()
         .filter_map(|p| match p {
             PortProbe::Open(d) | PortProbe::Refused(d) => Some(*d),
             PortProbe::Silent => None,
         })
-        .min()?;
-    let open_ports: Vec<OpenPort> = PORTS
+        .min();
+    let open_ports = PORTS
         .iter()
         .zip(&probes)
         .filter(|(_, p)| matches!(p, PortProbe::Open(_)))
         .map(|(&(port, service), _)| OpenPort { port, service })
         .collect();
-    let ports: Vec<u16> = open_ports.iter().map(|p| p.port).collect();
-    Some(Host {
-        ip,
-        hostname: None,
-        latency_ms: (latency.as_secs_f64() * 10_000.0).round() / 10.0,
-        hint: device_hint(&ports, ""),
-        open_ports,
-        http_title: None,
-        http_server: None,
-        known: None,
-    })
+    (latency, open_ports)
 }
 
 /// Nom DNS et page web d'un hôte actif.
@@ -471,6 +627,13 @@ pub fn device_hint(ports: &[u16], web: &str) -> Option<&'static str> {
     } else if has(53) {
         // Avant le RTSP : les box diffusent aussi la télévision.
         "Box ou routeur"
+    } else if has(6053) {
+        "Module ESPHome"
+    } else if has(6668) {
+        "Module Tuya"
+    } else if has(3389) {
+        // Avant le RTSP : un PC peut aussi relayer des flux vidéo.
+        "PC Windows"
     } else if has(554) {
         "Caméra ou enregistreur"
     } else if has(62078) {
@@ -483,8 +646,6 @@ pub fn device_hint(ports: &[u16], web: &str) -> Option<&'static str> {
         "Enceinte Sonos"
     } else if has(445) && has(5000) {
         "NAS"
-    } else if has(3389) {
-        "PC Windows"
     } else if has(7000) {
         "Appareil Apple"
     } else if has(445) || has(139) {
@@ -584,6 +745,44 @@ mod tests {
         assert_eq!(device_hint(&[80], "Shelly Switch Mongoose/6.18"), Some("Module Shelly"));
         assert_eq!(device_hint(&[80], "ShellyHTTP/1.0.0"), Some("Module Shelly"));
         assert_eq!(device_hint(&[80], "GoAhead-http"), None);
+        assert_eq!(device_hint(&[80, 6053], ""), Some("Module ESPHome"));
+        assert_eq!(device_hint(&[6668], ""), Some("Module Tuya"));
+        assert_eq!(device_hint(&[139, 443, 445, 554, 3389], ""), Some("PC Windows"));
+    }
+
+    #[test]
+    fn builds_echo_requests_and_reads_replies() {
+        let request = echo_request(7, 1_000);
+        assert_eq!(request[0], 8);
+        assert_eq!(icmp_checksum(&request), 0, "somme de contrôle incluse");
+        assert_eq!(&request[6..8], &[0, 7]);
+
+        let mut reply = request;
+        reply[0] = 0;
+        assert_eq!(echo_reply_rtt(&reply, 2_500), Some(Duration::from_micros(1_500)));
+        // Avec l'en-tête IPv4 (20 octets) renvoyé par certains systèmes.
+        let mut with_ip = vec![0x45u8];
+        with_ip.extend([0u8; 19]);
+        with_ip.extend(reply);
+        assert_eq!(echo_reply_rtt(&with_ip, 2_500), Some(Duration::from_micros(1_500)));
+
+        assert_eq!(echo_reply_rtt(&request, 2_500), None, "demande, pas réponse");
+        assert_eq!(echo_reply_rtt(&reply[..10], 2_500), None);
+        assert_eq!(echo_reply_rtt(&reply, 500), None, "horodatage futur");
+    }
+
+    #[tokio::test]
+    async fn ping_sweep_finds_loopback() {
+        if let Err(e) = icmp_socket() {
+            eprintln!("ping indisponible sur cette machine, test ignoré : {e}");
+            return;
+        }
+        let silent = Ipv4Addr::new(192, 0, 2, 1);
+        let alive = ping_sweep(&[Ipv4Addr::LOCALHOST, silent], &CancellationToken::new())
+            .await
+            .unwrap();
+        assert!(alive.contains_key(&Ipv4Addr::LOCALHOST), "{alive:?}");
+        assert!(!alive.contains_key(&silent));
     }
 
     #[tokio::test]
@@ -624,7 +823,7 @@ mod tests {
         let scan = service.begin("127.0.0.1".into(), 1, CancellationToken::new()).unwrap();
         assert!(service.begin("127.0.0.1".into(), 1, CancellationToken::new()).is_none());
         // Aucun port sondé n'écoute en général : la boucle locale répond
-        // tout de même par un refus de connexion.
+        // tout de même au ping ou par un refus de connexion.
         run(scan.clone(), vec![Ipv4Addr::LOCALHOST]).await;
         let view = scan.view();
         assert_eq!(view.state, ScanState::Done);
