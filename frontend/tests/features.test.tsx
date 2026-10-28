@@ -46,7 +46,7 @@ describe('minimums et maximums', () => {
 
 describe('aération', () => {
   const report: ComfortReport = {
-    settings: { temperature_min: 19, temperature_max: 24, humidity_min: 35, humidity_max: 60 },
+    settings: { temperature_min: 19, temperature_max: 24, humidity_min: 35, humidity_max: 60, night_start: '20:00', night_end: '07:00' },
     outdoor: { source: 'sensor', air: { temperature: 3, humidity: 90, absolute_humidity: 5.4, dew_point: 1.5 }, raining: false, wind_gusts: null },
     rooms: [
       {

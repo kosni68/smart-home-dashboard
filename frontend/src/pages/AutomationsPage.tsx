@@ -14,10 +14,12 @@ import { ConfirmDialog, Dialog } from '@/components/ui/dialog';
 import { Field, FormError, Input, Select } from '@/components/ui/form';
 import { Switch } from '@/components/ui/switch';
 import { describeTrigger, parsePhoto, photoValue } from '@/features/automations/scenario';
+import { commandLabels, scenarioCommands } from '@/features/devices/commands';
 import { cameraEventLabels, detectionLabels, needsDetection } from '@/features/cameras/Detection';
+import { houseModeOrder, houseModes } from '@/features/house/HouseMode';
 import { useAuth } from '@/hooks/useAuth';
 import { useToast } from '@/hooks/useToast';
-import type { Action, AutomationInput, AutomationRule, AutomationRun, CameraEvent, CompareOp, Condition, Detection, Device, Trigger } from '@/types/api';
+import type { Action, AutomationInput, AutomationRule, AutomationRun, CameraEvent, CompareOp, Condition, Detection, Device, DeviceCommand, HouseMode, Trigger } from '@/types/api';
 
 const runLabels: Record<AutomationRun['status'], { label: string; tone: 'good' | 'warning' | 'critical' | 'neutral' }> = {
   success: { label: 'Succès', tone: 'good' },
@@ -195,6 +197,7 @@ const actionLabels: Record<Action['type'], string> = {
   device_command: 'commande d’équipement',
   delay: 'délai',
   record_camera: 'enregistrement vidéo',
+  set_house_mode: 'mode de la maison',
 };
 
 const ops: CompareOp[] = ['<', '<=', '>', '>='];
@@ -236,7 +239,7 @@ function RuleDialog({ rule, devices, onClose }: { rule: AutomationRule | null; d
   const def = form.definition;
   const setDef = (patch: Partial<typeof def>) => setForm({ ...form, definition: { ...def, ...patch } });
   const sensors = devices.filter((d) => d.kind !== 'shutter');
-  const shutters = devices.filter((d) => d.kind === 'shutter');
+  const commandables = devices.filter((d) => scenarioCommands[d.kind]);
   const cameras = useQuery({ queryKey: keys.cameras, queryFn: api.cameras }).data ?? [];
   const error = save.error instanceof ApiError ? save.error : null;
 
@@ -254,7 +257,9 @@ function RuleDialog({ rule, devices, onClose }: { rule: AutomationRule | null; d
               ? detecting[0]
                 ? { type, camera_id: detecting[0].id, event: 'motion' }
                 : { type, camera_id: cameras[0]?.id ?? null, event: 'offline' }
-              : { type, kind: null };
+              : type === 'house_mode'
+                ? { type, mode: 'away' }
+                : { type, kind: null };
     // Mouvement : notifications espacées de 5 minutes par défaut.
     const interval = type === 'camera' && !rule ? 300 : form.min_interval_seconds;
     setForm({ ...form, min_interval_seconds: interval, definition: { ...def, trigger: t } });
@@ -273,7 +278,7 @@ function RuleDialog({ rule, devices, onClose }: { rule: AutomationRule | null; d
       wide
       onOpenChange={(o) => !o && onClose()}
       title={rule ? `Modifier « ${rule.name} »` : 'Nouveau scénario'}
-      description="Un scénario n'est activé qu'après validation complète. Les commandes physiques sont bloquées pendant un arrêt d'urgence."
+      description="Un scénario n'est activé qu'après validation complète. Les commandes physiques (volets, prises) sont bloquées pendant un arrêt d'urgence."
       footer={
         <>
           <Button onClick={() => validate.mutate()} loading={validate.isPending}>
@@ -309,7 +314,25 @@ function RuleDialog({ rule, devices, onClose }: { rule: AutomationRule | null; d
             <option value="camera" disabled={cameras.length === 0}>
               Événement caméra (mouvement, personne, connexion)
             </option>
+            <option value="house_mode">Changement de mode de la maison</option>
           </Select>
+          {def.trigger.type === 'house_mode' && (
+            <div className="flex flex-col gap-2">
+              <Select
+                aria-label="Nouveau mode"
+                value={def.trigger.mode ?? ''}
+                onChange={(e) => setDef({ trigger: { type: 'house_mode', mode: (e.target.value || null) as HouseMode | null } })}
+              >
+                <option value="">Vers n'importe quel mode</option>
+                {houseModeOrder.map((m) => (
+                  <option key={m} value={m}>
+                    Passage en mode « {houseModes[m].label} »
+                  </option>
+                ))}
+              </Select>
+              <p className="text-xs text-ink-2">Déclenché par un changement fait depuis l'interface ; un changement fait par un scénario ne déclenche pas d'autre scénario.</p>
+            </div>
+          )}
           {def.trigger.type === 'camera' && (
             <div className="flex flex-col gap-2">
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -395,6 +418,28 @@ function RuleDialog({ rule, devices, onClose }: { rule: AutomationRule | null; d
                     options={cameraOptions(c.detection)}
                     onChange={(v) => setDef({ conditions: def.conditions.map((x, j) => (j === i ? v : x)) })}
                   />
+                ) : c.type === 'house_mode' ? (
+                  <fieldset className="flex flex-wrap items-center gap-x-4 gap-y-2">
+                    <legend className="sr-only">Modes de la maison acceptés</legend>
+                    <span className="text-sm text-ink-2">Mode de la maison :</span>
+                    {houseModeOrder.map((m) => (
+                      <label key={m} className="inline-flex items-center gap-1.5 text-sm text-ink">
+                        <input
+                          type="checkbox"
+                          className="size-4 accent-accent"
+                          checked={c.modes.includes(m)}
+                          onChange={(e) =>
+                            setDef({
+                              conditions: def.conditions.map((x, j) =>
+                                j === i ? { ...c, modes: e.target.checked ? houseModeOrder.filter((o) => o === m || c.modes.includes(o)) : c.modes.filter((o) => o !== m) } : x,
+                              ),
+                            })
+                          }
+                        />
+                        {houseModes[m].label}
+                      </label>
+                    ))}
+                  </fieldset>
                 ) : (
                   <p className="text-sm text-ink-2">Capteur à jour</p>
                 )}
@@ -426,6 +471,7 @@ function RuleDialog({ rule, devices, onClose }: { rule: AutomationRule | null; d
                 + Activité caméra
               </Button>
             )}
+            <Button size="sm" onClick={() => setDef({ conditions: [...def.conditions, { type: 'house_mode', modes: ['away', 'vacation'] }] })}>+ Mode de la maison</Button>
           </div>
         </fieldset>
 
@@ -462,17 +508,27 @@ function RuleDialog({ rule, devices, onClose }: { rule: AutomationRule | null; d
                   {a.type === 'delay' && <Input aria-label="Délai (s)" type="number" min={1} max={3600} value={a.seconds} onChange={(e) => update({ seconds: Number(e.target.value) })} />}
                   {a.type === 'device_command' && (
                     <div className="grid grid-cols-2 gap-2">
-                      <Select aria-label="Volet" value={a.device_id} onChange={(e) => update({ device_id: e.target.value })}>
-                        {shutters.map((s) => (
-                          <option key={s.id} value={s.id}>
-                            {s.name}
+                      <Select
+                        aria-label="Équipement"
+                        value={a.device_id}
+                        onChange={(e) => {
+                          const kind = devices.find((d) => d.id === e.target.value)?.kind;
+                          const allowed = (kind && scenarioCommands[kind]) || [];
+                          update({ device_id: e.target.value, command: allowed.includes(a.command) ? a.command : allowed[1] ?? allowed[0] });
+                        }}
+                      >
+                        {commandables.map((d) => (
+                          <option key={d.id} value={d.id}>
+                            {d.name}
                           </option>
                         ))}
                       </Select>
-                      <Select aria-label="Commande" value={a.command} onChange={(e) => update({ command: e.target.value as 'open' })}>
-                        <option value="open">Ouvrir</option>
-                        <option value="close">Fermer</option>
-                        <option value="stop">Arrêter</option>
+                      <Select aria-label="Commande" value={a.command} onChange={(e) => update({ command: e.target.value as DeviceCommand })}>
+                        {(scenarioCommands[devices.find((d) => d.id === a.device_id)?.kind ?? 'shutter'] ?? []).map((c) => (
+                          <option key={c} value={c}>
+                            {commandLabels[c]}
+                          </option>
+                        ))}
                       </Select>
                     </div>
                   )}
@@ -496,6 +552,15 @@ function RuleDialog({ rule, devices, onClose }: { rule: AutomationRule | null; d
                       />
                     </div>
                   )}
+                  {a.type === 'set_house_mode' && (
+                    <Select aria-label="Mode à appliquer" value={a.mode} onChange={(e) => update({ mode: e.target.value as HouseMode })}>
+                      {houseModeOrder.map((m) => (
+                        <option key={m} value={m}>
+                          {houseModes[m].label}
+                        </option>
+                      ))}
+                    </Select>
+                  )}
                 </div>
                 <Button size="icon" variant="ghost" aria-label="Retirer l'action" onClick={() => setDef({ actions: def.actions.filter((_, j) => j !== i) })}>
                   <Trash2 className="size-4" />
@@ -507,9 +572,14 @@ function RuleDialog({ rule, devices, onClose }: { rule: AutomationRule | null; d
             <Button size="sm" onClick={() => setDef({ actions: [...def.actions, { type: 'notify', severity: 'warning', message: '' }] })}>+ Notification</Button>
             <Button size="sm" onClick={() => setDef({ actions: [...def.actions, { type: 'log_event', message: '' }] })}>+ Journal</Button>
             <Button size="sm" onClick={() => setDef({ actions: [...def.actions, { type: 'delay', seconds: 60 }] })}>+ Délai</Button>
-            {shutters[0] && (
-              <Button size="sm" onClick={() => setDef({ actions: [...def.actions, { type: 'device_command', device_id: shutters[0]!.id, command: 'close' }] })}>
-                + Commande de volet
+            {commandables[0] && (
+              <Button
+                size="sm"
+                onClick={() =>
+                  setDef({ actions: [...def.actions, { type: 'device_command', device_id: commandables[0]!.id, command: commandables[0]!.kind === 'switch' ? 'off' : 'close' }] })
+                }
+              >
+                + Commande d’équipement
               </Button>
             )}
             {cameras[0] && (
@@ -517,6 +587,7 @@ function RuleDialog({ rule, devices, onClose }: { rule: AutomationRule | null; d
                 + Enregistrer la caméra
               </Button>
             )}
+            <Button size="sm" onClick={() => setDef({ actions: [...def.actions, { type: 'set_house_mode', mode: 'away' }] })}>+ Changer de mode</Button>
           </div>
         </fieldset>
         {validation && <p className="rounded-lg bg-surface-2 p-2 text-sm text-ink">{validation}</p>}

@@ -8,10 +8,12 @@ import {
   LayoutDashboard,
   LogIn,
   LogOut,
+  Map as MapIcon,
   Menu,
   Monitor,
   Moon,
   Octagon,
+  Plug,
   Settings,
   Sun,
   Thermometer,
@@ -24,6 +26,7 @@ import {
 import { useState, type ReactNode } from 'react';
 import { Link, NavLink, useLocation } from 'react-router';
 import { api, keys } from '@/api/endpoints';
+import { HouseModeButton } from '@/features/house/HouseMode';
 import { useAuth } from '@/hooks/useAuth';
 import { useRealtime } from '@/hooks/useRealtime';
 import { useTheme, type ThemePreference } from '@/hooks/useTheme';
@@ -39,8 +42,10 @@ export const navItems: NavItem[] = [
   { to: '/', label: "Vue d'ensemble", icon: LayoutDashboard },
   { to: '/cameras', label: 'Caméras', icon: Video },
   { to: '/temperatures', label: 'Températures', icon: Thermometer },
+  { to: '/plan', label: 'Plan de la maison', icon: MapIcon },
   { to: '/rooms', label: 'Pièces et équipements', icon: Home },
   { to: '/shutters', label: 'Volets roulants', icon: Blinds },
+  { to: '/switches', label: 'Prises et interrupteurs', icon: Plug },
   { to: '/weather', label: 'Météo', icon: CloudSun },
   { to: '/energy', label: 'Photovoltaïque et énergie', icon: Zap },
   { to: '/automations', label: 'Scénarios', icon: Workflow },
@@ -159,6 +164,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           <span className="truncate text-sm font-medium text-ink lg:hidden">{current?.label ?? 'Maison connectée'}</span>
           <div className="ml-auto flex items-center gap-1 sm:gap-3">
             <ConnectionIndicator />
+            {canView && <HouseModeButton />}
             {alertCount > 0 && (
               <Link to="/alerts" className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-sm text-ink hover:bg-surface-2" aria-label={`${alertCount} alertes actives`}>
                 <BellRing className="size-4 text-critical" aria-hidden />

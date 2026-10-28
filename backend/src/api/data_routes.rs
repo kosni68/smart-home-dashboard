@@ -1,7 +1,12 @@
 use std::collections::BTreeSet;
 
-use axum::{Json, extract::State, http::StatusCode};
-use chrono::{DateTime, Duration, NaiveTime, TimeZone, Utc};
+use axum::{
+    Json,
+    extract::State,
+    http::{StatusCode, header},
+    response::{IntoResponse, Response},
+};
+use chrono::{DateTime, Duration, NaiveDate, NaiveTime, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -12,15 +17,18 @@ use crate::{
     cameras::{
         self, CameraView, GatewayStatus,
         recording::{self, RecordingRow},
+        timeline::{self, Timeline},
     },
-    comfort::{self, ComfortReport},
+    comfort::{self, ComfortReport, insights::ComfortInsights},
     devices::{
-        self, CommandRecord, DeviceStateView,
-        shutter::{ShutterCapabilities, ShutterCommand, ShutterConfig},
+        self, CommandRecord, DeviceCommand, DeviceStateView,
+        shutter::{ShutterCapabilities, ShutterConfig},
+        switch::{self, SwitchConfig},
     },
     energy,
     error::{ApiJson, ApiPath, ApiQuery, AppError, AppResult},
     events::{self, EventFilter, EventRecord, Page},
+    house::{self, HouseMode, HouseState},
     mqtt::MqttStatus,
     sensors::{
         SensorView,
@@ -185,6 +193,10 @@ pub async fn comfort_report(State(state): State<AppState>, Viewer(_): Viewer) ->
     Json(comfort::report(&state))
 }
 
+pub async fn comfort_insights(State(state): State<AppState>, Viewer(_): Viewer) -> AppResult<Json<ComfortInsights>> {
+    Ok(Json(comfort::insights::insights(&state).await?))
+}
+
 #[derive(Debug, Deserialize)]
 pub struct RecordingsQuery {
     #[serde(default)]
@@ -203,6 +215,42 @@ pub async fn recordings(
     Ok(Json(
         recording::list(&state.db, q.camera_id, q.limit.unwrap_or(20), q.offset.unwrap_or(0)).await?,
     ))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct TimelineQuery {
+    /// Journée locale (aujourd'hui par défaut).
+    #[serde(default)]
+    pub date: Option<NaiveDate>,
+    #[serde(default)]
+    pub camera_id: Option<Uuid>,
+}
+
+pub async fn camera_timeline(
+    State(state): State<AppState>,
+    Viewer(_): Viewer,
+    ApiQuery(q): ApiQuery<TimelineQuery>,
+) -> AppResult<Json<Timeline>> {
+    let tz: chrono_tz::Tz = state
+        .settings
+        .get()
+        .general
+        .timezone
+        .parse()
+        .unwrap_or(chrono_tz::Europe::Paris);
+    let date = q.date.unwrap_or_else(|| Utc::now().with_timezone(&tz).date_naive());
+    Ok(Json(timeline::day(&state.db, tz, date, q.camera_id).await?))
+}
+
+pub async fn detection_snapshot(
+    State(state): State<AppState>,
+    Viewer(_): Viewer,
+    ApiPath(id): ApiPath<i64>,
+) -> AppResult<Response> {
+    let bytes = timeline::snapshot_of(&state.db, id)
+        .await?
+        .ok_or_else(|| AppError::not_found("photo"))?;
+    Ok(([(header::CONTENT_TYPE, "image/jpeg")], bytes).into_response())
 }
 
 pub async fn events(
@@ -419,6 +467,42 @@ pub async fn shutters(State(state): State<AppState>, Viewer(_): Viewer) -> AppRe
     Ok(Json(out))
 }
 
+#[derive(Debug, Serialize)]
+pub struct SwitchView {
+    pub id: Uuid,
+    pub name: String,
+    pub room_id: Option<Uuid>,
+    pub enabled: bool,
+    pub configured: bool,
+    pub has_feedback: bool,
+    pub missing: Vec<String>,
+    pub state: Option<DeviceStateView>,
+    pub last_command: Option<CommandRecord>,
+    pub pending_command: Option<Uuid>,
+}
+
+pub async fn switches(State(state): State<AppState>, Viewer(_): Viewer) -> AppResult<Json<Vec<SwitchView>>> {
+    let rows = devices::list_devices(&state.db, None, Some("switch")).await?;
+    let mut out = Vec::new();
+    for d in rows {
+        let cfg: SwitchConfig = serde_json::from_value(d.config.clone()).unwrap_or_default();
+        let missing = switch::missing(&cfg);
+        out.push(SwitchView {
+            id: d.id,
+            name: d.name,
+            room_id: d.room_id,
+            enabled: d.enabled,
+            configured: missing.is_empty(),
+            has_feedback: cfg.state_topic.as_deref().is_some_and(|t| !t.is_empty()),
+            missing,
+            state: state.devices.state_of(d.id),
+            last_command: devices::last_command(&state.db, d.id).await?,
+            pending_command: state.devices.pending_command(d.id),
+        });
+    }
+    Ok(Json(out))
+}
+
 pub async fn device_commands(
     State(state): State<AppState>,
     Viewer(_): Viewer,
@@ -429,7 +513,7 @@ pub async fn device_commands(
 
 #[derive(Debug, Deserialize)]
 pub struct CommandInput {
-    pub command: ShutterCommand,
+    pub command: DeviceCommand,
     #[serde(default)]
     pub value: Option<f64>,
 }
@@ -453,9 +537,29 @@ pub async fn send_command(
     Ok((StatusCode::ACCEPTED, Json(record)))
 }
 
+pub async fn house_mode(State(state): State<AppState>, Viewer(_): Viewer) -> Json<HouseState> {
+    Json(state.house.get())
+}
+
+#[derive(Debug, Deserialize)]
+pub struct HouseModeInput {
+    pub mode: HouseMode,
+}
+
+pub async fn set_house_mode(
+    State(state): State<AppState>,
+    Admin(user): Admin,
+    ApiJson(input): ApiJson<HouseModeInput>,
+) -> AppResult<Json<HouseState>> {
+    Ok(Json(
+        house::set_mode(&state, input.mode, &format!("user:{}", user.username)).await?,
+    ))
+}
+
 #[derive(Debug, Serialize)]
 pub struct Overview {
     pub server_time: DateTime<Utc>,
+    pub house: HouseState,
     pub sensors: Vec<SensorView>,
     pub mqtt: MqttStatus,
     pub cameras: Vec<CameraView>,
@@ -489,6 +593,7 @@ pub async fn overview(State(state): State<AppState>, Viewer(_): Viewer) -> AppRe
     active_alerts.truncate(8);
     Ok(Json(Overview {
         server_time: now,
+        house: state.house.get(),
         sensors: state.sensors.views(now),
         mqtt: state.mqtt.status(),
         cameras,

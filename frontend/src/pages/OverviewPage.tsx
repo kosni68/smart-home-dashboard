@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { BellRing, Check, CloudSun, Cpu, LayoutGrid, ListChecks, MonitorPlay, RefreshCw, RotateCcw, Thermometer, Video, Wind, Zap } from 'lucide-react';
+import { BellRing, Check, CloudSun, Cpu, LayoutGrid, ListChecks, Map as MapIcon, MonitorPlay, Moon, Plug, RefreshCw, RotateCcw, Thermometer, Video, Wind, Zap } from 'lucide-react';
 import { Link } from 'react-router';
 import { api, keys } from '@/api/endpoints';
 import { PageHeader } from '@/components/PageHeader';
@@ -9,15 +9,18 @@ import { StatusBadge, TimeAgo, cameraStatus, mqttStatus, sensorHealthStatus, sev
 import { Button } from '@/components/ui/button';
 import { Card, CardBody, CardHeader } from '@/components/ui/card';
 import { CameraPlayer } from '@/features/cameras/CameraPlayer';
+import { ComfortInsightsPanel } from '@/features/comfort/ComfortInsights';
 import { VentilationAdvice } from '@/features/comfort/VentilationAdvice';
+import { SwitchRow } from '@/features/devices/SwitchControls';
 import { OverviewGrid } from '@/features/overview/OverviewGrid';
 import { defaultOverviewLayout, loadOverviewLayout, saveOverviewLayout, type OverviewLayout, type WidgetId } from '@/features/overview/layout';
+import { PlanCanvas, usePlanData } from '@/features/plan/FloorPlan';
 import { SensorCard } from '@/features/sensors/SensorCard';
 import { useNow } from '@/hooks/useNow';
 import { cn } from '@/lib/cn';
 import { formatAgo, formatDateTime, formatNumber, formatTemperature, freshnessOf, liveHealth } from '@/lib/format';
 import { describeWeather } from '@/lib/weather';
-import type { Overview } from '@/types/api';
+import type { FloorPlan, Overview } from '@/types/api';
 
 export function OverviewPage() {
   const overview = useQuery({ queryKey: keys.overview, queryFn: api.overview, refetchInterval: 60_000 });
@@ -85,6 +88,7 @@ export function OverviewPage() {
           showHumidity={general?.show_humidity ?? true}
           previews={general?.dashboard_camera_previews ?? 2}
           outdoorId={general?.outdoor_device_id ?? null}
+          commandsEnabled={settings.data?.security?.device_commands_enabled ?? false}
           layout={layout}
           editing={editing}
           onLayoutChange={updateLayout}
@@ -100,6 +104,7 @@ function OverviewContent({
   showHumidity,
   previews,
   outdoorId,
+  commandsEnabled,
   layout,
   editing,
   onLayoutChange,
@@ -109,12 +114,16 @@ function OverviewContent({
   showHumidity: boolean;
   previews: number;
   outdoorId: string | null;
+  commandsEnabled: boolean;
   layout: OverviewLayout;
   editing: boolean;
   onLayoutChange: (layout: OverviewLayout) => void;
 }) {
   const now = useNow();
   const extremes = useQuery({ queryKey: keys.extremes('temperature'), queryFn: () => api.extremes('temperature'), staleTime: 60_000, refetchInterval: 300_000 });
+  const switches = useQuery({ queryKey: keys.switches, queryFn: api.switches, staleTime: 30_000 });
+  const plans = useQuery({ queryKey: keys.floorPlans, queryFn: api.floorPlans, staleTime: 300_000 });
+  const plan = plans.data?.find((p) => p.image_type);
   const healthOf = (s: Overview['sensors'][number]) =>
     liveHealth(s.health, freshnessOf(s.last_update, s.readings[0]?.ts_source, now, s.stale_after_seconds, s.offline_after_seconds));
   const available = data.sensors.filter((s) => healthOf(s) === 'ok').length;
@@ -201,12 +210,33 @@ function OverviewContent({
       </section>
     ),
 
+    plan: plan ? <OverviewPlan plan={plan} /> : null,
+
     ventilation:
       data.sensors.length > 0 ? (
         <Card>
           <CardHeader title="Aération" description="Faut-il ouvrir les fenêtres ? Comparaison de l'air intérieur et extérieur." icon={<Wind className="size-4" aria-hidden />} />
           <CardBody>
             <VentilationAdvice unit={unit} />
+          </CardBody>
+        </Card>
+      ) : null,
+
+    comfort:
+      data.sensors.length > 0 ? (
+        <Card>
+          <CardHeader
+            title="Nuit et humidité"
+            description="Dernière nuit et risque de moisissure par pièce."
+            icon={<Moon className="size-4" aria-hidden />}
+            actions={
+              <Link to="/temperatures" className="text-sm text-accent hover:underline">
+                Historique →
+              </Link>
+            }
+          />
+          <CardBody className="@container">
+            <ComfortInsightsPanel unit={unit} />
           </CardBody>
         </Card>
       ) : null,
@@ -337,6 +367,24 @@ function OverviewContent({
       </Card>
     ),
 
+    switches:
+      switches.data && switches.data.length > 0 ? (
+        <Card>
+          <CardHeader
+            title="Prises et interrupteurs"
+            icon={<Plug className="size-4" aria-hidden />}
+            actions={<Link to="/switches" className="text-sm text-accent hover:underline">Détails →</Link>}
+          />
+          <CardBody>
+            <ul className="flex flex-col divide-y divide-line">
+              {switches.data.map((sw) => (
+                <SwitchRow key={sw.id} sw={sw} commandsEnabled={commandsEnabled} />
+              ))}
+            </ul>
+          </CardBody>
+        </Card>
+      ) : null,
+
     events: (
       <Card>
         <CardHeader title="Derniers événements" icon={<ListChecks className="size-4" aria-hidden />} actions={<Link to="/alerts?tab=events" className="text-sm text-accent hover:underline">Journal complet →</Link>} />
@@ -374,6 +422,26 @@ function OverviewContent({
       )}
       <OverviewGrid layout={layout} widgets={widgets} editing={editing} onChange={onLayoutChange} />
     </div>
+  );
+}
+
+function OverviewPlan({ plan }: { plan: FloorPlan }) {
+  const data = usePlanData();
+  return (
+    <Card>
+      <CardHeader
+        title={plan.name}
+        icon={<MapIcon className="size-4" aria-hidden />}
+        actions={
+          <Link to="/plan" className="text-sm text-accent hover:underline">
+            Tous les plans →
+          </Link>
+        }
+      />
+      <CardBody>
+        <PlanCanvas plan={plan} items={plan.items} data={data} />
+      </CardBody>
+    </Card>
   );
 }
 

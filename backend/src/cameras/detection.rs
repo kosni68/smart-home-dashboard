@@ -19,6 +19,7 @@ use uuid::Uuid;
 use super::{
     CameraRow, camera_credentials, get_camera, list_cameras,
     onvif::{Detection, OnvifClient, OnvifEvent},
+    timeline,
 };
 use crate::{
     events::{Category, NewEvent, Severity},
@@ -243,6 +244,7 @@ async fn listen(app: AppState, cam: CameraRow, token: CancellationToken) {
             first
         });
         publish_status(&app, cam.id);
+        tokio::spawn(timeline::record_end(app.db.clone(), cam.id, None, Utc::now()));
         if first {
             app.events.emit(
                 NewEvent::new(
@@ -320,10 +322,22 @@ async fn session(app: &AppState, cam: &CameraRow, token: &CancellationToken, fai
                     .camera(cam.id),
                 );
                 app.automation.notify_camera(cam.id, &cam.name, kind);
+                tokio::spawn(timeline::record_start(app.clone(), cam.id, event.detection, now));
+            } else if changed && !event.active {
+                tokio::spawn(timeline::record_end(app.db.clone(), cam.id, Some(event.detection), now));
             }
         }
         if app.cameras.update_activity(cam.id, |a| a.expire(now)) {
             publish_status(app, cam.id);
+            let ended = app.cameras.activity(cam.id).map_or(vec![], |a| {
+                [Detection::Motion, Detection::Person]
+                    .into_iter()
+                    .filter(|d| !a.state(*d).0)
+                    .collect()
+            });
+            for d in ended {
+                tokio::spawn(timeline::record_end(app.db.clone(), cam.id, Some(d), now));
+            }
         }
         if renewed.elapsed() >= Duration::from_secs(60) {
             if let Err(e) = client.renew(&sub).await {

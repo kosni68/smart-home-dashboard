@@ -1,7 +1,7 @@
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { keys } from '@/api/endpoints';
-import type { MqttStatus, NotificationMessage, Overview, Reading, SensorView } from '@/types/api';
+import type { HouseState, MqttStatus, NotificationMessage, Overview, Reading, SensorView } from '@/types/api';
 import { useToast, type ToastTone } from './useToast';
 
 export type ConnectionState = 'connecting' | 'open' | 'closed';
@@ -84,6 +84,12 @@ export function handleRealtimeMessage(
       invalidate(keys.sensors);
       invalidate(keys.overview);
       break;
+    case 'house_mode': {
+      const house = msg.data as HouseState;
+      qc.setQueryData(keys.house, house);
+      qc.setQueryData<Overview>(keys.overview, (old) => (old ? { ...old, house } : old));
+      break;
+    }
     case 'event':
       invalidate(keys.eventsAll);
       invalidate(keys.overview);
@@ -107,10 +113,15 @@ export function handleRealtimeMessage(
       break;
     case 'recording':
       invalidate(keys.recordingsAll);
+      invalidate(keys.cameraTimelineAll);
+      break;
+    case 'camera_detection':
+      invalidate(keys.cameraTimelineAll);
       break;
     case 'device_state':
     case 'device_command':
       invalidate(keys.shutters);
+      invalidate(keys.switches);
       invalidate(keys.commandsAll);
       break;
     case 'weather':
@@ -127,12 +138,13 @@ export function handleRealtimeMessage(
       const { entity } = msg.data as { entity: string };
       const map: Record<string, ReadonlyArray<readonly unknown[]>> = {
         rooms: [keys.rooms, keys.sensors, keys.devices],
-        devices: [keys.devices, keys.sensors, keys.shutters, keys.discovery],
+        devices: [keys.devices, keys.sensors, keys.shutters, keys.switches, keys.discovery],
         bindings: [keys.bindings, keys.sensors, keys.discovery],
         cameras: [keys.cameras],
-        settings: [keys.settings, keys.weather, keys.energy, keys.emergency, keys.comfort, keys.webPush],
+        settings: [keys.settings, keys.weather, keys.energy, keys.emergency, keys.comfort, keys.comfortInsights, keys.webPush],
         alert_rules: [keys.alertRules],
         automations: [keys.automations],
+        floor_plans: [keys.floorPlans],
       };
       for (const key of map[entity] ?? []) invalidate(key);
       invalidate(keys.overview);

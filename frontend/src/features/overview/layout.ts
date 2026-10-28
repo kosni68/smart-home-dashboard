@@ -6,12 +6,15 @@ export const widgetTitles = {
   'stat-sensors': 'Indicateur capteurs',
   'stat-alerts': 'Indicateur alertes',
   temperatures: 'Températures des pièces',
+  plan: 'Plan de la maison',
   ventilation: 'Aération',
+  comfort: 'Nuit et humidité',
   cameras: 'Caméras',
   alerts: 'Alertes actives',
   system: 'Système',
   weather: 'Météo actuelle',
   energy: 'Énergie',
+  switches: 'Prises et interrupteurs',
   events: 'Derniers événements',
 } as const;
 
@@ -43,12 +46,15 @@ export const defaultOverviewLayout: OverviewLayout = [
   { id: 'stat-sensors', size: 'quarter', hidden: false },
   { id: 'stat-alerts', size: 'quarter', hidden: false },
   { id: 'temperatures', size: 'full', hidden: false },
+  { id: 'plan', size: 'full', hidden: false },
   { id: 'ventilation', size: 'full', hidden: false },
+  { id: 'comfort', size: 'full', hidden: false },
   { id: 'cameras', size: 'two-thirds', hidden: false },
   { id: 'alerts', size: 'third', hidden: false },
   { id: 'system', size: 'third', hidden: false },
   { id: 'weather', size: 'third', hidden: false },
   { id: 'energy', size: 'third', hidden: false },
+  { id: 'switches', size: 'third', hidden: false },
   { id: 'events', size: 'full', hidden: false },
 ];
 

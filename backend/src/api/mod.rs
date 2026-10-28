@@ -9,6 +9,7 @@ mod auth_routes;
 mod config_routes;
 mod data_routes;
 mod discovery_routes;
+mod plan_routes;
 mod web_push_routes;
 mod ws;
 
@@ -16,7 +17,7 @@ use std::time::Duration;
 
 use axum::{
     Json, Router,
-    extract::State,
+    extract::{DefaultBodyLimit, State},
     http::{HeaderName, HeaderValue, Method, StatusCode, header},
     middleware,
     response::{IntoResponse, Response},
@@ -35,11 +36,19 @@ use crate::{auth, error::AppError, state::AppState};
 
 /// Taille maximale des corps de requête.
 pub const MAX_BODY_BYTES: usize = 64 * 1024;
+/// Taille maximale d'un envoi d'image (plans de la maison).
+pub const MAX_UPLOAD_BYTES: usize = crate::floor_plans::MAX_IMAGE_BYTES + 64 * 1024;
 
 pub fn router(state: AppState) -> Router {
     let api = Router::new()
         // Authentification et comptes
         .route("/auth/login", post(auth_routes::login))
+        .route("/auth/login/totp", post(auth_routes::login_totp))
+        .route("/auth/totp", get(auth_routes::totp_status))
+        .route("/auth/totp/setup", post(auth_routes::totp_setup))
+        .route("/auth/totp/enable", post(auth_routes::totp_enable))
+        .route("/auth/totp/disable", post(auth_routes::totp_disable))
+        .route("/auth/totp/recovery-codes", post(auth_routes::totp_recovery_codes))
         .route("/auth/logout", post(auth_routes::logout))
         .route("/auth/me", get(auth_routes::me))
         .route("/auth/media", get(auth_routes::media_check))
@@ -50,16 +59,24 @@ pub fn router(state: AppState) -> Router {
             put(auth_routes::update_user).delete(auth_routes::delete_user),
         )
         .route("/users/{id}/revoke-sessions", post(auth_routes::revoke_sessions))
+        .route("/users/{id}/reset-totp", post(auth_routes::reset_totp))
         // Données
         .route("/system/info", get(data_routes::system_info))
         .route("/system/health", get(data_routes::system_health))
         .route("/overview", get(data_routes::overview))
+        .route("/house", get(data_routes::house_mode).put(data_routes::set_house_mode))
         .route("/sensors", get(data_routes::sensors))
         .route("/measurements/kinds", get(data_routes::kinds))
         .route("/measurements/history", get(data_routes::history))
         .route("/measurements/extremes", get(data_routes::extremes))
         .route("/comfort", get(data_routes::comfort_report))
+        .route("/comfort/insights", get(data_routes::comfort_insights))
         .route("/recordings", get(data_routes::recordings))
+        .route("/cameras/timeline", get(data_routes::camera_timeline))
+        .route(
+            "/cameras/detections/{id}/snapshot",
+            get(data_routes::detection_snapshot),
+        )
         .route("/events", get(data_routes::events))
         .route("/alerts", get(data_routes::alerts))
         .route("/alerts/{id}/ack", post(data_routes::ack_alert))
@@ -69,6 +86,7 @@ pub fn router(state: AppState) -> Router {
         .route("/energy/summary", get(data_routes::energy_summary))
         .route("/energy/history", get(data_routes::energy_history))
         .route("/shutters", get(data_routes::shutters))
+        .route("/switches", get(data_routes::switches))
         .route(
             "/devices/{id}/commands",
             get(data_routes::device_commands).post(data_routes::send_command),
@@ -169,6 +187,24 @@ pub fn router(state: AppState) -> Router {
             put(config_routes::update_automation).delete(config_routes::delete_automation),
         )
         .route("/automations/{id}/enabled", put(config_routes::set_automation_enabled))
+        .route("/floor-plans", get(plan_routes::list).post(plan_routes::create))
+        .route(
+            "/floor-plans/{id}",
+            put(plan_routes::update).delete(plan_routes::delete),
+        )
+        .layer(RequestBodyLimitLayer::new(MAX_BODY_BYTES));
+
+    // Images des plans : seule route acceptant un corps volumineux.
+    let uploads = Router::new()
+        .route(
+            "/floor-plans/{id}/image",
+            get(plan_routes::image).put(plan_routes::upload_image),
+        )
+        .layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES))
+        .layer(RequestBodyLimitLayer::new(MAX_UPLOAD_BYTES));
+
+    let api = api
+        .merge(uploads)
         .fallback(api_not_found)
         .layer(TimeoutLayer::with_status_code(
             StatusCode::REQUEST_TIMEOUT,
@@ -181,7 +217,6 @@ pub fn router(state: AppState) -> Router {
         .route("/ws", get(ws::handler))
         .nest("/api", api)
         .layer(middleware::from_fn_with_state(state.clone(), auth::origin_guard))
-        .layer(RequestBodyLimitLayer::new(MAX_BODY_BYTES))
         .layer(SetResponseHeaderLayer::overriding(
             header::X_CONTENT_TYPE_OPTIONS,
             HeaderValue::from_static("nosniff"),

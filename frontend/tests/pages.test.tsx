@@ -1,7 +1,7 @@
 import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
-import { AppShell } from '@/components/layout/AppShell';
+import { AppShell, navItems } from '@/components/layout/AppShell';
 import { HistoryChart, mergeSeries } from '@/features/sensors/HistoryChart';
 import { ShuttersPage } from '@/pages/ShuttersPage';
 import { EnergyPage } from '@/pages/EnergyPage';
@@ -123,7 +123,7 @@ describe('navigation responsive', () => {
     expect(screen.queryByRole('dialog', { name: 'Menu de navigation' })).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Ouvrir le menu' }));
     const drawer = screen.getByRole('dialog', { name: 'Menu de navigation' });
-    expect(within(drawer).getAllByRole('link')).toHaveLength(11);
+    expect(within(drawer).getAllByRole('link')).toHaveLength(navItems.length);
     await userEvent.click(within(drawer).getByRole('link', { name: /températures/i }));
     expect(screen.queryByRole('dialog', { name: 'Menu de navigation' })).not.toBeInTheDocument();
   });

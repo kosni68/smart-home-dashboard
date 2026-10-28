@@ -11,7 +11,9 @@ interface AuthContextValue {
   canView: boolean;
   loading: boolean;
   error: unknown;
-  login: (username: string, password: string) => Promise<void>;
+  /** Renvoie le défi de double authentification si un code est attendu. */
+  login: (username: string, password: string) => Promise<{ challenge?: string }>;
+  loginTotp: (challenge: string, code: string) => Promise<void>;
   logout: () => Promise<void>;
 }
 
@@ -21,14 +23,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const qc = useQueryClient();
   const meQuery = useQuery({ queryKey: keys.me, queryFn: api.me, staleTime: 60_000, retry: 1 });
 
-  const login = useCallback(
-    async (username: string, password: string) => {
-      const me = await api.login(username, password);
+  const signedIn = useCallback(
+    async (me: MeResponse) => {
       qc.setQueryData(keys.me, me);
       await qc.invalidateQueries({ predicate: (q) => q.queryKey[0] !== 'me' });
     },
     [qc],
   );
+
+  const login = useCallback(
+    async (username: string, password: string) => {
+      const me = await api.login(username, password);
+      if (me.totp_challenge) return { challenge: me.totp_challenge };
+      await signedIn(me);
+      return {};
+    },
+    [signedIn],
+  );
+
+  const loginTotp = useCallback(async (challenge: string, code: string) => signedIn(await api.loginTotp(challenge, code)), [signedIn]);
 
   const logout = useCallback(async () => {
     try {
@@ -50,9 +63,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       loading: meQuery.isLoading,
       error: meQuery.error,
       login,
+      loginTotp,
       logout,
     };
-  }, [meQuery.data, meQuery.isLoading, meQuery.error, login, logout]);
+  }, [meQuery.data, meQuery.isLoading, meQuery.error, login, loginTotp, logout]);
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

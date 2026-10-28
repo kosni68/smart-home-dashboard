@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Blinds, Cable, Gauge, Home, Pencil, Plus, Thermometer, Trash2, Video, Zap } from 'lucide-react';
+import { Blinds, Cable, Gauge, Home, Pencil, Plug, Plus, Thermometer, Trash2, Video, Zap } from 'lucide-react';
 import { useState } from 'react';
 import { ApiError, errorMessage } from '@/api/client';
 import { api, keys } from '@/api/endpoints';
@@ -16,14 +16,15 @@ import { Switch } from '@/components/ui/switch';
 import { BindingEditor, bindingToInput, defaultBinding, validateBinding } from '@/features/devices/BindingEditor';
 import { DiscoveryCard } from '@/features/devices/DiscoveryCard';
 import { ShutterConfigForm, emptyShutterConfig, normalizeShutterConfig } from '@/features/devices/ShutterConfigForm';
+import { SwitchConfigForm, emptySwitchConfig, normalizeSwitchConfig } from '@/features/devices/SwitchConfigForm';
 import { useAuth } from '@/hooks/useAuth';
 import { useToast } from '@/hooks/useToast';
-import type { Binding, BindingInput, Device, DeviceKind, Room, SensorView, ShutterCapabilities, ShutterConfig } from '@/types/api';
+import type { Binding, BindingInput, Device, DeviceKind, Room, SensorView, ShutterCapabilities, ShutterConfig, SwitchConfig } from '@/types/api';
 
 const kindMeta: Record<DeviceKind, { label: string; icon: typeof Thermometer }> = {
   sensor: { label: 'Capteur', icon: Thermometer },
   shutter: { label: 'Volet roulant', icon: Blinds },
-  switch: { label: 'Interrupteur', icon: Gauge },
+  switch: { label: 'Prise / interrupteur', icon: Plug },
   energy_meter: { label: 'Compteur / onduleur', icon: Zap },
   other: { label: 'Autre', icon: Gauge },
 };
@@ -259,6 +260,7 @@ function DeviceDialog({ device, defaultRoom, rooms, onClose }: { device: Device 
   const [roomId, setRoomId] = useState<string | null>(device?.room_id ?? defaultRoom);
   const [enabled, setEnabled] = useState(device?.enabled ?? true);
   const [shutterConfig, setShutterConfig] = useState<ShutterConfig>(device?.kind === 'shutter' ? normalizeShutterConfig(device.config) : emptyShutterConfig);
+  const [switchConfig, setSwitchConfig] = useState<SwitchConfig>(device?.kind === 'switch' ? normalizeSwitchConfig(device.config) : emptySwitchConfig);
   const [caps, setCaps] = useState<ShutterCapabilities>({
     open: false,
     close: false,
@@ -274,12 +276,12 @@ function DeviceDialog({ device, defaultRoom, rooms, onClose }: { device: Device 
         room_id: roomId,
         enabled,
         capabilities: kind === 'shutter' ? { ...caps } : device?.capabilities ?? {},
-        config: kind === 'shutter' ? { ...shutterConfig } : device?.config ?? {},
+        config: kind === 'shutter' ? { ...shutterConfig } : kind === 'switch' ? { ...switchConfig } : device?.config ?? {},
       };
       return device ? api.updateDevice(device.id, body) : api.createDevice(body);
     },
     onSuccess: () => {
-      for (const k of [keys.devices, keys.sensors, keys.shutters]) void qc.invalidateQueries({ queryKey: k });
+      for (const k of [keys.devices, keys.sensors, keys.shutters, keys.switches]) void qc.invalidateQueries({ queryKey: k });
       onClose();
     },
   });
@@ -287,10 +289,16 @@ function DeviceDialog({ device, defaultRoom, rooms, onClose }: { device: Device 
   return (
     <Dialog
       open
-      wide={kind === 'shutter'}
+      wide={kind === 'shutter' || kind === 'switch'}
       onOpenChange={(o) => !o && onClose()}
       title={device ? `Modifier « ${device.name} »` : 'Nouvel équipement'}
-      description={kind === 'sensor' && !device ? 'Après création, associez un topic MQTT via le bouton « MQTT ».' : undefined}
+      description={
+        kind === 'sensor' && !device
+          ? 'Après création, associez un topic MQTT via le bouton « MQTT ».'
+          : kind === 'switch'
+            ? 'Pour afficher la consommation, ajoutez ensuite une liaison MQTT de puissance (W) via le bouton « MQTT ».'
+            : undefined
+      }
       footer={
         <>
           <Button onClick={onClose}>Annuler</Button>
@@ -342,6 +350,7 @@ function DeviceDialog({ device, defaultRoom, rooms, onClose }: { device: Device 
             }}
           />
         )}
+        {kind === 'switch' && <SwitchConfigForm config={switchConfig} onChange={setSwitchConfig} />}
         {error && <FormError message={error.fields.length ? error.fields.map((f) => `${f.field} : ${f.message}`).join(' ; ') : error.message} />}
       </div>
     </Dialog>

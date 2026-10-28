@@ -35,14 +35,21 @@ Base : `/api` (servie par le backend, relayée par nginx). Réponses JSON, dates
 
 | Méthode | Chemin | Rôle | Description |
 |---|---|---|---|
-| POST | `/auth/login` | — | `{username, password}` → cookie de session + `{user, anonymous_read, setup_required, version}` |
+| POST | `/auth/login` | — | `{username, password}` → cookie de session + `{user, anonymous_read, setup_required, version}` ; compte avec double authentification : pas de session, `{user: null, totp_challenge}` |
+| POST | `/auth/login/totp` | — | `{challenge, code}` : code de l'application (6 chiffres, non rejouable) ou code de secours → cookie de session ; 422 si le code est refusé, 409 si le défi a expiré (5 min, 5 essais) ; les échecs comptent dans la limitation des connexions |
+| GET | `/auth/totp` | 🔑 | `{enabled, recovery_codes_left}` |
+| POST | `/auth/totp/setup` | 🔑 | `{password}` → `{secret, otpauth_uri, qr_svg}` : secret provisoire (SHA-1, 6 chiffres, 30 s) |
+| POST | `/auth/totp/enable` | 🔑 | `{code}` → `{recovery_codes}` (10 codes, affichés une seule fois) ; révoque les autres sessions |
+| POST | `/auth/totp/recovery-codes` | 🔑 | `{code}` (code de l'application) → nouveaux `recovery_codes` |
+| POST | `/auth/totp/disable` | 🔑 | `{password, code}` (code de l'application ou de secours) |
 | POST | `/auth/logout` | 🔑 | Révoque la session |
 | GET | `/auth/me` | — | Utilisateur courant (ou `null`) |
 | GET | `/auth/media` | 👁 | 204 si la session autorise la lecture des flux (utilisé par nginx) |
 | POST | `/auth/password` | 🔑 | `{current_password, new_password}` ; révoque les autres sessions |
-| GET / POST | `/users` | 🛠 | Liste / création `{username, password, role}` |
+| GET / POST | `/users` | 🛠 | Liste (avec `totp_enabled`) / création `{username, password, role}` |
 | PUT / DELETE | `/users/{id}` | 🛠 | `{role?, enabled?, password?}` / suppression |
 | POST | `/users/{id}/revoke-sessions` | 🛠 | Révoque les sessions d'un compte |
+| POST | `/users/{id}/reset-totp` | 🛠 | Désactive la double authentification d'un autre compte (téléphone perdu) et révoque ses sessions |
 
 ## Données
 
@@ -50,13 +57,17 @@ Base : `/api` (servie par le backend, relayée par nginx). Réponses JSON, dates
 |---|---|---|---|
 | GET | `/system/info` | — | Nom et version |
 | GET | `/system/health` | 👁 | Diagnostic complet (base, MQTT, passerelle vidéo, persistance, capteurs, caméras, erreurs récentes) |
-| GET | `/overview` | 👁 | Données de la vue d'ensemble |
+| GET | `/overview` | 👁 | Données de la vue d'ensemble (dont `house`, le mode de la maison) |
+| GET / PUT | `/house` | 👁 / 🛠 | Mode de la maison `{mode, since, changed_by}` ; `mode` ∈ `home, away, vacation` ; `PUT {mode}` (sans effet si déjà actif) |
 | GET | `/sensors` | 👁 | Capteurs : état de santé, fraîcheur, dernières valeurs, liaisons et statistiques |
 | GET | `/measurements/kinds` | 👁 | Types de mesures connus (unité, plage plausible) |
 | GET | `/measurements/history?kind=temperature&range=24h\|7d\|30d\|365d[&from&to][&device_ids=a,b]` | 👁 | Séries agrégées (`bucket_seconds`, `source` = `raw` ou `hourly`) ; chaque point porte `avg`, `min`, `max` |
 | GET | `/measurements/extremes?kind=temperature&period=today\|24h[&device_ids=a,b]` | 👁 | Minimum et maximum par capteur avec leurs horodatages (`today` : depuis minuit, fuseau configuré) |
 | GET | `/comfort` | 👁 | Conseil d'aération par pièce : air intérieur/extérieur (humidité absolue, point de rosée), `verdict` ∈ `open, brief, closed, neutral`, arguments `pros`/`cons` |
+| GET | `/comfort/insights` | 👁 | Par pièce : `night` (`temperature`, `humidity` : `{min, max, avg, below_seconds, above_seconds, covered_seconds, samples}` sur la dernière nuit terminée, seuils de la plage de confort) et `mold` (`level` ∈ `low, moderate, high` ou `null` si moins de 24 h observées, `avg_humidity_7d`, `humid_hours_7d` au-dessus de 70 %, `cold_spot_humidity` estimée sur un pont thermique, `reasons`) ; `night: {from, to}` |
 | GET | `/recordings?camera_id&limit&offset` | 👁 | Enregistrements vidéo (`status` ∈ `recording, completed, failed, interrupted`) ; relecture : `/media/playback/get?path={path_name}&start&duration&format=mp4` |
+| GET | `/cameras/timeline?date=AAAA-MM-JJ&camera_id` | 👁 | Journée locale (aujourd'hui par défaut) : `{date, from, to, detections, recordings}` ; détection : `{id, camera_id, detection ∈ motion, person, started_at, ended_at?, house_mode?, has_snapshot}` |
+| GET | `/cameras/detections/{id}/snapshot` | 👁 | Vignette JPEG de la détection (404 sans photo) |
 | GET | `/events?category&min_severity&device_id&camera_id&from&to&search&limit&offset` | 👁 | Journal paginé (`has_more`) |
 | GET | `/alerts?status=active\|resolved\|all&limit&offset` | 👁 | Alertes |
 | POST | `/alerts/{id}/ack` | 🔑 | Acquittement |
@@ -66,8 +77,9 @@ Base : `/api` (servie par le backend, relayée par nginx). Réponses JSON, dates
 | GET | `/energy/summary` | 👁 | Puissances, énergies du jour, autoconsommation (si calculable), coût (`cost` ou `cost_reason`), prévision photovoltaïque (`pv_forecast`) |
 | GET | `/energy/history?role=pv_energy_total&period=day\|month\|year` | 👁 | Énergie par période (Wh) |
 | GET | `/shutters` | 👁 | Volets : capacités, configuration manquante, état rapporté, dernière commande |
+| GET | `/switches` | 👁 | Prises et interrupteurs : configuration manquante, état rapporté (`state.on`), dernière commande |
 | GET | `/devices/{id}/commands` | 👁 | Historique des commandes |
-| POST | `/devices/{id}/commands` | 🛠 | `{command: open\|close\|stop\|set_position, value?}` → 202 ; statut `sent` (en attente de confirmation), `unconfirmable` (pas de retour d'état), puis `confirmed` ou `timeout` |
+| POST | `/devices/{id}/commands` | 🛠 | `{command, value?}` → 202 ; volets : `open\|close\|stop\|set_position` ; prises : `on\|off\|toggle` (`toggle` est résolu d'après l'état rapporté, 409 s'il est inconnu) ; statut `sent` (en attente de confirmation), `unconfirmable` (pas de retour d'état), puis `confirmed` ou `timeout` |
 
 ## Configuration
 
@@ -86,7 +98,7 @@ Base : `/api` (servie par le backend, relayée par nginx). Réponses JSON, dates
 | POST | `/cameras/{id}/test` | 🛠 | Test TCP + RTSP DESCRIBE (codecs) et service ONVIF : `onvif: {ok, port, detections, snapshot_bytes, message}` |
 | POST / DELETE | `/cameras/{id}/record` | 🛠 | `{seconds?, reason?}` → 202 : démarre (ou prolonge) l'enregistrement / l'arrête ; 409 si désactivé dans les paramètres caméras |
 | GET | `/settings` | 👁 | Tous les paramètres pour 🛠 (avec `meta`, dont `push_token_set` et `push_status`), sous-ensemble pour les lecteurs |
-| PUT | `/settings/{section}` | 🛠 | `general, weather, retention, cameras, mqtt, security, notifications, automation, energy, comfort` |
+| PUT | `/settings/{section}` | 🛠 | `general, weather, retention, cameras, mqtt, security, notifications, automation, energy, comfort` ; `cameras.detection_snapshots` : vignette de chaque détection ; `comfort.night_start` / `night_end` : plage du résumé de nuit |
 | PUT / DELETE | `/notifications/push-token` | 🛠 | `{token}` : jeton ntfy, Gotify ou bot Telegram (chiffré, jamais renvoyé) / suppression |
 | POST | `/notifications/test` | 🛠 | `{push?}` (brouillon de `notifications.push`, sinon paramètres enregistrés) → `{ok, message}` |
 | GET | `/notifications/web-push` | 🔑 | `{public_key, enabled, subscriptions}` : clé VAPID (base64url, `applicationServerKey`) et appareils abonnés du compte |
@@ -101,6 +113,9 @@ Base : `/api` (servie par le backend, relayée par nginx). Réponses JSON, dates
 | POST | `/discovery/scan` | 🛠 | Souscrit `#` pendant 30 s → 202 `{ends_at}` ; 503 si le broker n'est pas connecté |
 | POST | `/discovery/{key}/adopt` | 🛠 | `{name, room_id?}` → 201 équipement `sensor` créé avec les liaisons proposées ; 409 si déjà configuré |
 | PUT | `/discovery/{key}/ignored` | 🛠 | `{ignored}` : écarte une proposition (ou la rétablit), mémorisé en base |
+| GET / POST | `/floor-plans` | 👁 / 🛠 | Plans de la maison `{id, name, sort_order, items, image_type, created_at, updated_at}` ; création `{name}` |
+| PUT / DELETE | `/floor-plans/{id}` | 🛠 | `{name, sort_order?, items?}` ; `items` : `[{kind: device\|camera, id, x, y}]`, positions en fraction (0 à 1) de la largeur et de la hauteur de l'image, 200 éléments existants au plus |
+| GET / PUT | `/floor-plans/{id}/image` | 👁 / 🛠 | Image du plan ; envoi : corps brut PNG, JPEG ou WebP (reconnu par sa signature, SVG refusé), 5 Mo maximum — seule route acceptant plus de 64 Ko |
 | GET / POST | `/alert-rules` | 👁 / 🛠 | `{name, kind, enabled, device_id?, camera_id?, threshold?, measurement_kind?, hysteresis?, delay_seconds, severity, renotify_after_seconds}` ; `measurement_low` / `measurement_high` portent sur `measurement_kind` (batterie, humidité, CO₂…) ; `hysteresis` : marge de retour à la normale |
 | PUT / DELETE | `/alert-rules/{id}` | 🛠 | |
 | GET / POST | `/automations` | 👁 / 🛠 | `{name, description?, enabled, definition: {trigger, conditions, actions}, min_interval_seconds}` |
@@ -134,7 +149,7 @@ Unités converties vers l'unité canonique : °F/K → °C, kW → W, kWh/MWh �
 }
 ```
 
-Déclencheurs : `measurement` (sur front montant), `schedule` (`at` HH:MM, `days` 1–7), `interval` (`minutes`), `alert` (`kind?`), `camera` (`camera_id?` — absent : toutes les caméras —, `event` ∈ `motion, person, offline, online` ; `motion` et `person` exigent `onvif_enabled`). Conditions : `measurement` (mesure récente uniquement), `time_between`, `weather` (`temperature, apparent_temperature, humidity, wind_speed, wind_gusts, precipitation`), `sensor_fresh`, `camera_activity` (`camera_id`, `detection` ∈ `motion, person`, `within_minutes` 1–1440, `detected` : activité observée dans la fenêtre, ou son absence si `false`). Actions : `notify` (interface et notifications push ; `photo?` : `{"from": "trigger"}` ou `{"from": "camera", "camera_id": "…"}`, jointe par ntfy et Telegram), `log_event`, `device_command` (volets ; bloquée par l'arrêt d'urgence), `delay` (≤ 1 h au total), `record_camera` (`camera_id`, `seconds?` de 10 à 1800). Dans les messages de `notify` et `log_event`, `{camera}` est remplacé par le nom de la caméra du déclencheur.
+Déclencheurs : `measurement` (sur front montant), `schedule` (`at` HH:MM, `days` 1–7), `interval` (`minutes`), `alert` (`kind?`), `camera` (`camera_id?` — absent : toutes les caméras —, `event` ∈ `motion, person, offline, online` ; `motion` et `person` exigent `onvif_enabled`), `house_mode` (`mode?` — absent : tout changement ; changements faits depuis l'interface uniquement). Conditions : `measurement` (mesure récente uniquement), `time_between`, `weather` (`temperature, apparent_temperature, humidity, wind_speed, wind_gusts, precipitation`), `sensor_fresh`, `camera_activity` (`camera_id`, `detection` ∈ `motion, person`, `within_minutes` 1–1440, `detected` : activité observée dans la fenêtre, ou son absence si `false`), `house_mode` (`modes` : liste non vide). Actions : `notify` (interface et notifications push ; `photo?` : `{"from": "trigger"}` ou `{"from": "camera", "camera_id": "…"}`, jointe par ntfy et Telegram), `log_event`, `device_command` (volets : `open, close, stop, set_position` ; prises : `on, off, toggle` ; bloquée par l'arrêt d'urgence), `delay` (≤ 1 h au total), `record_camera` (`camera_id`, `seconds?` de 10 à 1800), `set_house_mode` (`mode` ; ne déclenche pas d'autre scénario). Dans les messages de `notify` et `log_event`, `{camera}` est remplacé par le nom de la caméra du déclencheur.
 
 ```json
 {
@@ -162,6 +177,8 @@ Authentifié par le cookie de session, origine contrôlée, session revérifiée
 | `notification` | `{kind, title, message, severity, alert_id, ts}` |
 | `camera_status` | `{camera_id, status}` (`status.recording_until` pendant un enregistrement ; `status.activity` : `{listening, motion, person, last_motion_at, last_person_at, error}` si la détection ONVIF est activée) |
 | `recording` | `{action: started\|extended\|finished, …}` |
+| `camera_detection` | `{id, camera_id, detection, started_at, has_snapshot}` : nouvelle détection de la chronologie |
 | `device_state`, `device_command` | état rapporté / commande |
+| `house_mode` | `{mode, since, changed_by}` |
 | `weather`, `automation_run`, `config_changed` | signaux d'actualisation |
 | `lagged` | `{skipped}` : client trop lent, recharger les données |

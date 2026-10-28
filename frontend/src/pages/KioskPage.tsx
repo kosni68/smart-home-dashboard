@@ -10,6 +10,7 @@ import { Field, Input, Select } from '@/components/ui/form';
 import { Switch } from '@/components/ui/switch';
 import { CameraPlayer } from '@/features/cameras/CameraPlayer';
 import { VentilationAdvice } from '@/features/comfort/VentilationAdvice';
+import { HouseModeSelector } from '@/features/house/HouseMode';
 import { isWithin, loadKioskPrefs, saveKioskPrefs, type KioskPrefs } from '@/features/kiosk/kiosk';
 import { useNow } from '@/hooks/useNow';
 import { cn } from '@/lib/cn';
@@ -146,10 +147,16 @@ export function KioskPage() {
                   <RoomTile key={s.device_id} sensor={s} unit={unit} now={now} extremes={extremes.data?.items.find((e) => e.device_id === s.device_id)} />
                 ))}
             </section>
-            <Card className="p-4 lg:col-span-2">
-              <h2 className="mb-3 text-lg font-semibold text-ink">Aération</h2>
-              <VentilationAdvice unit={unit} large />
-            </Card>
+            <div className="flex flex-col gap-4 lg:col-span-2">
+              <Card className="p-4">
+                <h2 className="mb-3 text-lg font-semibold text-ink">Mode de la maison</h2>
+                <HouseModeSelector large />
+              </Card>
+              <Card className="p-4">
+                <h2 className="mb-3 text-lg font-semibold text-ink">Aération</h2>
+                <VentilationAdvice unit={unit} large />
+              </Card>
+            </div>
           </div>
           {prefs.cameraId && <KioskCamera data={overview.data} cameraId={prefs.cameraId} />}
         </div>

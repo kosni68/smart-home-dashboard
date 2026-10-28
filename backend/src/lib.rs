@@ -17,6 +17,8 @@ pub mod devices;
 pub mod energy;
 pub mod error;
 pub mod events;
+pub mod floor_plans;
+pub mod house;
 pub mod hub;
 pub mod mqtt;
 pub mod netguard;
@@ -27,6 +29,7 @@ pub mod sensors;
 pub mod settings;
 pub mod state;
 pub mod storage;
+pub mod totp;
 pub mod weather;
 pub mod webpush;
 

@@ -9,11 +9,12 @@ pub mod mediamtx;
 pub mod onvif;
 pub mod probe;
 pub mod recording;
+pub mod timeline;
 
 use std::{
     collections::{BTreeMap, HashMap},
     sync::{Mutex, RwLock},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use chrono::{DateTime, Utc};
@@ -498,6 +499,8 @@ pub struct CameraService {
     /// Détection ONVIF, par caméra écoutée.
     activity: RwLock<HashMap<Uuid, CameraActivity>>,
     detection_reload: Notify,
+    /// Dernière vignette de détection, par caméra (limitation).
+    last_snapshot: Mutex<HashMap<Uuid, Instant>>,
 }
 
 impl CameraService {
@@ -515,6 +518,7 @@ impl CameraService {
             recordings: Mutex::new(HashMap::new()),
             activity: RwLock::new(HashMap::new()),
             detection_reload: Notify::new(),
+            last_snapshot: Mutex::new(HashMap::new()),
         }
     }
 

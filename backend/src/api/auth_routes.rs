@@ -17,6 +17,7 @@ use crate::{
     error::{ApiJson, ApiPath, AppError, AppResult},
     events::Category,
     state::AppState,
+    totp::{self, SecondFactor, TotpSetup, TotpStatus},
 };
 
 /// Hachage factice : la vérification prend le même temps que l'utilisateur
@@ -36,6 +37,36 @@ pub struct MeResponse {
     pub anonymous_read: bool,
     pub setup_required: bool,
     pub version: &'static str,
+    /// Mot de passe accepté, second facteur attendu : jeton du défi à
+    /// renvoyer avec le code à `/auth/login/totp`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub totp_challenge: Option<String>,
+}
+
+/// Ouvre la session d'un utilisateur authentifié (cookie et réponse).
+async fn open_session(
+    state: &AppState,
+    user: AuthUser,
+    ip: &str,
+    headers: &HeaderMap,
+    how: &str,
+) -> AppResult<Response> {
+    let user_agent = headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok());
+    let (token, _) = create_session(&state.db, user.id, state.config.session_ttl, user_agent, Some(ip)).await?;
+    state.events.info(
+        Category::Security,
+        "auth",
+        format!("Connexion de « {} » depuis {ip}{how}", user.username),
+    );
+    let cookie = session_cookie(&token, state.config.session_ttl, cookie_secure(headers, &state.config));
+    let body = MeResponse {
+        user: Some(user),
+        anonymous_read: state.settings.get().security.anonymous_read,
+        setup_required: false,
+        version: crate::VERSION,
+        totp_challenge: None,
+    };
+    Ok(([(header::SET_COOKIE, cookie)], Json(body)).into_response())
 }
 
 pub async fn login(
@@ -55,13 +86,13 @@ pub async fn login(
             wait.as_secs() / 60 + 1
         )));
     }
-    let row: Option<(Uuid, String, String, bool)> =
-        sqlx::query_as("SELECT id, password_hash, role, enabled FROM users WHERE username = $1")
+    let row: Option<(Uuid, String, String, bool, bool)> =
+        sqlx::query_as("SELECT id, password_hash, role, enabled, totp_enabled FROM users WHERE username = $1")
             .bind(&username)
             .fetch_optional(&state.db)
             .await?;
     let user = match &row {
-        Some((id, hash, role, enabled)) if verify_password(&body.password, hash) && *enabled => Some(AuthUser {
+        Some((id, hash, role, enabled, _)) if verify_password(&body.password, hash) && *enabled => Some(AuthUser {
             id: *id,
             username: username.clone(),
             role: auth::Role::parse(role).unwrap_or(auth::Role::Viewer),
@@ -83,22 +114,202 @@ pub async fn login(
         );
         return Err(AppError::InvalidCredentials);
     };
+    if row.as_ref().is_some_and(|r| r.4) {
+        // Les échecs précédents restent comptés jusqu'au second facteur.
+        let challenge = state.totp_challenges.issue(user, key);
+        return Ok(Json(MeResponse {
+            user: None,
+            anonymous_read: state.settings.get().security.anonymous_read,
+            setup_required: false,
+            version: crate::VERSION,
+            totp_challenge: Some(challenge),
+        })
+        .into_response());
+    }
     state.login_limiter.reset(&key);
-    let user_agent = headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok());
-    let (token, _) = create_session(&state.db, user.id, state.config.session_ttl, user_agent, Some(&ip)).await?;
+    open_session(&state, user, &ip, &headers, "").await
+}
+
+#[derive(Debug, Deserialize)]
+pub struct TotpLoginBody {
+    pub challenge: String,
+    pub code: String,
+}
+
+/// Second facteur : code de l'application ou code de secours.
+pub async fn login_totp(
+    State(state): State<AppState>,
+    ClientIp(ip): ClientIp,
+    headers: HeaderMap,
+    ApiJson(body): ApiJson<TotpLoginBody>,
+) -> AppResult<Response> {
+    let Some((user, key)) = state.totp_challenges.get(&body.challenge) else {
+        return Err(AppError::Conflict(
+            "délai dépassé : saisissez de nouveau votre mot de passe".into(),
+        ));
+    };
+    if let Err(wait) = state.login_limiter.check(&key) {
+        state.totp_challenges.remove(&body.challenge);
+        return Err(AppError::TooManyRequests(format!(
+            "trop de tentatives de connexion, réessayez dans {} minute(s)",
+            wait.as_secs() / 60 + 1
+        )));
+    }
+    if body.code.len() > 64 {
+        return Err(AppError::field("code", "code invalide"));
+    }
+    match totp::verify_second_factor(&state, user.id, &body.code).await? {
+        Some(factor) => {
+            state.totp_challenges.remove(&body.challenge);
+            state.login_limiter.reset(&key);
+            let how = match factor {
+                SecondFactor::Totp => " (double authentification)".to_string(),
+                SecondFactor::Recovery { left } => format!(" avec un code de secours ({left} restant(s))"),
+            };
+            open_session(&state, user, &ip, &headers, &how).await
+        }
+        None => {
+            state.totp_challenges.fail(&body.challenge);
+            state.login_limiter.record_failure(&key);
+            state.events.warn(
+                Category::Security,
+                "auth",
+                format!(
+                    "Code de double authentification refusé pour « {} » depuis {ip}",
+                    user.username
+                ),
+            );
+            Err(AppError::field("code", "code incorrect ou déjà utilisé"))
+        }
+    }
+}
+
+async fn check_password(state: &AppState, user: &AuthUser, password: &str) -> AppResult<()> {
+    let hash: String = sqlx::query_scalar("SELECT password_hash FROM users WHERE id = $1")
+        .bind(user.id)
+        .fetch_one(&state.db)
+        .await?;
+    if verify_password(password, &hash) {
+        Ok(())
+    } else {
+        Err(AppError::field("password", "mot de passe incorrect"))
+    }
+}
+
+pub async fn totp_status(
+    State(state): State<AppState>,
+    Authenticated(user): Authenticated,
+) -> AppResult<Json<TotpStatus>> {
+    Ok(Json(totp::status(&state.db, user.id).await?))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PasswordBody {
+    pub password: String,
+}
+
+pub async fn totp_setup(
+    State(state): State<AppState>,
+    Authenticated(user): Authenticated,
+    ApiJson(body): ApiJson<PasswordBody>,
+) -> AppResult<Json<TotpSetup>> {
+    check_password(&state, &user, &body.password).await?;
+    Ok(Json(totp::begin_setup(&state, &user).await?))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CodeBody {
+    pub code: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RecoveryCodes {
+    pub recovery_codes: Vec<String>,
+}
+
+pub async fn totp_enable(
+    State(state): State<AppState>,
+    Authenticated(user): Authenticated,
+    ApiJson(body): ApiJson<CodeBody>,
+) -> AppResult<Json<RecoveryCodes>> {
+    let codes = totp::enable(&state, user.id, &body.code).await?;
+    auth::revoke_user_sessions(&state.db, user.id, user.session_id).await?;
     state.events.info(
         Category::Security,
         "auth",
-        format!("Connexion de « {} » depuis {ip}", user.username),
+        format!(
+            "Double authentification activée pour « {} » (autres sessions révoquées)",
+            user.username
+        ),
     );
-    let cookie = session_cookie(&token, state.config.session_ttl, cookie_secure(&headers, &state.config));
-    let body = MeResponse {
-        user: Some(user),
-        anonymous_read: state.settings.get().security.anonymous_read,
-        setup_required: false,
-        version: crate::VERSION,
-    };
-    Ok(([(header::SET_COOKIE, cookie)], Json(body)).into_response())
+    Ok(Json(RecoveryCodes { recovery_codes: codes }))
+}
+
+pub async fn totp_recovery_codes(
+    State(state): State<AppState>,
+    Authenticated(user): Authenticated,
+    ApiJson(body): ApiJson<CodeBody>,
+) -> AppResult<Json<RecoveryCodes>> {
+    let codes = totp::regenerate_recovery_codes(&state, user.id, &body.code).await?;
+    state.events.info(
+        Category::Security,
+        "auth",
+        format!("Nouveaux codes de secours pour « {} »", user.username),
+    );
+    Ok(Json(RecoveryCodes { recovery_codes: codes }))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DisableBody {
+    pub password: String,
+    pub code: String,
+}
+
+pub async fn totp_disable(
+    State(state): State<AppState>,
+    Authenticated(user): Authenticated,
+    ApiJson(body): ApiJson<DisableBody>,
+) -> AppResult<StatusCode> {
+    check_password(&state, &user, &body.password).await?;
+    if totp::verify_second_factor(&state, user.id, &body.code).await?.is_none() {
+        return Err(AppError::field("code", "code incorrect ou déjà utilisé"));
+    }
+    totp::disable(&state.db, user.id).await?;
+    state.events.warn(
+        Category::Security,
+        "auth",
+        format!("Double authentification désactivée pour « {} »", user.username),
+    );
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Téléphone perdu : un administrateur désactive la double authentification d'un autre compte.
+pub async fn reset_totp(
+    State(state): State<AppState>,
+    Admin(admin): Admin,
+    ApiPath(id): ApiPath<Uuid>,
+) -> AppResult<StatusCode> {
+    if id == admin.id {
+        return Err(AppError::Conflict(
+            "pour votre propre compte, utilisez « Désactiver » dans Mon compte".into(),
+        ));
+    }
+    let username: String = sqlx::query_scalar("SELECT username FROM users WHERE id = $1")
+        .bind(id)
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or_else(|| AppError::not_found("utilisateur"))?;
+    totp::disable(&state.db, id).await?;
+    auth::revoke_user_sessions(&state.db, id, None).await?;
+    state.events.warn(
+        Category::Security,
+        "auth",
+        format!(
+            "Double authentification de « {username} » réinitialisée par {} (sessions révoquées)",
+            admin.username
+        ),
+    );
+    Ok(StatusCode::NO_CONTENT)
 }
 
 pub async fn logout(
@@ -125,6 +336,7 @@ pub async fn me(State(state): State<AppState>, MaybeUser(user): MaybeUser) -> Ap
         anonymous_read: state.settings.get().security.anonymous_read,
         setup_required: users == 0,
         version: crate::VERSION,
+        totp_challenge: None,
     }))
 }
 

@@ -13,6 +13,7 @@ import { Select } from '@/components/ui/form';
 import { CameraPlayer } from '@/features/cameras/CameraPlayer';
 import { ActivityBadges } from '@/features/cameras/Detection';
 import { RecordButton, RecordingBadge, RecordingsList } from '@/features/cameras/Recordings';
+import { CameraTimelinePanel } from '@/features/cameras/Timeline';
 import { cn } from '@/lib/cn';
 import type { CameraView } from '@/types/api';
 
@@ -134,6 +135,15 @@ export function CamerasPage() {
             </Card>
           ))}
         </div>
+      )}
+
+      {cameras.data && cameras.data.length > 0 && (
+        <Card className="mt-5">
+          <CardHeader title="Chronologie" description="Détections de la journée avec leur photo, et vidéo associée lorsqu'un enregistrement les couvre." />
+          <CardBody>
+            <CameraTimelinePanel cameras={cameras.data} />
+          </CardBody>
+        </Card>
       )}
 
       {cameras.data && cameras.data.length > 0 && (

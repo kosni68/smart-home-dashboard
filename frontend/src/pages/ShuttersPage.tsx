@@ -9,7 +9,8 @@ import { StatusBadge, TimeAgo, commandStatus } from '@/components/status';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
-import { Dialog } from '@/components/ui/dialog';
+import { CommandHistory } from '@/features/devices/CommandHistory';
+import { commandLabels as commandLabel } from '@/features/devices/commands';
 import { useAuth } from '@/hooks/useAuth';
 import { useToast } from '@/hooks/useToast';
 import type { PhysicalState, ShutterCommand, ShutterView } from '@/types/api';
@@ -21,8 +22,6 @@ const stateLabel: Record<PhysicalState, string> = {
   closing: 'En fermeture',
   stopped: 'Arrêté',
 };
-
-const commandLabel: Record<ShutterCommand, string> = { open: 'Ouvrir', close: 'Fermer', stop: 'Arrêter', set_position: 'Positionner' };
 
 export function ShuttersPage() {
   const shutters = useQuery({ queryKey: keys.shutters, queryFn: api.shutters, refetchInterval: 30_000 });
@@ -150,36 +149,7 @@ function ShutterCard({ shutter, roomName, commandsEnabled }: { shutter: ShutterV
           <History className="size-4" aria-hidden /> Historique
         </Button>
       </div>
-      {historyOpen && <CommandHistory shutter={shutter} onClose={() => setHistoryOpen(false)} />}
+      {historyOpen && <CommandHistory device={shutter} onClose={() => setHistoryOpen(false)} />}
     </Card>
-  );
-}
-
-function CommandHistory({ shutter, onClose }: { shutter: ShutterView; onClose: () => void }) {
-  const history = useQuery({ queryKey: keys.commands(shutter.id), queryFn: () => api.commands(shutter.id) });
-  return (
-    <Dialog open onOpenChange={(o) => !o && onClose()} title={`Commandes — ${shutter.name}`} wide>
-      {history.isLoading && <LoadingState rows={2} />}
-      {history.isError && <ErrorState error={history.error} />}
-      {history.data && history.data.length === 0 && <p className="text-sm text-ink-2">Aucune commande.</p>}
-      <ul className="flex flex-col divide-y divide-line">
-        {history.data?.map((c) => (
-          <li key={c.id} className="flex flex-col gap-1 py-2 text-sm">
-            <div className="flex flex-wrap items-center gap-2">
-              <strong className="text-ink">{commandLabel[c.command]}</strong>
-              <StatusBadge def={commandStatus(c.status)} />
-              <span className="ml-auto text-xs text-muted">
-                <TimeAgo iso={c.requested_at} />
-              </span>
-            </div>
-            <p className="text-xs text-ink-2">
-              Origine : {c.source}
-              {c.confirmed_at && <> · confirmée <TimeAgo iso={c.confirmed_at} /></>}
-              {c.error && ` · ${c.error}`}
-            </p>
-          </li>
-        ))}
-      </ul>
-    </Dialog>
   );
 }

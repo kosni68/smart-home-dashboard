@@ -226,6 +226,25 @@ pub async fn list(
     })
 }
 
+/// Enregistrements qui chevauchent `[from, to)`, du plus ancien au plus récent.
+pub async fn between(
+    db: &PgPool,
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+    camera_id: Option<Uuid>,
+) -> Result<Vec<RecordingRow>, sqlx::Error> {
+    sqlx::query_as(&format!(
+        "SELECT {COLUMNS} FROM recordings
+         WHERE started_at < $2 AND COALESCE(stopped_at, ends_at) > $1 AND ($3::uuid IS NULL OR camera_id = $3)
+         ORDER BY started_at LIMIT 500"
+    ))
+    .bind(from)
+    .bind(to)
+    .bind(camera_id)
+    .fetch_all(db)
+    .await
+}
+
 /// Vérifie la présence de vidéo puis clôt l'enregistrement en base.
 async fn finalize(app: AppState, camera_id: Uuid, active: ActiveRecording, stopped_at: DateTime<Utc>) {
     // Laisse la passerelle clore le dernier segment.
@@ -334,6 +353,9 @@ pub async fn run_recording_watch(app: AppState, shutdown: CancellationToken) {
             .await
             {
                 tracing::warn!(erreur = %describe_db_error(&e), "purge des enregistrements impossible");
+            }
+            if let Err(e) = super::timeline::purge(&app.db, app.settings.get().cameras.recording_retention_days).await {
+                tracing::warn!(erreur = %describe_db_error(&e), "purge des détections impossible");
             }
         }
     }

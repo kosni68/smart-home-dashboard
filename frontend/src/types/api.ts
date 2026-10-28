@@ -16,6 +16,21 @@ export interface MeResponse {
   anonymous_read: boolean;
   setup_required: boolean;
   version: string;
+  /** Mot de passe accepté, code de double authentification attendu. */
+  totp_challenge?: string;
+}
+
+export interface TotpStatus {
+  enabled: boolean;
+  recovery_codes_left: number;
+}
+
+export interface TotpSetup {
+  /** Secret en base32, pour une saisie manuelle dans l'application. */
+  secret: string;
+  otpauth_uri: string;
+  /** QR code de `otpauth_uri` (document SVG). */
+  qr_svg: string;
 }
 
 export interface FieldError {
@@ -168,6 +183,9 @@ export interface ComfortSettings {
   temperature_max: number;
   humidity_min: number;
   humidity_max: number;
+  /** Plage du résumé de nuit (« HH:MM », heure locale). */
+  night_start: string;
+  night_end: string;
 }
 
 export interface ComfortReport {
@@ -175,6 +193,44 @@ export interface ComfortReport {
   outdoor: { source: 'sensor' | 'weather'; air: AirState; raining: boolean; wind_gusts: number | null } | null;
   rooms: RoomAdvice[];
   reason: string | null;
+}
+
+/** Statistiques pondérées par la durée ; les seuils sont ceux de la plage de confort. */
+export interface SeriesStats {
+  min: number;
+  max: number;
+  avg: number;
+  below_seconds: number;
+  above_seconds: number;
+  covered_seconds: number;
+  samples: number;
+}
+
+export type RiskLevel = 'low' | 'moderate' | 'high';
+
+export interface MoldRisk {
+  /** `null` : données insuffisantes. */
+  level: RiskLevel | null;
+  avg_humidity_7d: number | null;
+  humid_hours_7d: number | null;
+  observed_hours_7d: number;
+  /** Humidité relative estimée sur un pont thermique. */
+  cold_spot_humidity: number | null;
+  reasons: string[];
+}
+
+export interface RoomInsight {
+  device_id: Uuid;
+  name: string;
+  room_name: string | null;
+  night: { temperature: SeriesStats | null; humidity: SeriesStats | null };
+  mold: MoldRisk;
+}
+
+export interface ComfortInsights {
+  settings: ComfortSettings;
+  night: { from: IsoDate; to: IsoDate };
+  rooms: RoomInsight[];
 }
 
 // --- MQTT -------------------------------------------------------------------
@@ -337,6 +393,9 @@ export interface BindingInput {
 // --- Volets -----------------------------------------------------------------
 
 export type ShutterCommand = 'open' | 'close' | 'stop' | 'set_position';
+/** `toggle` est résolu par le serveur en `on` ou `off` d'après l'état rapporté. */
+export type SwitchCommand = 'on' | 'off' | 'toggle';
+export type DeviceCommand = ShutterCommand | SwitchCommand;
 export type PhysicalState = 'open' | 'closed' | 'opening' | 'closing' | 'stopped';
 
 export interface ShutterCapabilities {
@@ -364,7 +423,7 @@ export interface ShutterConfig {
 export interface CommandRecord {
   id: Uuid;
   device_id: Uuid;
-  command: ShutterCommand;
+  command: DeviceCommand;
   value: number | null;
   status: 'pending' | 'sent' | 'confirmed' | 'timeout' | 'failed' | 'rejected' | 'unconfirmable';
   source: string;
@@ -378,6 +437,8 @@ export interface DeviceStateView {
   device_id: Uuid;
   state: PhysicalState | null;
   position: number | null;
+  /** Prise ou interrupteur : `true` si allumé. */
+  on?: boolean | null;
   reported_at: IsoDate;
 }
 
@@ -387,6 +448,36 @@ export interface ShutterView {
   room_id: Uuid | null;
   enabled: boolean;
   capabilities: ShutterCapabilities;
+  configured: boolean;
+  has_feedback: boolean;
+  missing: string[];
+  state: DeviceStateView | null;
+  last_command: CommandRecord | null;
+  pending_command: Uuid | null;
+}
+
+// --- Prises et interrupteurs -----------------------------------------------
+
+export interface SwitchConfig {
+  command_topic: string | null;
+  payload_on: string | null;
+  payload_off: string | null;
+  state_topic: string | null;
+  state_format: 'text' | 'json';
+  state_path: string | null;
+  state_on: string[];
+  state_off: string[];
+  confirmation_timeout_seconds: number;
+  min_command_interval_ms: number;
+  qos: number;
+  retain: boolean;
+}
+
+export interface SwitchView {
+  id: Uuid;
+  name: string;
+  room_id: Uuid | null;
+  enabled: boolean;
   configured: boolean;
   has_feedback: boolean;
   missing: string[];
@@ -505,6 +596,27 @@ export interface RecordingRow {
   error: string | null;
 }
 
+/** Détection de la chronologie (début et fin, mode de la maison, vignette). */
+export interface CameraDetection {
+  id: number;
+  camera_id: Uuid;
+  detection: Detection;
+  started_at: IsoDate;
+  /** `null` : en cours ou fin non reçue. */
+  ended_at: IsoDate | null;
+  house_mode: HouseMode | null;
+  has_snapshot: boolean;
+}
+
+export interface CameraTimeline {
+  /** Journée locale (AAAA-MM-JJ). */
+  date: string;
+  from: IsoDate;
+  to: IsoDate;
+  detections: CameraDetection[];
+  recordings: RecordingRow[];
+}
+
 export interface GatewayStatus {
   enabled: boolean;
   reachable: boolean;
@@ -604,6 +716,17 @@ export interface NotificationMessage {
   ts: IsoDate;
 }
 
+// --- Mode de la maison ------------------------------------------------------
+
+export type HouseMode = 'home' | 'away' | 'vacation';
+
+export interface HouseState {
+  mode: HouseMode;
+  since: IsoDate;
+  /** Auteur du changement : `user:…`, `automation:…` ou `system`. */
+  changed_by: string;
+}
+
 // --- Automatisations --------------------------------------------------------
 
 export type CompareOp = '<' | '<=' | '>' | '>=';
@@ -614,7 +737,9 @@ export type Trigger =
   | { type: 'interval'; minutes: number }
   | { type: 'alert'; kind?: AlertKind | null }
   /** `camera_id` absent : toutes les caméras. */
-  | { type: 'camera'; camera_id?: Uuid | null; event: CameraEvent };
+  | { type: 'camera'; camera_id?: Uuid | null; event: CameraEvent }
+  /** `mode` absent : tout changement de mode. */
+  | { type: 'house_mode'; mode?: HouseMode | null };
 
 export type Condition =
   | { type: 'measurement'; device_id: Uuid; kind: string; op: CompareOp; value: number }
@@ -622,7 +747,8 @@ export type Condition =
   | { type: 'weather'; field: string; op: CompareOp; value: number }
   | { type: 'sensor_fresh'; device_id: Uuid }
   /** Activité dans les `within_minutes` dernières minutes (`detected`) ou absence d'activité. */
-  | { type: 'camera_activity'; camera_id: Uuid; detection: Detection; within_minutes: number; detected: boolean };
+  | { type: 'camera_activity'; camera_id: Uuid; detection: Detection; within_minutes: number; detected: boolean }
+  | { type: 'house_mode'; modes: HouseMode[] };
 
 /** Photo jointe : caméra du déclencheur ou caméra désignée. */
 export type PhotoSource = { from: 'trigger' } | { from: 'camera'; camera_id: Uuid };
@@ -630,9 +756,10 @@ export type PhotoSource = { from: 'trigger' } | { from: 'camera'; camera_id: Uui
 export type Action =
   | { type: 'notify'; severity: Severity; message: string; photo?: PhotoSource | null }
   | { type: 'log_event'; message: string }
-  | { type: 'device_command'; device_id: Uuid; command: ShutterCommand; value?: number | null }
+  | { type: 'device_command'; device_id: Uuid; command: DeviceCommand; value?: number | null }
   | { type: 'delay'; seconds: number }
-  | { type: 'record_camera'; camera_id: Uuid; seconds?: number | null };
+  | { type: 'record_camera'; camera_id: Uuid; seconds?: number | null }
+  | { type: 'set_house_mode'; mode: HouseMode };
 
 export interface AutomationDefinition {
   trigger: Trigger;
@@ -865,6 +992,7 @@ export interface CameraDisplaySettings {
   recording_enabled: boolean;
   recording_retention_days: number;
   recording_default_seconds: number;
+  detection_snapshots: boolean;
 }
 
 export interface MqttSettings {
@@ -1006,14 +1134,37 @@ export interface UserRow {
   username: string;
   role: Role;
   enabled: boolean;
+  totp_enabled: boolean;
   created_at: IsoDate;
   last_login_at: IsoDate | null;
+}
+
+// --- Plans de la maison -----------------------------------------------------
+
+/** Emplacement sur le plan, en fraction de la largeur (`x`) et de la hauteur (`y`) de l'image. */
+export interface PlanItem {
+  kind: 'device' | 'camera';
+  id: Uuid;
+  x: number;
+  y: number;
+}
+
+export interface FloorPlan {
+  id: Uuid;
+  name: string;
+  sort_order: number;
+  items: PlanItem[];
+  /** `null` : aucune image envoyée. */
+  image_type: string | null;
+  created_at: IsoDate;
+  updated_at: IsoDate;
 }
 
 // --- Vue d'ensemble et santé ------------------------------------------------
 
 export interface Overview {
   server_time: IsoDate;
+  house: HouseState;
   sensors: SensorView[];
   mqtt: MqttStatus;
   cameras: CameraView[];

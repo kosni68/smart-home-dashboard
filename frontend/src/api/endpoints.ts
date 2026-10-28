@@ -10,11 +10,14 @@ import type {
   BindingInput,
   CameraInput,
   CameraTest,
+  CameraTimeline,
   CameraView,
+  ComfortInsights,
   ComfortReport,
   CommandRecord,
   DecoderConfig,
   Device,
+  DeviceCommand,
   DiscoveryResponse,
   DiagnosticsResponse,
   EnergyHistory,
@@ -23,8 +26,12 @@ import type {
   EventRecord,
   ExtremesResponse,
   FieldError,
+  FloorPlan,
+  PlanItem,
   GeoResult,
   HistoryResponse,
+  HouseMode,
+  HouseState,
   KindInfo,
   MeResponse,
   MqttStatus,
@@ -37,8 +44,10 @@ import type {
   SensorView,
   Settings,
   SettingsResponse,
-  ShutterCommand,
   ShutterView,
+  SwitchView,
+  TotpSetup,
+  TotpStatus,
   SystemHealth,
   UserRow,
   WeatherResponse,
@@ -49,7 +58,9 @@ import type {
 /** Clés de cache React Query, centralisées pour l'invalidation temps réel. */
 export const keys = {
   me: ['me'] as const,
+  totp: ['totp'] as const,
   overview: ['overview'] as const,
+  house: ['house'] as const,
   sensors: ['sensors'] as const,
   kinds: ['kinds'] as const,
   history: (kind: string, range: string, ids: string) => ['history', kind, range, ids] as const,
@@ -57,8 +68,11 @@ export const keys = {
   extremes: (kind: string) => ['extremes', kind] as const,
   extremesAll: ['extremes'] as const,
   comfort: ['comfort'] as const,
+  comfortInsights: ['comfort-insights'] as const,
   recordings: (cameraId: string | null) => ['recordings', cameraId] as const,
   recordingsAll: ['recordings'] as const,
+  cameraTimeline: (date: string, cameraId: string | null) => ['camera-timeline', date, cameraId] as const,
+  cameraTimelineAll: ['camera-timeline'] as const,
   events: (filters: object) => ['events', filters] as const,
   eventsAll: ['events'] as const,
   alerts: (status: string, offset: number) => ['alerts', status, offset] as const,
@@ -75,6 +89,7 @@ export const keys = {
   diagnostics: (topic: string) => ['mqtt-diagnostics', topic] as const,
   diagnosticsAll: ['mqtt-diagnostics'] as const,
   shutters: ['shutters'] as const,
+  switches: ['switches'] as const,
   commands: (id: string) => ['commands', id] as const,
   commandsAll: ['commands'] as const,
   weather: ['weather'] as const,
@@ -85,6 +100,7 @@ export const keys = {
   emergency: ['emergency-stop'] as const,
   health: ['health'] as const,
   users: ['users'] as const,
+  floorPlans: ['floor-plans'] as const,
 };
 
 export interface EventFilters {
@@ -102,6 +118,13 @@ export const api = {
   // Authentification
   me: () => http.get<MeResponse>('/auth/me'),
   login: (username: string, password: string) => http.post<MeResponse>('/auth/login', { username, password }),
+  loginTotp: (challenge: string, code: string) => http.post<MeResponse>('/auth/login/totp', { challenge, code }),
+  totpStatus: () => http.get<TotpStatus>('/auth/totp'),
+  totpSetup: (password: string) => http.post<TotpSetup>('/auth/totp/setup', { password }),
+  totpEnable: (code: string) => http.post<{ recovery_codes: string[] }>('/auth/totp/enable', { code }),
+  totpDisable: (password: string, code: string) => http.post<void>('/auth/totp/disable', { password, code }),
+  totpRecoveryCodes: (code: string) => http.post<{ recovery_codes: string[] }>('/auth/totp/recovery-codes', { code }),
+  resetUserTotp: (id: string) => http.post<void>(`/users/${id}/reset-totp`),
   logout: () => http.post<void>('/auth/logout'),
   changePassword: (current_password: string, new_password: string) =>
     http.post<void>('/auth/password', { current_password, new_password }),
@@ -112,16 +135,21 @@ export const api = {
 
   // Données
   overview: () => http.get<Overview>('/overview'),
+  house: () => http.get<HouseState>('/house'),
+  setHouseMode: (mode: HouseMode) => http.put<HouseState>('/house', { mode }),
   sensors: () => http.get<SensorView[]>('/sensors'),
   kinds: () => http.get<KindInfo[]>('/measurements/kinds'),
   history: (kind: string, range: string, deviceIds?: string[]) =>
     http.get<HistoryResponse>(`/measurements/history${query({ kind, range, device_ids: deviceIds?.join(',') })}`),
   extremes: (kind: string, period: 'today' | '24h' = 'today') => http.get<ExtremesResponse>(`/measurements/extremes${query({ kind, period })}`),
   comfort: () => http.get<ComfortReport>('/comfort'),
+  comfortInsights: () => http.get<ComfortInsights>('/comfort/insights'),
   recordings: (cameraId: string | null, limit = 20, offset = 0) =>
     http.get<Page<RecordingRow>>(`/recordings${query({ camera_id: cameraId, limit, offset })}`),
   startRecording: (cameraId: string, seconds?: number) => http.post<RecordingRow>(`/cameras/${cameraId}/record`, { seconds }),
   stopRecording: (cameraId: string) => http.del(`/cameras/${cameraId}/record`),
+  cameraTimeline: (date: string, cameraId: string | null) => http.get<CameraTimeline>(`/cameras/timeline${query({ date, camera_id: cameraId })}`),
+  detectionSnapshotUrl: (id: number) => `/api/cameras/detections/${id}/snapshot`,
   events: (f: EventFilters) => http.get<Page<EventRecord>>(`/events${query({ ...f })}`),
   alerts: (status: string, limit = 50, offset = 0) => http.get<Page<AlertRecord>>(`/alerts${query({ status, limit, offset })}`),
   ackAlert: (id: string) => http.post<AlertRecord>(`/alerts/${id}/ack`),
@@ -131,8 +159,9 @@ export const api = {
   energySummary: () => http.get<EnergySummary>('/energy/summary'),
   energyHistory: (role: EnergyRole, period: string) => http.get<EnergyHistory>(`/energy/history${query({ role, period })}`),
   shutters: () => http.get<ShutterView[]>('/shutters'),
+  switches: () => http.get<SwitchView[]>('/switches'),
   commands: (deviceId: string) => http.get<CommandRecord[]>(`/devices/${deviceId}/commands`),
-  sendCommand: (deviceId: string, command: ShutterCommand, value?: number) =>
+  sendCommand: (deviceId: string, command: DeviceCommand, value?: number) =>
     http.post<CommandRecord>(`/devices/${deviceId}/commands`, { command, value }),
   health: () => http.get<SystemHealth>('/system/health'),
 
@@ -186,6 +215,13 @@ export const api = {
   setAutomationEnabled: (id: string, enabled: boolean) => http.put<AutomationRule>(`/automations/${id}/enabled`, { enabled }),
   validateAutomation: (body: AutomationInput) => http.post<{ valid: boolean; errors: FieldError[] }>('/automations/validate', body),
   automationRuns: (ruleId?: string) => http.get<AutomationRun[]>(`/automations/runs${query({ rule_id: ruleId, limit: 50 })}`),
+  floorPlans: () => http.get<FloorPlan[]>('/floor-plans'),
+  createFloorPlan: (name: string) => http.post<FloorPlan>('/floor-plans', { name }),
+  updateFloorPlan: (id: string, body: { name: string; items?: PlanItem[]; sort_order?: number }) => http.put<FloorPlan>(`/floor-plans/${id}`, body),
+  deleteFloorPlan: (id: string) => http.del(`/floor-plans/${id}`),
+  uploadFloorPlanImage: (id: string, file: Blob) => http.upload<FloorPlan>(`/floor-plans/${id}/image`, file),
+  /** `version` (date de modification) contourne le cache du navigateur après un nouvel envoi. */
+  floorPlanImageUrl: (plan: Pick<FloorPlan, 'id' | 'updated_at'>) => `/api/floor-plans/${plan.id}/image?v=${encodeURIComponent(plan.updated_at)}`,
   emergencyStop: () => http.get<{ active: boolean }>('/automations/emergency-stop'),
   setEmergencyStop: (active: boolean) => http.put<{ active: boolean }>('/automations/emergency-stop', { active }),
 };

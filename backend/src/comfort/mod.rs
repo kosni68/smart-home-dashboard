@@ -6,6 +6,8 @@
 //! réchauffé, assèchera ou humidifiera la pièce : c'est elle qu'il faut
 //! comparer, pas l'humidité relative.
 
+pub mod insights;
+
 use chrono::Utc;
 use serde::Serialize;
 use uuid::Uuid;

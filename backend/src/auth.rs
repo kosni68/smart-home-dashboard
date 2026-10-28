@@ -5,6 +5,7 @@
 //!   `SameSite=Strict` ; seul son condensat SHA-256 est stocké en base, ce qui
 //!   permet la révocation (déconnexion, changement de mot de passe).
 //! - Rôles : `admin` (configuration, commandes) et `viewer` (consultation).
+//! - Double authentification facultative par compte ([`crate::totp`]).
 //! - Mode kiosque optionnel : consultation sans connexion (lecture seule).
 //! - Limitation des tentatives de connexion par adresse IP et identifiant.
 //! - Protection CSRF : les requêtes modifiantes dont l'en-tête `Origin` ne
@@ -395,6 +396,7 @@ pub struct UserRow {
     pub username: String,
     pub role: String,
     pub enabled: bool,
+    pub totp_enabled: bool,
     pub created_at: DateTime<Utc>,
     pub last_login_at: Option<DateTime<Utc>>,
 }
@@ -417,9 +419,11 @@ pub struct UpdateUser {
 }
 
 pub async fn list_users(db: &PgPool) -> Result<Vec<UserRow>, sqlx::Error> {
-    sqlx::query_as("SELECT id, username, role, enabled, created_at, last_login_at FROM users ORDER BY username")
-        .fetch_all(db)
-        .await
+    sqlx::query_as(
+        "SELECT id, username, role, enabled, totp_enabled, created_at, last_login_at FROM users ORDER BY username",
+    )
+    .fetch_all(db)
+    .await
 }
 
 pub async fn create_user(db: &PgPool, input: NewUser) -> AppResult<UserRow> {
@@ -439,7 +443,7 @@ pub async fn create_user(db: &PgPool, input: NewUser) -> AppResult<UserRow> {
     let hash = hash_password(&input.password)?;
     Ok(sqlx::query_as(
         "INSERT INTO users (id, username, password_hash, role) VALUES ($1, $2, $3, $4)
-         RETURNING id, username, role, enabled, created_at, last_login_at",
+         RETURNING id, username, role, enabled, totp_enabled, created_at, last_login_at",
     )
     .bind(Uuid::new_v4())
     .bind(&input.username)
@@ -483,7 +487,7 @@ pub async fn update_user(db: &PgPool, id: Uuid, input: UpdateUser) -> AppResult<
     let row: UserRow = sqlx::query_as(
         "UPDATE users SET role = COALESCE($2, role), enabled = COALESCE($3, enabled),
             password_hash = COALESCE($4, password_hash), updated_at = now()
-         WHERE id = $1 RETURNING id, username, role, enabled, created_at, last_login_at",
+         WHERE id = $1 RETURNING id, username, role, enabled, totp_enabled, created_at, last_login_at",
     )
     .bind(id)
     .bind(&input.role)
@@ -517,6 +521,7 @@ pub async fn delete_user(db: &PgPool, id: Uuid, actor: &AuthUser) -> AppResult<(
         }
         _ => {}
     }
+    crate::totp::disable(db, id).await?;
     sqlx::query("DELETE FROM users WHERE id = $1")
         .bind(id)
         .execute(db)

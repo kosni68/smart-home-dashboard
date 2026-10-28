@@ -1,4 +1,4 @@
-//! Équipements génériques (capteurs, volets, compteurs...) et liaisons MQTT.
+//! Équipements génériques (capteurs, volets, prises, compteurs...) et liaisons MQTT.
 //!
 //! Un équipement déclare des capacités et une configuration propres à son
 //! type. Les équipements commandables passent par [`DeviceService`], qui
@@ -7,6 +7,7 @@
 //! qu'après un retour d'état cohérent.
 
 pub mod shutter;
+pub mod switch;
 
 use std::{
     collections::HashMap,
@@ -21,7 +22,10 @@ use serde_json::{Value, json};
 use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
 
-use self::shutter::{PhysicalState, ShutterCapabilities, ShutterCommand, ShutterConfig, ShutterReport};
+use self::{
+    shutter::{PhysicalState, ShutterCapabilities, ShutterCommand, ShutterConfig, ShutterReport},
+    switch::{SwitchCommand, SwitchConfig},
+};
 use crate::{
     error::{AppError, AppResult, Validator},
     events::{Category, NewEvent, Severity},
@@ -133,6 +137,16 @@ pub fn validate_device(input: &DeviceInput) -> AppResult<()> {
         }
         if let Err(e) = serde_json::from_value::<ShutterCapabilities>(object_or_empty(input.capabilities.clone())) {
             v.add("capabilities", format!("capacités invalides : {e}"));
+        }
+    }
+    if input.kind == "switch" {
+        match serde_json::from_value::<SwitchConfig>(object_or_empty(input.config.clone())) {
+            Ok(cfg) => {
+                v.extend(switch::validate(&cfg));
+            }
+            Err(e) => {
+                v.add("config", format!("configuration de prise invalide : {e}"));
+            }
         }
     }
     v.finish()
@@ -386,36 +400,123 @@ pub struct CommandRecord {
     pub confirmed_at: Option<DateTime<Utc>>,
 }
 
+/// Commande d'un équipement : volet ou prise/interrupteur. Sérialisée par
+/// son seul nom (`open`, `close`, `stop`, `set_position`, `on`, `off`, `toggle`).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum DeviceCommand {
+    Shutter(ShutterCommand),
+    Switch(SwitchCommand),
+}
+
+impl DeviceCommand {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Shutter(c) => c.as_str(),
+            Self::Switch(c) => c.as_str(),
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Shutter(c) => c.label(),
+            Self::Switch(c) => c.label(),
+        }
+    }
+}
+
+impl From<ShutterCommand> for DeviceCommand {
+    fn from(c: ShutterCommand) -> Self {
+        Self::Shutter(c)
+    }
+}
+
+impl From<SwitchCommand> for DeviceCommand {
+    fn from(c: SwitchCommand) -> Self {
+        Self::Switch(c)
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct DeviceStateView {
     pub device_id: Uuid,
+    /// État d'un volet.
     pub state: Option<PhysicalState>,
     pub position: Option<f64>,
+    /// État d'une prise ou d'un interrupteur (`true` : allumé).
+    pub on: Option<bool>,
     pub reported_at: DateTime<Utc>,
 }
 
+/// Comportement propre au type d'équipement commandable.
 #[derive(Debug, Clone)]
-struct ShutterRuntime {
+enum Controller {
+    Shutter {
+        caps: ShutterCapabilities,
+        config: ShutterConfig,
+    },
+    Switch(SwitchConfig),
+}
+
+#[derive(Debug, Clone)]
+struct DeviceRuntime {
     id: Uuid,
     name: String,
     enabled: bool,
-    caps: ShutterCapabilities,
-    config: ShutterConfig,
+    controller: Controller,
+}
+
+impl DeviceRuntime {
+    fn state_topic(&self) -> Option<&str> {
+        match &self.controller {
+            Controller::Shutter { config, .. } => config.state_topic.as_deref(),
+            Controller::Switch(config) => config.state_topic.as_deref(),
+        }
+        .filter(|t| !t.is_empty())
+    }
+
+    /// QoS, retain, délai de confirmation (s) et intervalle minimal (ms).
+    fn delivery(&self) -> (u8, bool, u32, u64) {
+        match &self.controller {
+            Controller::Shutter { config: c, .. } => (
+                c.qos,
+                c.retain,
+                c.confirmation_timeout_seconds,
+                c.min_command_interval_ms,
+            ),
+            Controller::Switch(c) => (
+                c.qos,
+                c.retain,
+                c.confirmation_timeout_seconds,
+                c.min_command_interval_ms,
+            ),
+        }
+    }
+}
+
+/// Retour d'état interprété.
+#[derive(Debug, Clone)]
+enum Report {
+    Shutter(ShutterReport),
+    Switch(bool),
 }
 
 #[derive(Debug, Clone)]
 struct PendingCommand {
     id: Uuid,
-    command: ShutterCommand,
+    command: DeviceCommand,
     target: Option<f64>,
     deadline: DateTime<Utc>,
 }
 
 type StateRow = (Uuid, Option<String>, Option<f64>, DateTime<Utc>);
 
+/// Types d'équipements pilotés par [`DeviceService`].
+const COMMANDABLE_KINDS: [&str; 2] = ["shutter", "switch"];
+
 pub struct DeviceService {
     publisher: Arc<dyn CommandPublisher>,
-    shutters: RwLock<Vec<ShutterRuntime>>,
+    devices: RwLock<Vec<DeviceRuntime>>,
     pending: Mutex<HashMap<Uuid, PendingCommand>>,
     last_command: Mutex<HashMap<Uuid, Instant>>,
     states: RwLock<HashMap<Uuid, DeviceStateView>>,
@@ -427,7 +528,7 @@ impl DeviceService {
     pub fn new(publisher: Arc<dyn CommandPublisher>) -> Self {
         Self {
             publisher,
-            shutters: RwLock::new(Vec::new()),
+            devices: RwLock::new(Vec::new()),
             pending: Mutex::new(HashMap::new()),
             last_command: Mutex::new(HashMap::new()),
             states: RwLock::new(HashMap::new()),
@@ -435,23 +536,35 @@ impl DeviceService {
     }
 
     pub async fn reload(&self, db: &PgPool) -> Result<(), sqlx::Error> {
-        let rows = list_devices(db, None, Some("shutter")).await?;
-        let shutters = rows
+        let rows = list_devices(db, None, None).await?;
+        let devices = rows
             .into_iter()
-            .map(|d| ShutterRuntime {
+            .filter(|d| COMMANDABLE_KINDS.contains(&d.kind.as_str()))
+            .map(|d| DeviceRuntime {
                 id: d.id,
                 name: d.name,
                 enabled: d.enabled,
-                caps: serde_json::from_value(d.capabilities).unwrap_or_default(),
-                config: serde_json::from_value(d.config).unwrap_or_default(),
+                controller: if d.kind == "switch" {
+                    Controller::Switch(serde_json::from_value(d.config).unwrap_or_default())
+                } else {
+                    Controller::Shutter {
+                        caps: serde_json::from_value(d.capabilities).unwrap_or_default(),
+                        config: serde_json::from_value(d.config).unwrap_or_default(),
+                    }
+                },
             })
             .collect();
-        *self.shutters.write().expect("verrou volets") = shutters;
+        *self.devices.write().expect("verrou équipements") = devices;
         let states: Vec<StateRow> = sqlx::query_as("SELECT device_id, state, position, reported_at FROM device_states")
             .fetch_all(db)
             .await?;
         let mut map = self.states.write().expect("verrou états");
         for (device_id, state, position, reported_at) in states {
+            let on = match state.as_deref() {
+                Some("on") => Some(true),
+                Some("off") => Some(false),
+                _ => None,
+            };
             let state = state.and_then(|s| serde_json::from_value(Value::String(s)).ok());
             map.insert(
                 device_id,
@@ -459,6 +572,7 @@ impl DeviceService {
                     device_id,
                     state,
                     position,
+                    on,
                     reported_at,
                 },
             );
@@ -467,12 +581,12 @@ impl DeviceService {
     }
 
     pub fn state_topics(&self) -> Vec<String> {
-        self.shutters
+        self.devices
             .read()
-            .expect("verrou volets")
+            .expect("verrou équipements")
             .iter()
-            .filter(|s| s.enabled)
-            .filter_map(|s| s.config.state_topic.clone().filter(|t| !t.is_empty()))
+            .filter(|d| d.enabled)
+            .filter_map(|d| d.state_topic().map(str::to_string))
             .collect()
     }
 
@@ -492,7 +606,7 @@ impl DeviceService {
         &self,
         app: &AppState,
         device_id: Uuid,
-        cmd: ShutterCommand,
+        cmd: DeviceCommand,
         value: Option<f64>,
         source: &str,
     ) -> AppResult<CommandRecord> {
@@ -501,19 +615,43 @@ impl DeviceService {
                 "l'envoi de commandes aux équipements est désactivé (Configuration > Sécurité)".into(),
             ));
         }
-        let shutter = self
-            .shutters
+        let device = self
+            .devices
             .read()
-            .expect("verrou volets")
+            .expect("verrou équipements")
             .iter()
-            .find(|s| s.id == device_id)
+            .find(|d| d.id == device_id)
             .cloned()
-            .ok_or_else(|| AppError::not_found("volet"))?;
-        if !shutter.enabled {
+            .ok_or_else(|| AppError::not_found("équipement commandable"))?;
+        if !device.enabled {
             return Err(AppError::Conflict("équipement désactivé".into()));
         }
-        let (topic, payload) =
-            shutter::command_payload(&shutter.config, &shutter.caps, cmd, value).map_err(AppError::Conflict)?;
+        // Bascule : résolue d'après le dernier état rapporté.
+        let cmd = match cmd {
+            DeviceCommand::Switch(SwitchCommand::Toggle) => match self.state_of(device_id).and_then(|s| s.on) {
+                Some(true) => DeviceCommand::Switch(SwitchCommand::Off),
+                Some(false) => DeviceCommand::Switch(SwitchCommand::On),
+                None => {
+                    return Err(AppError::Conflict(
+                        "état actuel inconnu : choisissez « allumer » ou « éteindre »".into(),
+                    ));
+                }
+            },
+            other => other,
+        };
+        let (topic, payload) = match (&device.controller, cmd) {
+            (Controller::Shutter { caps, config }, DeviceCommand::Shutter(c)) => {
+                shutter::command_payload(config, caps, c, value)
+            }
+            (Controller::Switch(config), DeviceCommand::Switch(c)) => switch::command_payload(config, c),
+            _ => Err("commande incompatible avec ce type d'équipement".to_string()),
+        }
+        .map_err(AppError::Conflict)?;
+        let value = match cmd {
+            DeviceCommand::Shutter(ShutterCommand::SetPosition) => value,
+            _ => None,
+        };
+        let (qos, retain, timeout_seconds, min_interval_ms) = device.delivery();
 
         {
             let pending = self.pending.lock().expect("verrou commandes");
@@ -527,7 +665,7 @@ impl DeviceService {
         }
         {
             let mut last = self.last_command.lock().expect("verrou commandes");
-            let min_interval = Duration::from_millis(shutter.config.min_command_interval_ms);
+            let min_interval = Duration::from_millis(min_interval_ms);
             if last.get(&device_id).is_some_and(|t| t.elapsed() < min_interval) {
                 return Err(AppError::TooManyRequests(
                     "commande trop rapprochée de la précédente".into(),
@@ -546,11 +684,8 @@ impl DeviceService {
             .execute(&app.db)
             .await?;
 
-        let result = self
-            .publisher
-            .publish(&topic, payload.into_bytes(), shutter.config.qos, shutter.config.retain)
-            .await;
-        let has_feedback = shutter.config.state_topic.as_deref().is_some_and(|t| !t.is_empty());
+        let result = self.publisher.publish(&topic, payload.into_bytes(), qos, retain).await;
+        let has_feedback = device.state_topic().is_some();
         let (status, error) = match &result {
             Ok(()) if has_feedback => ("sent", None),
             Ok(()) => ("unconfirmable", None),
@@ -565,7 +700,7 @@ impl DeviceService {
         .await?;
 
         if status == "sent" {
-            let deadline = Utc::now() + chrono::Duration::seconds(shutter.config.confirmation_timeout_seconds.into());
+            let deadline = Utc::now() + chrono::Duration::seconds(timeout_seconds.into());
             self.pending.lock().expect("verrou commandes").insert(
                 device_id,
                 PendingCommand {
@@ -580,18 +715,18 @@ impl DeviceService {
             "failed" => format!(
                 "Échec de la commande « {} » pour {} : {}",
                 cmd.label(),
-                shutter.name,
+                device.name,
                 error.clone().unwrap_or_default()
             ),
             "unconfirmable" => format!(
                 "Commande « {} » transmise à {} (aucun retour d'état configuré : exécution non confirmée)",
                 cmd.label(),
-                shutter.name
+                device.name
             ),
             _ => format!(
                 "Commande « {} » transmise à {}, en attente de confirmation",
                 cmd.label(),
-                shutter.name
+                device.name
             ),
         };
         app.events.emit(
@@ -615,90 +750,118 @@ impl DeviceService {
         Ok(record)
     }
 
-    /// Traite un éventuel message de retour d'état de volet.
+    /// Traite un éventuel message de retour d'état (volet, prise).
     pub async fn handle_state_message(&self, app: &AppState, msg: &InboundMessage) -> Vec<BindingResult> {
-        let matching: Vec<ShutterRuntime> = self
-            .shutters
+        let matching: Vec<DeviceRuntime> = self
+            .devices
             .read()
-            .expect("verrou volets")
+            .expect("verrou équipements")
             .iter()
-            .filter(|s| {
-                s.enabled
-                    && s.config
-                        .state_topic
-                        .as_deref()
-                        .is_some_and(|t| !t.is_empty() && topic_matches(t, &msg.topic))
-            })
+            .filter(|d| d.enabled && d.state_topic().is_some_and(|t| topic_matches(t, &msg.topic)))
             .cloned()
             .collect();
         let mut results = Vec::new();
-        for s in matching {
-            match shutter::parse_state(&s.config, &msg.payload) {
-                Ok(report) => {
-                    self.apply_report(app, &s, &report, msg.received_at).await;
-                    results.push(BindingResult {
-                        binding_id: s.id,
-                        device_id: s.id,
-                        device_name: s.name.clone(),
-                        status: BindingResultStatus::Ok,
-                        values: Vec::new(),
-                        message: Some(format!(
-                            "état volet : {:?}, position : {:?}",
-                            report.state, report.position
-                        )),
-                        timestamp_source: None,
-                    });
-                }
-                Err(e) => results.push(BindingResult {
-                    binding_id: s.id,
-                    device_id: s.id,
-                    device_name: s.name.clone(),
-                    status: BindingResultStatus::Error,
-                    values: Vec::new(),
-                    message: Some(e),
-                    timestamp_source: None,
+        for d in matching {
+            let parsed = match &d.controller {
+                Controller::Shutter { config, .. } => shutter::parse_state(config, &msg.payload).map(|r| {
+                    let text = format!("état volet : {:?}, position : {:?}", r.state, r.position);
+                    (Report::Shutter(r), text)
                 }),
-            }
+                Controller::Switch(config) => switch::parse_state(config, &msg.payload).map(|on| {
+                    let text = format!("état : {}", if on { "allumé" } else { "éteint" });
+                    (Report::Switch(on), text)
+                }),
+            };
+            let (status, message) = match parsed {
+                Ok((report, text)) => {
+                    self.apply_report(app, &d, &report, msg.received_at).await;
+                    (BindingResultStatus::Ok, text)
+                }
+                Err(e) => (BindingResultStatus::Error, e),
+            };
+            results.push(BindingResult {
+                binding_id: d.id,
+                device_id: d.id,
+                device_name: d.name.clone(),
+                status,
+                values: Vec::new(),
+                message: Some(message),
+                timestamp_source: None,
+            });
         }
         results
     }
 
-    async fn apply_report(&self, app: &AppState, s: &ShutterRuntime, report: &ShutterReport, at: DateTime<Utc>) {
-        let view = {
+    async fn apply_report(&self, app: &AppState, d: &DeviceRuntime, report: &Report, at: DateTime<Utc>) {
+        let (view, previous) = {
             let mut states = self.states.write().expect("verrou états");
-            let previous = states.get(&s.id).cloned();
-            let view = DeviceStateView {
-                device_id: s.id,
-                state: report.state.or(previous.as_ref().and_then(|p| p.state)),
-                position: report.position.or(previous.as_ref().and_then(|p| p.position)),
-                reported_at: at,
+            let previous = states.get(&d.id).cloned();
+            let view = match report {
+                Report::Shutter(r) => DeviceStateView {
+                    device_id: d.id,
+                    state: r.state.or(previous.as_ref().and_then(|p| p.state)),
+                    position: r.position.or(previous.as_ref().and_then(|p| p.position)),
+                    on: None,
+                    reported_at: at,
+                },
+                Report::Switch(on) => DeviceStateView {
+                    device_id: d.id,
+                    state: None,
+                    position: None,
+                    on: Some(*on),
+                    reported_at: at,
+                },
             };
-            states.insert(s.id, view.clone());
-            view
+            states.insert(d.id, view.clone());
+            (view, previous)
         };
-        let state_text = view
-            .state
-            .and_then(|st| serde_json::to_value(st).ok())
-            .and_then(|v| v.as_str().map(str::to_string));
+        let state_text = match view.on {
+            Some(true) => Some("on".to_string()),
+            Some(false) => Some("off".to_string()),
+            None => view
+                .state
+                .and_then(|st| serde_json::to_value(st).ok())
+                .and_then(|v| v.as_str().map(str::to_string)),
+        };
         if let Err(e) = sqlx::query(
             "INSERT INTO device_states (device_id, state, position, reported_at) VALUES ($1, $2, $3, $4)
              ON CONFLICT (device_id) DO UPDATE SET state = EXCLUDED.state, position = EXCLUDED.position, reported_at = EXCLUDED.reported_at",
         )
-        .bind(s.id)
+        .bind(d.id)
         .bind(state_text)
         .bind(view.position)
         .bind(at)
         .execute(&app.db)
         .await
         {
-            tracing::warn!(erreur = %crate::storage::describe_db_error(&e), "état de volet non enregistré");
+            tracing::warn!(erreur = %crate::storage::describe_db_error(&e), "état d'équipement non enregistré");
         }
         app.hub.publish("device_state", &view);
 
-        let pending = self.pending.lock().expect("verrou commandes").get(&s.id).cloned();
+        // Changement d'état d'une prise (commande ou bouton du module).
+        if let (Some(on), Some(was)) = (view.on, previous.and_then(|p| p.on)) {
+            if on != was {
+                app.events.emit(
+                    NewEvent::new(
+                        Category::Device,
+                        Severity::Info,
+                        "device",
+                        format!("« {} » {}", d.name, if on { "allumé(e)" } else { "éteint(e)" }),
+                    )
+                    .device(d.id),
+                );
+            }
+        }
+
+        let pending = self.pending.lock().expect("verrou commandes").get(&d.id).cloned();
         if let Some(p) = pending {
-            if shutter::confirms(p.command, p.target, report) {
-                self.pending.lock().expect("verrou commandes").remove(&s.id);
+            let confirmed = match (p.command, report) {
+                (DeviceCommand::Shutter(c), Report::Shutter(r)) => shutter::confirms(c, p.target, r),
+                (DeviceCommand::Switch(c), Report::Switch(on)) => switch::confirms(c, *on),
+                _ => false,
+            };
+            if confirmed {
+                self.pending.lock().expect("verrou commandes").remove(&d.id);
                 let updated: Result<Option<CommandRecord>, _> = sqlx::query_as("UPDATE device_commands SET status = 'confirmed', confirmed_at = now() WHERE id = $1 AND status = 'sent'
                      RETURNING id, device_id, command, value, status, source, error, requested_at, sent_at, confirmed_at")
                 .bind(p.id)
@@ -710,9 +873,9 @@ impl DeviceService {
                             Category::Device,
                             Severity::Info,
                             "device",
-                            format!("Commande « {} » confirmée par {}", p.command.label(), s.name),
+                            format!("Commande « {} » confirmée par {}", p.command.label(), d.name),
                         )
-                        .device(s.id),
+                        .device(d.id),
                     );
                     app.hub.publish("device_command", &record);
                 }
@@ -745,12 +908,12 @@ impl DeviceService {
             .await;
             if let Ok(Some(record)) = updated {
                 let name = self
-                    .shutters
+                    .devices
                     .read()
-                    .expect("verrou volets")
+                    .expect("verrou équipements")
                     .iter()
-                    .find(|s| s.id == device_id)
-                    .map(|s| s.name.clone())
+                    .find(|d| d.id == device_id)
+                    .map(|d| d.name.clone())
                     .unwrap_or_default();
                 app.events.emit(
                     NewEvent::new(
@@ -813,6 +976,30 @@ mod tests {
         assert!(validate_device(&device("shutter", Some(json!({"command_topic": "a/+/b"})))).is_err());
         assert!(validate_device(&device("shutter", Some(json!({"command_topic": "volets/salon/set"})))).is_ok());
         assert!(validate_device(&device("sensor", Some(json!([1, 2])))).is_err());
+        assert!(validate_device(&device("switch", Some(json!({"command_topic": "prise/#"})))).is_err());
+        assert!(
+            validate_device(&device(
+                "switch",
+                Some(json!({"command_topic": "cmnd/prise/POWER", "payload_on": "ON", "payload_off": "OFF"}))
+            ))
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn device_commands_are_named_by_their_command_alone() {
+        let parse = |v: Value| serde_json::from_value::<DeviceCommand>(v);
+        assert_eq!(
+            parse(json!("close")).unwrap(),
+            DeviceCommand::Shutter(ShutterCommand::Close)
+        );
+        assert_eq!(parse(json!("on")).unwrap(), DeviceCommand::Switch(SwitchCommand::On));
+        assert!(parse(json!("explode")).is_err());
+        assert_eq!(
+            serde_json::to_value(DeviceCommand::Switch(SwitchCommand::Toggle)).unwrap(),
+            json!("toggle")
+        );
+        assert_eq!(DeviceCommand::from(ShutterCommand::Stop).label(), "arrêter");
     }
 
     #[test]

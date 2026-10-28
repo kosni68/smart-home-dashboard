@@ -24,10 +24,13 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "serd
 chrono-tz = "0.10"
 futures-util = { version = "0.3", default-features = false, features = ["std", "sink"] }
 hkdf = "0.12"
+hmac = "0.12"
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
 ipnet = "2"
 md-5 = "0.10"
 p256 = { version = "0.13", default-features = false, features = ["ecdh", "ecdsa", "std"] }
 percent-encoding = "2"
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 rumqttc = { version = "0.24", default-features = false }
 serde = { version = "1", features = ["derive"] }

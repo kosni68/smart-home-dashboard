@@ -252,13 +252,21 @@ export function CameraSettings() {
                     <Input {...p} type="number" min={10} max={1800} value={display.draft!.recording_default_seconds} onChange={(e) => display.update({ recording_default_seconds: Number(e.target.value) })} />
                   )}
                 </Field>
-                <Field label="Conservation des vidéos (jours)" hint="Suppression automatique par la passerelle vidéo" error={display.fieldError('recording_retention_days')}>
+                <Field label="Conservation des vidéos et des détections (jours)" hint="Suppression automatique (vidéos, chronologie)" error={display.fieldError('recording_retention_days')}>
                   {(p) => (
                     <Input {...p} type="number" min={1} max={90} value={display.draft!.recording_retention_days} onChange={(e) => display.update({ recording_retention_days: Number(e.target.value) })} />
                   )}
                 </Field>
               </div>
             </fieldset>
+            <div className="sm:col-span-2">
+              <Switch
+                checked={display.draft.detection_snapshots}
+                onCheckedChange={(detection_snapshots) => display.update({ detection_snapshots })}
+                label="Photo de chaque détection dans la chronologie"
+                description="Vignette réduite prise au début de chaque mouvement ou personne détecté (détection ONVIF), au plus une toutes les 20 secondes par caméra."
+              />
+            </div>
           </div>
         )}
       </SectionCard>

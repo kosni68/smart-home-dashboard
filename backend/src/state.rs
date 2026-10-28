@@ -16,6 +16,7 @@ use crate::{
     crypto::SecretBox,
     devices::{CommandPublisher, DeviceService, MqttCommandPublisher},
     events::{EventSink, NewEvent},
+    house::HouseService,
     hub::Hub,
     mqtt::{MqttControl, MqttHandle, diagnostics::Diagnostics, discovery::DiscoveryService},
     netguard::NetworkPolicy,
@@ -23,6 +24,7 @@ use crate::{
     sensors::SensorRegistry,
     settings::SettingsStore,
     storage::persister::{MeasurementRow, Persister},
+    totp::Challenges,
     weather::{OpenMeteo, WeatherProvider, WeatherService},
     webpush::{WebPushNotifier, WebPushService},
 };
@@ -43,11 +45,14 @@ pub struct AppStateInner {
     pub cameras: CameraService,
     pub devices: DeviceService,
     pub automation: AutomationHandle,
+    pub house: HouseService,
     pub weather: WeatherService,
     pub push: Arc<PushService>,
     pub web_push: Arc<WebPushService>,
     pub notifiers: Vec<Box<dyn Notifier>>,
     pub login_limiter: LoginLimiter,
+    /// Connexions en attente du second facteur.
+    pub totp_challenges: Challenges,
     pub started_at: DateTime<Utc>,
     pub shutdown: CancellationToken,
 }
@@ -85,6 +90,7 @@ impl AppState {
         let hub = Hub::new(1024);
         let (events, events_rx) = EventSink::new(hub.clone(), 2_000);
         let settings = SettingsStore::load(&db, &config).await?;
+        let house = HouseService::load(&db).await?;
         let (mqtt, mqtt_rx) = MqttHandle::new();
         let (persister, measurements_rx) = Persister::new();
         let (automation, automation_rx) = AutomationHandle::new();
@@ -126,8 +132,10 @@ impl AppState {
             cameras: CameraService::new(gateway),
             devices: DeviceService::new(publisher),
             automation,
+            house,
             weather: WeatherService::new(weather_provider, http, &config.geocoding_api_base),
             login_limiter: LoginLimiter::default(),
+            totp_challenges: Challenges::default(),
             started_at: Utc::now(),
             shutdown: CancellationToken::new(),
             db,

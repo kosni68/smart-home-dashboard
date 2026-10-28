@@ -31,9 +31,13 @@ use crate::{
         onvif::Detection,
         recording::{self, MIN_RECORDING_SECONDS},
     },
-    devices::shutter::{ShutterCapabilities, ShutterCommand},
+    devices::{
+        DeviceCommand,
+        shutter::{ShutterCapabilities, ShutterCommand},
+    },
     error::{AppError, AppResult, FieldError, Validator},
     events::{Category, NewEvent, Severity},
+    house::{self, HouseMode},
     sensors::{Freshness, compute_freshness, kinds::validate_kind_name},
     settings::MAX_RECORDING_SECONDS,
     state::AppState,
@@ -90,6 +94,11 @@ pub enum Trigger {
         camera_id: Option<Uuid>,
         event: CameraEvent,
     },
+    /// Changement du mode de la maison (vers `mode`, ou n'importe lequel).
+    HouseMode {
+        #[serde(default)]
+        mode: Option<HouseMode>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -122,6 +131,10 @@ pub enum Condition {
         within_minutes: u32,
         #[serde(default = "default_true")]
         detected: bool,
+    },
+    /// Mode de la maison parmi `modes`.
+    HouseMode {
+        modes: Vec<HouseMode>,
     },
 }
 
@@ -159,9 +172,10 @@ pub enum Action {
     LogEvent {
         message: String,
     },
+    /// Commande d'un volet ou d'une prise (bloquée par l'arrêt d'urgence).
     DeviceCommand {
         device_id: Uuid,
-        command: ShutterCommand,
+        command: DeviceCommand,
         #[serde(default)]
         value: Option<f64>,
     },
@@ -173,6 +187,9 @@ pub enum Action {
         camera_id: Uuid,
         #[serde(default)]
         seconds: Option<u32>,
+    },
+    SetHouseMode {
+        mode: HouseMode,
     },
 }
 
@@ -326,6 +343,7 @@ pub fn validate_definition(def: &Definition, ctx: &ValidationContext) -> Vec<Fie
             }
             (None, None) => {}
         },
+        Trigger::HouseMode { .. } => {}
     }
 
     if def.conditions.len() > 10 {
@@ -375,6 +393,11 @@ pub fn validate_definition(def: &Definition, ctx: &ValidationContext) -> Vec<Fie
                 }
                 if !(1..=1440).contains(within_minutes) {
                     err(format!("{p}.within_minutes"), "entre 1 et 1440 minutes");
+                }
+            }
+            Condition::HouseMode { modes } => {
+                if modes.is_empty() {
+                    err(format!("{p}.modes"), "au moins un mode attendu");
                 }
             }
         }
@@ -430,9 +453,9 @@ pub fn validate_definition(def: &Definition, ctx: &ValidationContext) -> Vec<Fie
                 device_id,
                 command,
                 value,
-            } => match ctx.devices.get(device_id) {
-                None => err(format!("{p}.device_id"), "équipement introuvable"),
-                Some((kind, caps)) if kind == "shutter" => {
+            } => match (ctx.devices.get(device_id), command) {
+                (None, _) => err(format!("{p}.device_id"), "équipement introuvable"),
+                (Some((kind, caps)), DeviceCommand::Shutter(command)) if kind == "shutter" => {
                     let supported = match command {
                         ShutterCommand::Open => caps.open,
                         ShutterCommand::Close => caps.close,
@@ -446,9 +469,14 @@ pub fn validate_definition(def: &Definition, ctx: &ValidationContext) -> Vec<Fie
                         err(format!("{p}.value"), "position de 0 à 100 requise");
                     }
                 }
-                Some(_) => err(
+                (Some((kind, _)), DeviceCommand::Switch(_)) if kind == "switch" => {}
+                (Some((kind, _)), _) if kind == "shutter" || kind == "switch" => err(
+                    format!("{p}.command"),
+                    "commande incompatible avec ce type d'équipement",
+                ),
+                (Some(_), _) => err(
                     format!("{p}.device_id"),
-                    "seuls les volets sont commandables dans cette version",
+                    "seuls les volets, prises et interrupteurs sont commandables",
                 ),
             },
             Action::Delay { seconds } => {
@@ -468,6 +496,7 @@ pub fn validate_definition(def: &Definition, ctx: &ValidationContext) -> Vec<Fie
                     );
                 }
             }
+            Action::SetHouseMode { .. } => {}
         }
     }
     if total_delay > 3600 {
@@ -598,6 +627,7 @@ pub struct EvalContext<'a> {
     pub measurement: MeasurementLookup<'a>,
     pub weather: WeatherLookup<'a>,
     pub camera: CameraLookup<'a>,
+    pub house_mode: HouseMode,
 }
 
 pub fn time_between(now: NaiveTime, start: NaiveTime, end: NaiveTime) -> bool {
@@ -642,6 +672,7 @@ pub fn eval_condition(cond: &Condition, ctx: &EvalContext<'_>) -> Result<bool, S
             let activity = (ctx.camera)(*camera_id).ok_or("détection inactive pour cette caméra")?;
             Ok(activity.recent(*detection, *within_minutes, ctx.now)? == *detected)
         }
+        Condition::HouseMode { modes } => Ok(modes.contains(&ctx.house_mode)),
     }
 }
 
@@ -663,6 +694,10 @@ pub enum Signal {
         camera_id: Uuid,
         camera_name: String,
         event: CameraEvent,
+    },
+    HouseMode {
+        mode: HouseMode,
+        previous: HouseMode,
     },
 }
 
@@ -694,6 +729,10 @@ impl AutomationHandle {
             camera_name: camera_name.to_string(),
             event,
         });
+    }
+
+    pub fn notify_house_mode(&self, mode: HouseMode, previous: HouseMode) {
+        let _ = self.tx.try_send(Signal::HouseMode { mode, previous });
     }
 
     /// Les alertes issues d'une automatisation ne déclenchent pas d'autre règle.
@@ -816,6 +855,11 @@ pub async fn run_engine(app: AppState, mut rx: mpsc::Receiver<Signal>, shutdown:
                                 i,
                                 json!({"type": "camera", "camera_id": id, "camera_name": camera_name, "event": ev}),
                             ));
+                        }
+                        (Trigger::HouseMode { mode }, Signal::HouseMode { mode: m, previous })
+                            if mode.is_none_or(|x| x == *m) =>
+                        {
+                            to_fire.push((i, json!({"type": "house_mode", "mode": m, "previous": previous})));
                         }
                         _ => {}
                     }
@@ -973,6 +1017,7 @@ pub async fn execute(app: &AppState, rule_id: Uuid, name: &str, def: &Definition
         measurement: &measurement,
         weather: &weather,
         camera: &camera,
+        house_mode: app.house.mode(),
     };
 
     let mut condition_results = Vec::new();
@@ -1129,6 +1174,16 @@ pub async fn execute(app: &AppState, rule_id: Uuid, name: &str, def: &Definition
                     }
                 }
             }
+            Action::SetHouseMode { mode } => match house::set_mode(app, *mode, &source).await {
+                Ok(_) => {
+                    ok += 1;
+                    results.push(json!({"action": "set_house_mode", "status": "ok", "mode": mode}));
+                }
+                Err(e) => {
+                    failed += 1;
+                    results.push(json!({"action": "set_house_mode", "status": "failed", "error": e.to_string()}));
+                }
+            },
         }
     }
     let status = match (ok, failed, blocked) {
@@ -1162,6 +1217,7 @@ pub async fn execute(app: &AppState, rule_id: Uuid, name: &str, def: &Definition
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::devices::switch::SwitchCommand;
 
     fn ctx_with(devices: &[(Uuid, &str, ShutterCapabilities)]) -> ValidationContext {
         ValidationContext {
@@ -1283,6 +1339,7 @@ mod tests {
             measurement: &measurement,
             weather: &weather,
             camera: &lookup,
+            house_mode: HouseMode::Home,
         };
         let cond = |camera_id, within_minutes, detected| Condition::CameraActivity {
             camera_id,
@@ -1333,7 +1390,7 @@ mod tests {
             }],
             actions: vec![Action::DeviceCommand {
                 device_id: Uuid::new_v4(),
-                command: ShutterCommand::Close,
+                command: ShutterCommand::Close.into(),
                 value: None,
             }],
         };
@@ -1354,17 +1411,32 @@ mod tests {
                 position: false,
             },
         )]);
-        let mk = |command, value| Definition {
+        let mk = |device_id, command: DeviceCommand, value| Definition {
             trigger: Trigger::Interval { minutes: 10 },
             conditions: vec![],
             actions: vec![Action::DeviceCommand {
-                device_id: shutter,
+                device_id,
                 command,
                 value,
             }],
         };
-        assert!(validate_definition(&mk(ShutterCommand::Close, None), &ctx).is_empty());
-        assert!(!validate_definition(&mk(ShutterCommand::SetPosition, Some(50.0)), &ctx).is_empty());
+        assert!(validate_definition(&mk(shutter, ShutterCommand::Close.into(), None), &ctx).is_empty());
+        assert!(!validate_definition(&mk(shutter, ShutterCommand::SetPosition.into(), Some(50.0)), &ctx).is_empty());
+
+        let plug = Uuid::new_v4();
+        let sensor = Uuid::new_v4();
+        let ctx = ctx_with(&[
+            (shutter, "shutter", ShutterCapabilities::default()),
+            (plug, "switch", ShutterCapabilities::default()),
+            (sensor, "sensor", ShutterCapabilities::default()),
+        ]);
+        assert!(validate_definition(&mk(plug, SwitchCommand::Toggle.into(), None), &ctx).is_empty());
+        let mismatch = validate_definition(&mk(plug, ShutterCommand::Open.into(), None), &ctx);
+        assert_eq!(mismatch[0].field, "definition.actions.0.command");
+        let mismatch = validate_definition(&mk(shutter, SwitchCommand::On.into(), None), &ctx);
+        assert_eq!(mismatch[0].field, "definition.actions.0.command");
+        let not_commandable = validate_definition(&mk(sensor, SwitchCommand::On.into(), None), &ctx);
+        assert_eq!(not_commandable[0].field, "definition.actions.0.device_id");
     }
 
     #[test]
@@ -1390,6 +1462,7 @@ mod tests {
             measurement: &measurement,
             weather: &weather,
             camera: &no_camera,
+            house_mode: HouseMode::Home,
         };
         let c = Condition::Measurement {
             device_id: dev,
@@ -1425,6 +1498,49 @@ mod tests {
     }
 
     #[test]
+    fn house_mode_trigger_condition_and_action() {
+        let def: Definition = serde_json::from_value(json!({
+            "trigger": {"type": "house_mode", "mode": "away"},
+            "conditions": [{"type": "house_mode", "modes": ["away", "vacation"]}],
+            "actions": [{"type": "set_house_mode", "mode": "vacation"}]
+        }))
+        .unwrap();
+        assert_eq!(
+            def.trigger,
+            Trigger::HouseMode {
+                mode: Some(HouseMode::Away)
+            }
+        );
+        assert!(validate_definition(&def, &ValidationContext::default()).is_empty());
+        let any: Trigger = serde_json::from_value(json!({"type": "house_mode"})).unwrap();
+        assert_eq!(any, Trigger::HouseMode { mode: None });
+
+        let empty = Definition {
+            conditions: vec![Condition::HouseMode { modes: vec![] }],
+            ..def.clone()
+        };
+        assert_eq!(
+            validate_definition(&empty, &ValidationContext::default())[0].field,
+            "definition.conditions.0.modes"
+        );
+
+        let measurement = |_: Uuid, _: &str| None;
+        let weather = |_: &str| None;
+        let no_camera = |_: Uuid| None;
+        let mut ctx = EvalContext {
+            now: Utc::now(),
+            local_time: NaiveTime::from_hms_opt(12, 0, 0).unwrap(),
+            measurement: &measurement,
+            weather: &weather,
+            camera: &no_camera,
+            house_mode: HouseMode::Vacation,
+        };
+        assert_eq!(eval_condition(&def.conditions[0], &ctx), Ok(true));
+        ctx.house_mode = HouseMode::Home;
+        assert_eq!(eval_condition(&def.conditions[0], &ctx), Ok(false));
+    }
+
+    #[test]
     fn stale_measurements_are_not_used() {
         let dev = Uuid::new_v4();
         let measurement = move |_: Uuid, _: &str| Some((10.0, Freshness::Stale));
@@ -1436,6 +1552,7 @@ mod tests {
             measurement: &measurement,
             weather: &weather,
             camera: &no_camera,
+            house_mode: HouseMode::Home,
         };
         let c = Condition::Measurement {
             device_id: dev,

@@ -58,9 +58,11 @@ Variables du serveur de développement : `VITE_BACKEND_URL`, `VITE_MEDIA_URL` (W
 | `backend/src/mqtt` | Connexion, reconnexion, abonnements, diagnostic, découverte des capteurs |
 | `backend/src/sensors` | Décodage des payloads, registre des capteurs, pipeline de traitement |
 | `backend/src/storage` | Connexion, persistance par lots, historique, rétention |
-| `backend/src/cameras` | Modèle, validation, client MediaMTX, surveillance, sonde RTSP |
-| `backend/src/devices` | Équipements, liaisons MQTT, volets et commandes |
-| `backend/src/alerts.rs`, `automation.rs`, `weather.rs`, `energy.rs` | Modules fonctionnels |
+| `backend/src/cameras` | Modèle, validation, client MediaMTX, surveillance, sonde RTSP, détection ONVIF, enregistrements, chronologie des détections |
+| `backend/src/devices` | Équipements, liaisons MQTT, volets, prises et commandes |
+| `backend/src/comfort` | Conseil d'aération, résumé de nuit et risque de moisissure |
+| `backend/src/alerts.rs`, `automation.rs`, `weather.rs`, `energy.rs`, `house.rs`, `floor_plans.rs` | Modules fonctionnels (dont mode de la maison et plans) |
+| `backend/src/auth.rs`, `totp.rs` | Comptes, sessions, double authentification |
 | `backend/src/api` | Routes HTTP et WebSocket |
 | `frontend/src/pages` | Une page par rubrique de navigation |
 | `frontend/src/features` | Composants métier (lecteur vidéo, graphiques, formulaires) |
@@ -71,7 +73,7 @@ Variables du serveur de développement : `VITE_BACKEND_URL`, `VITE_MEDIA_URL` (W
 - **Météo** : implémenter le trait `WeatherProvider` (`backend/src/weather.rs`).
 - **Énergie (API fabricant)** : créer un équipement `energy_meter` et alimenter la table `measurements` (même pipeline que MQTT), puis associer les rôles dans les paramètres « énergie ».
 - **Notifications** : implémenter le trait `Notifier` (`backend/src/alerts.rs`) et l'enregistrer dans `AppState`.
-- **Équipement commandable** : s'inspirer de `devices/shutter.rs` (capacités, payloads, interprétation de l'état, logique de confirmation) ; toutes les publications passent par `CommandPublisher`, remplaçable dans les tests.
+- **Équipement commandable** : s'inspirer de `devices/shutter.rs` ou `devices/switch.rs` (payloads, interprétation de l'état, logique de confirmation), ajouter une variante à `Controller` et à `DeviceCommand` dans `devices/mod.rs` ; toutes les publications passent par `CommandPublisher`, remplaçable dans les tests.
 
 ## Ajouter un style d'affichage
 

@@ -6,6 +6,7 @@ import { PageHeader } from '@/components/PageHeader';
 import { ErrorState, LoadingState, NotConfigured } from '@/components/states';
 import { Card, CardBody, CardHeader } from '@/components/ui/card';
 import { Select } from '@/components/ui/form';
+import { ComfortInsightsPanel } from '@/features/comfort/ComfortInsights';
 import { HistoryChart, type ChartSeries, type HistoryRange } from '@/features/sensors/HistoryChart';
 import { SensorCard } from '@/features/sensors/SensorCard';
 import { cn } from '@/lib/cn';
@@ -66,6 +67,16 @@ export function TemperaturesPage() {
               />
             ))}
           </div>
+
+          <Card>
+            <CardHeader
+              title="Nuit et humidité"
+              description="Résumé de la dernière nuit et risque de moisissure par pièce, d'après les plages de confort (Configuration › Confort)."
+            />
+            <CardBody className="@container">
+              <ComfortInsightsPanel unit={unit} />
+            </CardBody>
+          </Card>
 
           <Card>
             <CardHeader

@@ -14,6 +14,7 @@ import { ConfirmDialog } from '@/components/ui/dialog';
 import { Field, FormError, Input, Select } from '@/components/ui/form';
 import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { TwoFactorCard } from '@/features/account/TwoFactorCard';
 import { CameraSettings } from '@/features/settings/CameraSettings';
 import { ThisDeviceCard } from '@/features/notifications/ThisDeviceCard';
 import { MqttSettings } from '@/features/settings/MqttSettings';
@@ -53,6 +54,7 @@ export function SettingsPage() {
           <AdminNotice />
           <ThemeCard />
           {user && <AccountCard />}
+          {user && <TwoFactorCard />}
           {user && <ThisDeviceCard />}
         </div>
       </>
@@ -112,7 +114,10 @@ export function SettingsPage() {
           <UsersSettings />
         </TabsContent>
         <TabsContent value="account">
-          <AccountCard />
+          <div className="flex flex-col gap-4">
+            <AccountCard />
+            <TwoFactorCard />
+          </div>
         </TabsContent>
       </Tabs>
     </>
@@ -473,7 +478,7 @@ function ComfortSettings() {
   return (
     <SectionCard
       title="Confort et aération"
-      description="Plages utilisées par le conseil d'aération (vue d'ensemble, mode kiosque)."
+      description="Plages utilisées par le conseil d'aération (vue d'ensemble, mode kiosque) et le résumé de nuit."
       loading={s.query.isLoading}
       dirty={s.dirty}
       saving={s.saving}
@@ -482,12 +487,22 @@ function ComfortSettings() {
       onReset={s.reset}
     >
       {d && (
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          {fields.map(([key, label, hint]) => (
-            <Field key={key} label={label} hint={hint} error={s.fieldError(key)}>
-              {(p) => <Input {...p} type="number" step="0.5" value={d[key]} onChange={(e) => s.update({ [key]: Number(e.target.value) } as Partial<typeof d>)} />}
+        <div className="flex flex-col gap-4">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            {fields.map(([key, label, hint]) => (
+              <Field key={key} label={label} hint={hint} error={s.fieldError(key)}>
+                {(p) => <Input {...p} type="number" step="0.5" value={d[key]} onChange={(e) => s.update({ [key]: Number(e.target.value) } as Partial<typeof d>)} />}
+              </Field>
+            ))}
+          </div>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <Field label="Début de la nuit" hint="Résumé de nuit (heure locale)" error={s.fieldError('night_start')}>
+              {(p) => <Input {...p} type="time" value={d.night_start} onChange={(e) => e.target.value && s.update({ night_start: e.target.value })} />}
             </Field>
-          ))}
+            <Field label="Fin de la nuit" error={s.fieldError('night_end')}>
+              {(p) => <Input {...p} type="time" value={d.night_end} onChange={(e) => e.target.value && s.update({ night_end: e.target.value })} />}
+            </Field>
+          </div>
         </div>
       )}
     </SectionCard>
@@ -752,6 +767,16 @@ function UsersSettings() {
   const users = useQuery({ queryKey: keys.users, queryFn: api.users });
   const [form, setForm] = useState({ username: '', password: '', role: 'viewer' });
   const [deleting, setDeleting] = useState<string | null>(null);
+  const [resetting, setResetting] = useState<{ id: string; username: string } | null>(null);
+  const resetTotp = useMutation({
+    mutationFn: (id: string) => api.resetUserTotp(id),
+    onSuccess: () => {
+      push({ title: 'Double authentification réinitialisée', message: 'Le compte se connecte de nouveau avec son seul mot de passe.', tone: 'success' });
+      setResetting(null);
+      void qc.invalidateQueries({ queryKey: keys.users });
+    },
+    onError: (e) => push({ title: 'Réinitialisation refusée', message: errorMessage(e), tone: 'error' }),
+  });
   const create = useMutation({
     mutationFn: () => api.createUser(form),
     onSuccess: () => {
@@ -782,8 +807,9 @@ function UsersSettings() {
           {users.data?.map((u) => (
             <div key={u.id} className="flex flex-col gap-2 rounded-lg border border-line px-3 py-2 sm:flex-row sm:items-center">
               <div className="min-w-0 flex-1">
-                <p className="text-sm font-medium text-ink">
+                <p className="flex flex-wrap items-center gap-1.5 text-sm font-medium text-ink">
                   {u.username} {u.id === me?.id && <Badge>vous</Badge>}
+                  {u.totp_enabled && <Badge tone="good">Double authentification</Badge>}
                 </p>
                 <p className="text-xs text-muted">Dernière connexion : {u.last_login_at ? <TimeAgo iso={u.last_login_at} /> : 'jamais'}</p>
               </div>
@@ -792,6 +818,11 @@ function UsersSettings() {
                 <option value="viewer">Lecteur</option>
               </Select>
               <Switch checked={u.enabled} onCheckedChange={(enabled) => update.mutate({ id: u.id, body: { enabled } })} label="Actif" />
+              {u.totp_enabled && u.id !== me?.id && (
+                <Button size="sm" variant="ghost" onClick={() => setResetting({ id: u.id, username: u.username })}>
+                  Réinitialiser la 2FA
+                </Button>
+              )}
               <Button size="sm" variant="ghost" disabled={u.id === me?.id} onClick={() => setDeleting(u.id)} aria-label={`Supprimer ${u.username}`}>
                 <Trash2 className="size-4" />
               </Button>
@@ -838,6 +869,15 @@ function UsersSettings() {
         description="Ses sessions seront révoquées immédiatement."
         loading={remove.isPending}
         onConfirm={() => deleting && remove.mutate(deleting)}
+      />
+      <ConfirmDialog
+        open={resetting !== null}
+        onOpenChange={(o) => !o && setResetting(null)}
+        title={`Réinitialiser la double authentification de « ${resetting?.username} » ?`}
+        description="À utiliser si son téléphone et ses codes de secours sont perdus : ses sessions sont révoquées et le mot de passe suffit de nouveau pour se connecter."
+        confirmLabel="Réinitialiser"
+        loading={resetTotp.isPending}
+        onConfirm={() => resetting && resetTotp.mutate(resetting.id)}
       />
     </div>
   );

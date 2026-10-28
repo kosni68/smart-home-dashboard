@@ -120,6 +120,8 @@ pub struct CameraDisplaySettings {
     pub recording_retention_days: u32,
     /// Durée d'un enregistrement lancé sans durée explicite.
     pub recording_default_seconds: u32,
+    /// Vignette jointe à chaque détection de la chronologie.
+    pub detection_snapshots: bool,
 }
 
 impl Default for CameraDisplaySettings {
@@ -130,6 +132,7 @@ impl Default for CameraDisplaySettings {
             recording_enabled: false,
             recording_retention_days: 7,
             recording_default_seconds: 60,
+            detection_snapshots: true,
         }
     }
 }
@@ -284,7 +287,7 @@ impl Default for NotificationSettings {
     }
 }
 
-/// Plages de confort utilisées par le conseil d'aération.
+/// Plages de confort utilisées par le conseil d'aération et le résumé de nuit.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct ComfortSettings {
@@ -292,6 +295,9 @@ pub struct ComfortSettings {
     pub temperature_max: f64,
     pub humidity_min: f64,
     pub humidity_max: f64,
+    /// Plage de la nuit (heure locale « HH:MM ») du résumé de nuit.
+    pub night_start: String,
+    pub night_end: String,
 }
 
 impl Default for ComfortSettings {
@@ -301,6 +307,8 @@ impl Default for ComfortSettings {
             temperature_max: 24.0,
             humidity_min: 35.0,
             humidity_max: 60.0,
+            night_start: "20:00".into(),
+            night_end: "07:00".into(),
         }
     }
 }
@@ -635,6 +643,15 @@ pub fn validate_section(settings: &Settings, section: Section) -> AppResult<()> 
                 "humidity_max",
                 "supérieure au minimum, 100 % au plus",
             );
+            let start = crate::automation::parse_hhmm(&c.night_start);
+            let end = crate::automation::parse_hhmm(&c.night_end);
+            v.check(start.is_some(), "night_start", "heure au format HH:MM attendue");
+            v.check(end.is_some(), "night_end", "heure au format HH:MM attendue");
+            v.check(
+                start.is_none() || end.is_none() || start != end,
+                "night_end",
+                "la fin doit différer du début",
+            );
         }
     }
     v.finish()
@@ -816,6 +833,11 @@ mod tests {
         let mut s = Settings::default();
         validate_section(&s, Section::Comfort).unwrap();
         s.comfort.temperature_max = 18.0;
+        assert!(validate_section(&s, Section::Comfort).is_err());
+        let mut s = Settings::default();
+        s.comfort.night_end = "20:00".into();
+        assert!(validate_section(&s, Section::Comfort).is_err(), "nuit vide");
+        s.comfort.night_end = "7h".into();
         assert!(validate_section(&s, Section::Comfort).is_err());
     }
 

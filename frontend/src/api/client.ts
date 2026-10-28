@@ -35,11 +35,13 @@ export function errorMessage(error: unknown): string {
 type Method = 'GET' | 'POST' | 'PUT' | 'DELETE';
 
 async function request<T>(method: Method, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+  // Fichier envoyé tel quel (images), sinon JSON.
+  const contentType = body === undefined ? null : body instanceof Blob ? body.type || 'application/octet-stream' : 'application/json';
   const response = await fetch(`/api${path}`, {
     method,
     credentials: 'same-origin',
-    headers: body === undefined ? { Accept: 'application/json' } : { Accept: 'application/json', 'Content-Type': 'application/json' },
-    body: body === undefined ? undefined : JSON.stringify(body),
+    headers: contentType ? { Accept: 'application/json', 'Content-Type': contentType } : { Accept: 'application/json' },
+    body: body === undefined ? undefined : body instanceof Blob ? body : JSON.stringify(body),
     signal,
   });
   if (response.status === 204 || response.status === 202) {
@@ -69,6 +71,7 @@ export const http = {
   post: <T>(path: string, body?: unknown) => request<T>('POST', path, body ?? {}),
   put: <T>(path: string, body: unknown) => request<T>('PUT', path, body),
   del: <T = void>(path: string) => request<T>('DELETE', path),
+  upload: <T>(path: string, file: Blob) => request<T>('PUT', path, file),
 };
 
 /** Construit une chaîne de requête en ignorant les valeurs vides. */

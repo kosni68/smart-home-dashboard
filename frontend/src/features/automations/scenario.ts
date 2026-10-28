@@ -1,4 +1,5 @@
 import { cameraEventLabels } from '@/features/cameras/Detection';
+import { houseModes } from '@/features/house/HouseMode';
 import { kindLabel } from '@/lib/format';
 import type { CameraView, Device, PhotoSource, Trigger } from '@/types/api';
 
@@ -17,6 +18,8 @@ export function describeTrigger(t: Trigger, devices: Device[], cameras: CameraVi
       return `Toutes les ${t.minutes} minutes`;
     case 'alert':
       return `Nouvelle alerte${t.kind ? ` (${t.kind})` : ''}`;
+    case 'house_mode':
+      return t.mode ? `Passage en mode « ${houseModes[t.mode].label} »` : 'Changement de mode de la maison';
   }
 }
 

@@ -1721,3 +1721,631 @@ async fn discovered_sensors_are_added_in_one_click(pool: PgPool) {
     assert_eq!(s, StatusCode::OK, "{body}");
     assert!(!mqtt::desired_filters(&app.state).contains("homeassistant/sensor/#"));
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn house_mode_is_persisted_and_drives_scenarios(pool: PgPool) {
+    let mut app = setup(pool.clone()).await;
+    let mut signals = app.receivers.take().unwrap().automation;
+    let admin = app.admin().await;
+    let viewer = app.viewer().await;
+
+    let (s, house, _) = app.call(Method::GET, "/api/house", Some(&viewer), None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(house["mode"], "home");
+    let (s, _, _) = app
+        .call(Method::PUT, "/api/house", Some(&viewer), Some(json!({"mode": "away"})))
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "changement réservé aux administrateurs");
+    let (s, _, _) = app
+        .call(Method::PUT, "/api/house", Some(&admin), Some(json!({"mode": "garage"})))
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "mode inconnu");
+
+    let (s, house, _) = app
+        .call(Method::PUT, "/api/house", Some(&admin), Some(json!({"mode": "away"})))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{house}");
+    assert_eq!(house["mode"], "away");
+    assert_eq!(house["changed_by"], "user:admin");
+    match signals.try_recv() {
+        Ok(smart_home::automation::Signal::HouseMode { mode, previous }) => {
+            assert_eq!(mode, smart_home::house::HouseMode::Away);
+            assert_eq!(previous, smart_home::house::HouseMode::Home);
+        }
+        other => panic!("signal attendu : {other:?}"),
+    }
+    // Même mode : rien ne change, aucun déclenchement.
+    app.call(Method::PUT, "/api/house", Some(&admin), Some(json!({"mode": "away"})))
+        .await;
+    assert!(signals.try_recv().is_err());
+    let (_, overview, _) = app.call(Method::GET, "/api/overview", Some(&viewer), None).await;
+    assert_eq!(overview["house"]["mode"], "away");
+
+    // Action de scénario : pas de déclenchement en cascade.
+    let definition = json!({
+        "trigger": {"type": "house_mode", "mode": "away"},
+        "conditions": [{"type": "house_mode", "modes": ["away"]}],
+        "actions": [{"type": "set_house_mode", "mode": "vacation"}]
+    });
+    let (s, rule, _) = app
+        .call(
+            Method::POST,
+            "/api/automations",
+            Some(&admin),
+            Some(json!({"name": "Vacances", "definition": definition})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{rule}");
+    let rule_id: Uuid = rule["id"].as_str().unwrap().parse().unwrap();
+    let def: smart_home::automation::Definition = serde_json::from_value(definition).unwrap();
+    smart_home::automation::execute(&app.state, rule_id, "Vacances", &def, json!({"type": "test"})).await;
+    assert_eq!(app.state.house.mode(), smart_home::house::HouseMode::Vacation);
+    assert!(
+        signals.try_recv().is_err(),
+        "un scénario ne déclenche pas d'autre scénario"
+    );
+
+    let reloaded = smart_home::house::HouseService::load(&pool).await.unwrap();
+    assert_eq!(
+        reloaded.mode(),
+        smart_home::house::HouseMode::Vacation,
+        "mode conservé au redémarrage"
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn switches_are_commanded_and_confirmed(pool: PgPool) {
+    let app = setup(pool).await;
+    let admin = app.admin().await;
+    let (s, body, _) = app
+        .call(
+            Method::POST,
+            "/api/devices",
+            Some(&admin),
+            Some(json!({"name": "Prise", "kind": "switch", "config": {"command_topic": "prise/#"}})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let (s, plug, _) = app
+        .call(
+            Method::POST,
+            "/api/devices",
+            Some(&admin),
+            Some(json!({
+                "name": "Prise lave-linge", "kind": "switch",
+                "config": {
+                    "command_topic": "cmnd/lavelinge/POWER", "payload_on": "ON", "payload_off": "OFF",
+                    "state_topic": "stat/lavelinge/POWER", "state_format": "text",
+                    "state_on": ["ON"], "state_off": ["OFF"], "min_command_interval_ms": 100
+                }
+            })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{plug}");
+    let id = plug["id"].as_str().unwrap();
+    let uri = format!("/api/devices/{id}/commands");
+    app.call(
+        Method::PUT,
+        "/api/settings/security",
+        Some(&admin),
+        Some(json!({"device_commands_enabled": true})),
+    )
+    .await;
+
+    let (_, list, _) = app.call(Method::GET, "/api/switches", Some(&admin), None).await;
+    assert_eq!(list[0]["configured"], true);
+    assert!(list[0]["state"].is_null());
+    let (s, body, _) = app
+        .call(Method::POST, &uri, Some(&admin), Some(json!({"command": "toggle"})))
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "bascule impossible sans état connu : {body}");
+    let (s, _, _) = app
+        .call(Method::POST, &uri, Some(&admin), Some(json!({"command": "open"})))
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "commande de volet refusée");
+
+    let (s, cmd, _) = app
+        .call(Method::POST, &uri, Some(&admin), Some(json!({"command": "on"})))
+        .await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{cmd}");
+    assert_eq!(cmd["status"], "sent");
+    processor::process_message(&app.state, inbound("stat/lavelinge/POWER", "ON", false)).await;
+    let (_, history, _) = app.call(Method::GET, &uri, Some(&admin), None).await;
+    assert_eq!(history[0]["status"], "confirmed");
+    assert_eq!(history[0]["command"], "on");
+    let (_, list, _) = app.call(Method::GET, "/api/switches", Some(&admin), None).await;
+    assert_eq!(list[0]["state"]["on"], true);
+
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let (s, cmd, _) = app
+        .call(Method::POST, &uri, Some(&admin), Some(json!({"command": "toggle"})))
+        .await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{cmd}");
+    assert_eq!(cmd["command"], "off", "bascule résolue d'après l'état rapporté");
+    assert_eq!(
+        app.publisher.published.lock().unwrap().as_slice(),
+        &[
+            ("cmnd/lavelinge/POWER".to_string(), "ON".to_string()),
+            ("cmnd/lavelinge/POWER".to_string(), "OFF".to_string())
+        ]
+    );
+
+    // Scénario : commande de prise validée selon le type d'équipement.
+    let (s, rule, _) = app
+        .call(
+            Method::POST,
+            "/api/automations",
+            Some(&admin),
+            Some(json!({"name": "Couper", "definition": {
+                "trigger": {"type": "schedule", "at": "23:00"},
+                "actions": [{"type": "device_command", "device_id": id, "command": "off"}]
+            }})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{rule}");
+    let (s, body, _) = app
+        .call(
+            Method::POST,
+            "/api/automations",
+            Some(&admin),
+            Some(json!({"name": "Invalide", "definition": {
+                "trigger": {"type": "schedule", "at": "23:00"},
+                "actions": [{"type": "device_command", "device_id": id, "command": "close"}]
+            }})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn comfort_insights_summarize_the_night_and_the_week(pool: PgPool) {
+    let app = setup(pool).await;
+    let admin = app.admin().await;
+    let viewer = app.viewer().await;
+    let device = app
+        .create_sensor(
+            &admin,
+            "maison/chambre",
+            json!({"format": "json", "fields": [
+                {"path": "temperature", "kind": "temperature"},
+                {"path": "humidity", "kind": "humidity"}
+            ]}),
+        )
+        .await;
+    processor::process_message(
+        &app.state,
+        inbound("maison/chambre", r#"{"temperature":20.5,"humidity":72}"#, false),
+    )
+    .await;
+    let (s, body, _) = app
+        .call(
+            Method::PUT,
+            "/api/settings/comfort",
+            Some(&admin),
+            Some(
+                json!({"temperature_min": 19, "temperature_max": 24, "humidity_min": 35, "humidity_max": 60,
+                        "night_start": "20:00", "night_end": "20:00"}),
+            ),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "nuit vide : {body}");
+
+    let (_, insights, _) = app
+        .call(Method::GET, "/api/comfort/insights", Some(&viewer), None)
+        .await;
+    let from: chrono::DateTime<Utc> = insights["night"]["from"].as_str().unwrap().parse().unwrap();
+    let to: chrono::DateTime<Utc> = insights["night"]["to"].as_str().unwrap().parse().unwrap();
+    assert_eq!((to - from).num_hours(), 11, "20:00 → 07:00 par défaut");
+    // Nuit : 18 °C la première moitié, 20 °C ensuite ; semaine humide (75 %).
+    let half = from + (to - from) / 2;
+    let mut rows: Vec<(chrono::DateTime<Utc>, &str, f64)> = Vec::new();
+    let mut t = from;
+    while t < to {
+        rows.push((t, "temperature", if t < half { 18.0 } else { 20.0 }));
+        t += chrono::Duration::minutes(30);
+    }
+    let mut t = Utc::now() - chrono::Duration::days(6);
+    while t < Utc::now() {
+        rows.push((t, "humidity", 75.0));
+        t += chrono::Duration::hours(2);
+    }
+    for (ts, kind, value) in rows {
+        sqlx::query("INSERT INTO measurements (device_id, kind, ts, value, unit) VALUES ($1, $2, $3, $4, '') ON CONFLICT DO NOTHING")
+            .bind(device)
+            .bind(kind)
+            .bind(ts)
+            .bind(value)
+            .execute(&app.state.db)
+            .await
+            .unwrap();
+    }
+    let (s, insights, _) = app
+        .call(Method::GET, "/api/comfort/insights", Some(&viewer), None)
+        .await;
+    assert_eq!(s, StatusCode::OK, "{insights}");
+    let room = &insights["rooms"][0];
+    assert_eq!(room["device_id"], device.to_string());
+    let night = &room["night"]["temperature"];
+    assert_eq!(night["min"], 18.0);
+    assert_eq!(night["max"], 20.0);
+    let below = night["below_seconds"].as_i64().unwrap();
+    assert!((below - (half - from).num_seconds()).abs() <= 1, "{night}");
+    assert_eq!(room["mold"]["level"], "high", "{room}");
+    assert!(room["mold"]["observed_hours_7d"].as_f64().unwrap() > 100.0);
+    assert!(
+        room["mold"]["cold_spot_humidity"].is_null(),
+        "pas de température extérieure"
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn camera_timeline_lists_detections_and_recordings(pool: PgPool) {
+    let app = setup(pool).await;
+    let admin = app.admin().await;
+    let viewer = app.viewer().await;
+    let (s, cam, _) = app
+        .call(
+            Method::POST,
+            "/api/cameras",
+            Some(&admin),
+            Some(json!({"name": "Entrée", "stream_url": "rtsp://192.168.1.196:554/stream1"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{cam}");
+    let camera_id: Uuid = cam["id"].as_str().unwrap().parse().unwrap();
+    app.call(Method::PUT, "/api/house", Some(&admin), Some(json!({"mode": "away"})))
+        .await;
+
+    let start = Utc::now() - chrono::Duration::minutes(5);
+    use smart_home::cameras::{onvif::Detection, timeline};
+    // Sans ONVIF, pas de photo : la détection est tout de même enregistrée.
+    timeline::record_start(app.state.clone(), camera_id, Detection::Person, start).await;
+    timeline::record_end(
+        app.state.db.clone(),
+        camera_id,
+        Some(Detection::Person),
+        start + chrono::Duration::seconds(40),
+    )
+    .await;
+    sqlx::query(
+        "INSERT INTO recordings (id, camera_id, path_name, started_at, ends_at, stopped_at, status, reason, source)
+         VALUES ($1, $2, 'cam-rec', $3, $4, $4, 'completed', 'Scénario', 'test')",
+    )
+    .bind(Uuid::new_v4())
+    .bind(camera_id)
+    .bind(start)
+    .bind(start + chrono::Duration::seconds(60))
+    .execute(&app.state.db)
+    .await
+    .unwrap();
+
+    let (s, _, _) = app.call(Method::GET, "/api/cameras/timeline", None, None).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    let (s, day, _) = app
+        .call(Method::GET, "/api/cameras/timeline", Some(&viewer), None)
+        .await;
+    assert_eq!(s, StatusCode::OK, "{day}");
+    let detection = &day["detections"][0];
+    assert_eq!(detection["detection"], "person");
+    assert_eq!(detection["house_mode"], "away");
+    assert_eq!(detection["has_snapshot"], false);
+    assert!(detection["ended_at"].is_string());
+    assert_eq!(day["recordings"][0]["status"], "completed");
+    let (_, other, _) = app
+        .call(
+            Method::GET,
+            &format!("/api/cameras/timeline?date=2020-01-01&camera_id={camera_id}"),
+            Some(&viewer),
+            None,
+        )
+        .await;
+    assert!(other["detections"].as_array().unwrap().is_empty());
+
+    let id = detection["id"].as_i64().unwrap();
+    let uri = format!("/api/cameras/detections/{id}/snapshot");
+    let (s, _, _) = app.call(Method::GET, &uri, Some(&viewer), None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "pas de photo");
+    sqlx::query("UPDATE camera_detections SET snapshot = $2 WHERE id = $1")
+        .bind(id)
+        .bind(vec![0xFF_u8, 0xD8, 0xFF])
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    let (s, _, _) = app.call(Method::GET, &uri, Some(&viewer), None).await;
+    assert_eq!(s, StatusCode::OK);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn floor_plans_store_an_image_and_item_positions(pool: PgPool) {
+    let app = setup(pool).await;
+    let admin = app.admin().await;
+    let viewer = app.viewer().await;
+    let (s, plans, _) = app.call(Method::GET, "/api/floor-plans", Some(&viewer), None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(plans.as_array().unwrap().is_empty());
+    let (s, _, _) = app
+        .call(
+            Method::POST,
+            "/api/floor-plans",
+            Some(&viewer),
+            Some(json!({"name": "Étage"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, plan, _) = app
+        .call(
+            Method::POST,
+            "/api/floor-plans",
+            Some(&admin),
+            Some(json!({"name": "Rez-de-chaussée"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{plan}");
+    let id = plan["id"].as_str().unwrap();
+    assert!(plan["image_type"].is_null());
+
+    let sensor = app
+        .create_sensor(&admin, "maison/salon", json!({"format": "auto"}))
+        .await;
+    let uri = format!("/api/floor-plans/{id}");
+    let (s, body, _) = app
+        .call(
+            Method::PUT,
+            &uri,
+            Some(&admin),
+            Some(json!({"name": "Rez-de-chaussée", "items": [{"kind": "device", "id": Uuid::new_v4(), "x": 0.5, "y": 0.5}]})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let (s, plan, _) = app
+        .call(
+            Method::PUT,
+            &uri,
+            Some(&admin),
+            Some(json!({"name": "Rez-de-chaussée", "items": [{"kind": "device", "id": sensor, "x": 0.3, "y": 0.4}]})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{plan}");
+    assert_eq!(plan["items"][0]["x"], 0.3);
+
+    let upload = |bytes: Vec<u8>, cookie: &str, origin: Option<&str>| {
+        let mut req = Request::builder()
+            .method(Method::PUT)
+            .uri(format!("{uri}/image"))
+            .header(header::HOST, "dashboard.local")
+            .header(header::COOKIE, cookie)
+            .header(header::CONTENT_TYPE, "application/octet-stream");
+        if let Some(o) = origin {
+            req = req.header(header::ORIGIN, o);
+        }
+        app.router.clone().oneshot(req.body(Body::from(bytes)).unwrap())
+    };
+    // Image de 300 Ko : au-delà de la limite générale de 64 Ko.
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    png.resize(300 * 1024, 7);
+    let resp = upload(png.clone(), &admin, None).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let resp = upload(png.clone(), &admin, Some("http://evil.example")).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN, "origine contrôlée");
+    let resp = upload(png.clone(), &viewer, None).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    let resp = upload(b"<svg onload=alert(1)>".to_vec(), &admin, None).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "SVG refusé");
+    let resp = upload(vec![0xFF; 6 * 1024 * 1024], &admin, None).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+    let resp = app
+        .router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("{uri}/image"))
+                .header(header::HOST, "dashboard.local")
+                .header(header::COOKIE, &viewer)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(resp.headers()[header::CONTENT_TYPE], "image/png");
+    assert_eq!(resp.into_body().collect().await.unwrap().to_bytes().len(), png.len());
+
+    // La limite générale reste appliquée aux autres routes.
+    let big = json!({"name": "x".repeat(100 * 1024)});
+    let (s, _, _) = app.call(Method::POST, "/api/rooms", Some(&admin), Some(big)).await;
+    // Sans Content-Length, le dépassement est signalé à la lecture du JSON (400) ;
+    // sans limite, ce nom trop long donnerait une erreur de validation (422).
+    assert!(
+        s == StatusCode::PAYLOAD_TOO_LARGE || s == StatusCode::BAD_REQUEST,
+        "{s}"
+    );
+
+    let (s, _, _) = app.call(Method::DELETE, &uri, Some(&admin), None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+}
+
+fn totp_code(secret: &str, offset: i64) -> String {
+    use smart_home::totp::{base32_decode, hotp, step_at};
+    let step = step_at(Utc::now()) + offset;
+    format!("{:06}", hotp(&base32_decode(secret).unwrap(), step as u64))
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn two_factor_authentication(pool: PgPool) {
+    let app = setup(pool).await;
+    let admin = app.admin().await;
+    let (_, status, _) = app.call(Method::GET, "/api/auth/totp", Some(&admin), None).await;
+    assert_eq!(status["enabled"], false);
+
+    let (s, _, _) = app
+        .call(
+            Method::POST,
+            "/api/auth/totp/setup",
+            Some(&admin),
+            Some(json!({"password": "faux"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "mot de passe exigé");
+    let (s, setup, _) = app
+        .call(
+            Method::POST,
+            "/api/auth/totp/setup",
+            Some(&admin),
+            Some(json!({"password": ADMIN_PASSWORD})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{setup}");
+    let secret = setup["secret"].as_str().unwrap().to_string();
+    assert!(setup["otpauth_uri"].as_str().unwrap().contains(&secret));
+    assert!(
+        setup["qr_svg"].as_str().unwrap().starts_with("<?xml") || setup["qr_svg"].as_str().unwrap().contains("<svg")
+    );
+    let (s, _, _) = app
+        .call(
+            Method::POST,
+            "/api/auth/totp/enable",
+            Some(&admin),
+            Some(json!({"code": "000000"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+    let first_code = totp_code(&secret, 0);
+    let (s, enabled, _) = app
+        .call(
+            Method::POST,
+            "/api/auth/totp/enable",
+            Some(&admin),
+            Some(json!({"code": first_code})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{enabled}");
+    let recovery: Vec<String> = serde_json::from_value(enabled["recovery_codes"].clone()).unwrap();
+    assert_eq!(recovery.len(), 10);
+    let (_, users, _) = app.call(Method::GET, "/api/users", Some(&admin), None).await;
+    assert!(
+        users
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|u| u["username"] == "admin" && u["totp_enabled"] == true)
+    );
+
+    // Connexion en deux étapes : pas de session après le seul mot de passe.
+    let login = || {
+        app.call(
+            Method::POST,
+            "/api/auth/login",
+            None,
+            Some(json!({"username": "admin", "password": ADMIN_PASSWORD})),
+        )
+    };
+    let (s, step1, cookie) = login().await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(step1["user"].is_null() && cookie.is_none());
+    let challenge = step1["totp_challenge"].as_str().unwrap().to_string();
+    let second = |challenge: String, code: String| {
+        app.call(
+            Method::POST,
+            "/api/auth/login/totp",
+            None,
+            Some(json!({"challenge": challenge, "code": code})),
+        )
+    };
+    let (s, _, _) = second(challenge.clone(), first_code).await;
+    assert_eq!(
+        s,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "code déjà utilisé à l'activation : pas de rejeu"
+    );
+    let (s, me, cookie) = second(challenge.clone(), totp_code(&secret, 1)).await;
+    assert_eq!(s, StatusCode::OK, "{me}");
+    assert_eq!(me["user"]["username"], "admin");
+    let session = cookie.unwrap().split(';').next().unwrap().to_string();
+    let (s, _, _) = app.call(Method::GET, "/api/auth/totp", Some(&session), None).await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, _, _) = second(challenge, totp_code(&secret, 1)).await;
+    assert_eq!(s, StatusCode::CONFLICT, "défi consommé");
+
+    // Code de secours : valable une seule fois.
+    let (_, step1, _) = login().await;
+    let challenge = step1["totp_challenge"].as_str().unwrap().to_string();
+    let (s, _, cookie) = second(challenge, recovery[0].to_uppercase()).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(cookie.is_some());
+    let (_, step1, _) = login().await;
+    let challenge = step1["totp_challenge"].as_str().unwrap().to_string();
+    let (s, _, _) = second(challenge, recovery[0].clone()).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+    let (_, status, _) = app.call(Method::GET, "/api/auth/totp", Some(&session), None).await;
+    assert_eq!(status["recovery_codes_left"], 9);
+
+    // Un administrateur réinitialise la double authentification d'un autre compte.
+    let viewer = app.viewer().await;
+    let (_, setup, _) = app
+        .call(
+            Method::POST,
+            "/api/auth/totp/setup",
+            Some(&viewer),
+            Some(json!({"password": VIEWER_PASSWORD})),
+        )
+        .await;
+    let viewer_secret = setup["secret"].as_str().unwrap().to_string();
+    app.call(
+        Method::POST,
+        "/api/auth/totp/enable",
+        Some(&viewer),
+        Some(json!({"code": totp_code(&viewer_secret, 0)})),
+    )
+    .await;
+    let (_, users, _) = app.call(Method::GET, "/api/users", Some(&session), None).await;
+    let viewer_id = users
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|u| u["username"] == "lecteur")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (s, _, _) = app
+        .call(
+            Method::POST,
+            &format!("/api/users/{viewer_id}/reset-totp"),
+            Some(&viewer),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, _, _) = app
+        .call(
+            Method::POST,
+            &format!("/api/users/{viewer_id}/reset-totp"),
+            Some(&session),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    app.viewer().await; // connexion directe par mot de passe
+
+    // Désactivation : mot de passe et code requis.
+    let (s, _, _) = app
+        .call(
+            Method::POST,
+            "/api/auth/totp/disable",
+            Some(&session),
+            Some(json!({"password": ADMIN_PASSWORD, "code": "123456"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+    let (s, _, _) = app
+        .call(
+            Method::POST,
+            "/api/auth/totp/disable",
+            Some(&session),
+            Some(json!({"password": ADMIN_PASSWORD, "code": recovery[1]})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    app.admin().await;
+}
