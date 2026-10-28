@@ -20,6 +20,7 @@ use crate::{
     hub::Hub,
     mqtt::{MqttControl, MqttHandle, diagnostics::Diagnostics, discovery::DiscoveryService},
     netguard::NetworkPolicy,
+    netscan::NetScanService,
     push::{PushNotifier, PushService},
     sensors::SensorRegistry,
     settings::SettingsStore,
@@ -34,6 +35,7 @@ pub struct AppStateInner {
     pub db: PgPool,
     pub crypto: SecretBox,
     pub network: NetworkPolicy,
+    pub netscan: NetScanService,
     pub hub: Hub,
     pub events: EventSink,
     pub settings: SettingsStore,
@@ -118,6 +120,7 @@ impl AppState {
         let inner = AppStateInner {
             crypto: SecretBox::new(config.secret_key.expose()),
             network: NetworkPolicy::new(config.allowed_networks.clone()),
+            netscan: NetScanService::default(),
             notifiers: vec![
                 Box::new(UiNotifier(hub.clone())),
                 Box::new(PushNotifier(push.clone())),

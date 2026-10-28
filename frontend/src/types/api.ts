@@ -1094,6 +1094,40 @@ export interface DiscoveryResponse {
   devices: DiscoveredDevice[];
 }
 
+export interface ScannedHost {
+  ip: string;
+  /** Nom obtenu par résolution DNS inverse. */
+  hostname: string | null;
+  latency_ms: number;
+  open_ports: { port: number; service: string }[];
+  /** Titre de la page web de l'appareil. */
+  http_title: string | null;
+  /** Logiciel du serveur web (en-tête « Server »). */
+  http_server: string | null;
+  /** Type d'appareil probable d'après les ports ouverts et la page web. */
+  hint: string | null;
+  /** Appareil déjà configuré (broker MQTT, caméra). */
+  known: string | null;
+}
+
+export interface NetworkScan {
+  target: string;
+  state: 'running' | 'done' | 'cancelled';
+  started_at: IsoDate;
+  finished_at: IsoDate | null;
+  total: number;
+  scanned: number;
+  hosts: ScannedHost[];
+}
+
+export interface NetworkScanResponse {
+  scan: NetworkScan | null;
+  suggestions: string[];
+  allowed_networks: string[];
+  max_hosts: number;
+  ports: { port: number; service: string }[];
+}
+
 export interface SecuritySettings {
   anonymous_read: boolean;
   device_commands_enabled: boolean;

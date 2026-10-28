@@ -2485,3 +2485,79 @@ async fn allergy_journal_belongs_to_each_account(pool: PgPool) {
     let (_, journal, _) = app.call(Method::GET, &range, Some(&viewer), None).await;
     assert_eq!(journal["entries"], json!([]));
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn network_scan_is_limited_to_admins_and_allowed_networks(pool: PgPool) {
+    // 192.0.2.0/24 (documentation) : aucune machine ne répond.
+    let app = setup_with(pool, &[("ALLOWED_NETWORKS", "192.168.1.0/24,192.0.2.0/24")]).await;
+    let admin = app.admin().await;
+    let viewer = app.viewer().await;
+    let (s, _, _) = app.call(Method::GET, "/api/network/scan", Some(&viewer), None).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, _, _) = app
+        .call(
+            Method::POST,
+            "/api/network/scan",
+            Some(&viewer),
+            Some(json!({"target": "192.0.2.10"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+
+    let (s, body, _) = app.call(Method::GET, "/api/network/scan", Some(&admin), None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(body["scan"].is_null());
+    // Réseau du broker MQTT (192.168.1.171) en premier.
+    assert_eq!(body["suggestions"], json!(["192.168.1.0/24", "192.0.2.0/24"]));
+    assert_eq!(body["max_hosts"], 1024);
+
+    for target in ["8.8.8.8", "127.0.0.1", "10.0.0.0/8", "192.0.2.50-10", "pas une adresse"] {
+        let (s, body, _) = app
+            .call(
+                Method::POST,
+                "/api/network/scan",
+                Some(&admin),
+                Some(json!({ "target": target })),
+            )
+            .await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{target} : {body}");
+        assert_eq!(body["error"]["fields"][0]["field"], "target");
+    }
+
+    let (s, body, _) = app
+        .call(
+            Method::POST,
+            "/api/network/scan",
+            Some(&admin),
+            Some(json!({"target": "192.0.2.10-12"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(body["state"], "running");
+    assert_eq!(body["total"], 3);
+    let (s, _, _) = app
+        .call(
+            Method::POST,
+            "/api/network/scan",
+            Some(&admin),
+            Some(json!({"target": "192.0.2.20"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT);
+
+    let (s, _, _) = app.call(Method::DELETE, "/api/network/scan", Some(&admin), None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (_, body, _) = app.call(Method::GET, "/api/network/scan", Some(&admin), None).await;
+    assert_eq!(body["scan"]["state"], "cancelled");
+    assert_eq!(body["scan"]["target"], "192.0.2.10-12");
+    let (s, _, _) = app
+        .call(
+            Method::POST,
+            "/api/network/scan",
+            Some(&admin),
+            Some(json!({"target": "192.0.2.20"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::ACCEPTED);
+    app.call(Method::DELETE, "/api/network/scan", Some(&admin), None).await;
+}

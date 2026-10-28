@@ -77,6 +77,7 @@ const router = createBrowserRouter([
       { path: 'alerts', element: page(() => import('@/pages/AlertsPage'), 'AlertsPage') },
       { path: 'settings', element: page(() => import('@/pages/SettingsPage'), 'SettingsPage') },
       { path: 'health', element: page(() => import('@/pages/HealthPage'), 'HealthPage') },
+      { path: 'network', element: page(() => import('@/pages/NetworkPage'), 'NetworkPage') },
       { path: 'diagnostic/mqtt', element: page(() => import('@/pages/MqttDiagnosticsPage'), 'MqttDiagnosticsPage') },
       { path: '*', element: <Navigate to="/" replace /> },
     ],

@@ -13,6 +13,7 @@ import {
   Menu,
   Monitor,
   Moon,
+  Network,
   Octagon,
   Plug,
   Settings,
@@ -54,6 +55,7 @@ export const navItems: NavItem[] = [
   { to: '/alerts', label: 'Alertes et événements', icon: BellRing },
   { to: '/settings', label: 'Configuration', icon: Settings },
   { to: '/health', label: 'Santé du système', icon: Activity },
+  { to: '/network', label: 'Scanner réseau', icon: Network },
 ];
 
 function NavLinks({ onNavigate, alertCount }: { onNavigate?: () => void; alertCount: number }) {

@@ -10,6 +10,7 @@ mod auth_routes;
 mod config_routes;
 mod data_routes;
 mod discovery_routes;
+mod network_routes;
 mod plan_routes;
 mod web_push_routes;
 mod ws;
@@ -166,6 +167,12 @@ pub fn router(state: AppState) -> Router {
         .route("/discovery/scan", post(discovery_routes::scan))
         .route("/discovery/{key}/adopt", post(discovery_routes::adopt))
         .route("/discovery/{key}/ignored", put(discovery_routes::set_ignored))
+        .route(
+            "/network/scan",
+            get(network_routes::status)
+                .post(network_routes::start)
+                .delete(network_routes::cancel),
+        )
         .route(
             "/mqtt/diagnostics",
             get(config_routes::mqtt_diagnostics).delete(config_routes::clear_mqtt_diagnostics),

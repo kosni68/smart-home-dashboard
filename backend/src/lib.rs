@@ -23,6 +23,7 @@ pub mod house;
 pub mod hub;
 pub mod mqtt;
 pub mod netguard;
+pub mod netscan;
 pub mod pollen;
 pub mod push;
 pub mod rooms;

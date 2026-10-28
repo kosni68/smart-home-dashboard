@@ -22,6 +22,7 @@ axum = { version = "0.8", features = ["ws", "macros"] }
 chacha20poly1305 = "0.10"
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
 chrono-tz = "0.10"
+dns-lookup = "4"
 futures-util = { version = "0.3", default-features = false, features = ["std", "sink"] }
 hkdf = "0.12"
 hmac = "0.12"
@@ -31,7 +32,7 @@ md-5 = "0.10"
 p256 = { version = "0.13", default-features = false, features = ["ecdh", "ecdsa", "std"] }
 percent-encoding = "2"
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["gzip", "json", "rustls-tls"] }
 rumqttc = { version = "0.24", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
