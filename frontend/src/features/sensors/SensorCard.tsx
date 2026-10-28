@@ -1,9 +1,9 @@
-import { ArrowDown, ArrowUp, BatteryMedium, Droplets, Info } from 'lucide-react';
+import { ArrowDown, ArrowUp, BatteryMedium, Droplets, Flame, Info } from 'lucide-react';
 import { StatusBadge, TimeAgo, sensorHealthStatus } from '@/components/status';
 import { Card } from '@/components/ui/card';
 import { useNow } from '@/hooks/useNow';
 import { cn } from '@/lib/cn';
-import { formatDuration, formatReading, formatTemperature, formatTime, freshnessOf, kindLabel, liveHealth } from '@/lib/format';
+import { formatDuration, formatReading, formatTemperature, formatTime, freshnessOf, isSmokeAlarm, kindLabel, liveHealth } from '@/lib/format';
 import type { Extremes, SensorView } from '@/types/api';
 
 export function SensorCard({
@@ -25,15 +25,18 @@ export function SensorCard({
   const humidity = sensor.readings.find((r) => r.kind === 'humidity');
   const battery = sensor.readings.find((r) => r.kind === 'battery');
   const others = sensor.readings.filter((r) => !['temperature', 'humidity', 'battery'].includes(r.kind));
-  const primary = temperature ?? others[0];
+  const smoke = sensor.readings.find((r) => r.kind === 'smoke');
+  // Une alarme passe avant tout et reste affichée même si le détecteur s'est tu depuis.
+  const smokeAlarm = smoke !== undefined && isSmokeAlarm(smoke);
+  const primary = (smokeAlarm ? smoke : undefined) ?? temperature ?? others[0];
   const latest = sensor.last_update ?? primary?.ts ?? null;
   const freshness = freshnessOf(latest, primary?.ts_source, now, sensor.stale_after_seconds, sensor.offline_after_seconds);
   const health = liveHealth(sensor.health, freshness);
   const lastError = sensor.bindings.find((b) => b.last_error && (!b.last_valid_at || (b.last_error_at ?? '') > b.last_valid_at));
-  const dimmed = health === 'offline' || health === 'stale';
+  const dimmed = !smokeAlarm && (health === 'offline' || health === 'stale');
 
   return (
-    <Card className="flex flex-col gap-3 p-4 animate-fade-in" data-testid={`sensor-${sensor.device_id}`}>
+    <Card className={cn('flex flex-col gap-3 p-4 animate-fade-in', smokeAlarm && 'border-critical bg-critical-soft')} data-testid={`sensor-${sensor.device_id}`}>
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
           <h3 className="truncate text-sm font-semibold text-ink">{sensor.room_name ?? sensor.name}</h3>
@@ -44,7 +47,16 @@ export function SensorCard({
 
       {primary ? (
         <div className={cn('flex items-end gap-4', dimmed && 'opacity-60')}>
-          <p className={cn('font-semibold tracking-tight text-ink', compact ? 'text-3xl' : 'text-4xl')} aria-label={`${kindLabel(primary.kind)} ${formatReading(primary, temperatureUnit)}`}>
+          <p
+            className={cn(
+              'inline-flex items-center gap-2 font-semibold tracking-tight',
+              smokeAlarm ? 'text-critical' : 'text-ink',
+              primary.kind === 'smoke' ? 'text-2xl' : compact ? 'text-3xl' : 'text-4xl',
+            )}
+            role={smokeAlarm ? 'alert' : undefined}
+            aria-label={`${kindLabel(primary.kind)} ${formatReading(primary, temperatureUnit)}`}
+          >
+            {smokeAlarm && <Flame className="size-6 shrink-0" aria-hidden />}
             {formatReading(primary, temperatureUnit)}
           </p>
           <div className="mb-1 flex flex-col gap-0.5 text-sm text-ink-2">

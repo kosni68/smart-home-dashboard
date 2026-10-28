@@ -35,7 +35,13 @@ export function formatEnergy(wh: number | null | undefined): string {
   return Math.abs(wh) >= 1000 ? `${formatNumber(wh / 1000, 2)} kWh` : `${formatNumber(wh, 0)} Wh`;
 }
 
+/** Alarme de fumée en cours (état binaire : 1 = fumée détectée). */
+export function isSmokeAlarm(reading: Pick<Reading, 'kind' | 'value'>): boolean {
+  return reading.kind === 'smoke' && reading.value >= 0.5;
+}
+
 export function formatReading(reading: Pick<Reading, 'kind' | 'value' | 'unit'>, temperatureUnit: 'celsius' | 'fahrenheit' = 'celsius'): string {
+  if (reading.kind === 'smoke') return isSmokeAlarm(reading) ? 'Fumée détectée' : 'Aucune fumée';
   if (reading.kind === 'temperature' && reading.unit === '°C') return formatTemperature(reading.value, temperatureUnit);
   if (reading.unit === 'W') return formatPower(reading.value);
   if (reading.unit === 'Wh') return formatEnergy(reading.value);
@@ -131,6 +137,7 @@ export const kindLabels: Record<string, string> = {
   voltage: 'Tension',
   current: 'Courant',
   position: 'Position',
+  smoke: 'Fumée',
   power: 'Puissance',
   energy: 'Énergie',
   pv_power: 'Puissance PV',
