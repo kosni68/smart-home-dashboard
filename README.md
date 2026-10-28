@@ -367,7 +367,7 @@ npm run typecheck && npm run lint && npm test && npm run build
 ```
 
 - **Backend** : 228 tests unitaires (décodage des payloads, validation, horodatages, fraîcheur, topics, backoff, crypto, SSRF, sessions, règles d'alerte, scénarios, volets, météo, pollens, journal des allergies, énergie, notifications push, événements et authentification ONVIF) et 37 tests d'intégration sur PostgreSQL (routes HTTP, authentification, permissions, CSRF, persistance, erreurs SQL, reconnexion MQTT, pipeline MQTT → historique, commandes confirmées et groupées, arrêt d'urgence, amorçage, journal des allergies). **Aucun test ne contacte d'équipement réel** : les commandes passent par un double de test.
-- **Frontend** : 119 tests (états de chargement/erreur/vide, cartes capteurs, fraîcheur, graphiques et vue tableau, formulaires et validations, droits d'accès, mises à jour WebSocket, navigation responsive, scénarios caméra, pilotage des volets, niveaux de pollens et journal des allergies).
+- **Frontend** : 120 tests (états de chargement/erreur/vide, cartes capteurs, fraîcheur, graphiques et vue tableau, formulaires et validations, droits d'accès, mises à jour WebSocket, navigation responsive, scénarios caméra, pilotage des volets, niveaux de pollens et journal des allergies).
 - **CI** (GitHub Actions, [`.github/workflows/ci.yml`](.github/workflows/ci.yml)) : formatage, Clippy, tests Rust avec PostgreSQL, vérification TypeScript, lint, tests et build frontend, validation de `compose.yaml` et construction des images Docker.
 
 Développement sans Rust installé, voir [docs/developpement.md](docs/developpement.md).

@@ -2,7 +2,7 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import { commandText, scenarioCommandsFor } from '@/features/devices/commands';
-import { groupCommandToast, groupShuttersByRoom } from '@/features/devices/ShutterControls';
+import { closedFraction, groupCommandToast, groupShuttersByRoom } from '@/features/devices/ShutterControls';
 import { PlanCanvas, type PlanData } from '@/features/plan/FloorPlan';
 import { ShuttersPage } from '@/pages/ShuttersPage';
 import type { CommandRecord, Device, FloorPlan, Room, ShutterView } from '@/types/api';
@@ -53,7 +53,7 @@ describe('pilotage des volets', () => {
       'POST /devices/s1/commands': (init?: RequestInit) => record({ command: 'set_position', value: JSON.parse(String(init?.body)).value }),
     });
     renderWithProviders(<ShuttersPage />);
-    expect(await screen.findByText('Arrêté · 30 %')).toBeInTheDocument();
+    expect(await screen.findByText('Arrêté')).toBeInTheDocument();
     const slider = screen.getByRole('slider', { name: /position cible/i });
     expect(slider).toHaveValue('30');
     fireEvent.change(slider, { target: { value: '40' } });
@@ -143,6 +143,15 @@ describe('outils des volets', () => {
     expect(groupCommandToast('open', 'tous les volets', [ok])).toEqual({ title: 'Ouvrir tous les volets', message: 'Envoyée à 1 volet sur 1.', tone: 'info' });
     expect(groupCommandToast('open', 'tous les volets', [ok, refused]).tone).toBe('warning');
     expect(groupCommandToast('open', 'tous les volets', [refused]).tone).toBe('error');
+  });
+
+  it('déduit la part fermée illustrée de la position, à défaut de l’état', () => {
+    const at = (state: ShutterView['state']) => closedFraction({ ...salon, state });
+    expect(at({ device_id: 's1', state: 'stopped', position: 30, reported_at: now })).toBeCloseTo(0.7);
+    expect(at({ device_id: 's1', state: 'closed', position: null, reported_at: now })).toBe(1);
+    expect(at({ device_id: 's1', state: 'open', position: null, reported_at: now })).toBe(0);
+    expect(at({ device_id: 's1', state: 'stopped', position: null, reported_at: now })).toBeNull();
+    expect(at(null)).toBeNull();
   });
 
   it('range les volets sans pièce connue à la fin', () => {
