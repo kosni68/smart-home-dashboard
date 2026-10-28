@@ -144,8 +144,15 @@ export const api = {
   setHouseMode: (mode: HouseMode) => http.put<HouseState>('/house', { mode }),
   sensors: () => http.get<SensorView[]>('/sensors'),
   kinds: () => http.get<KindInfo[]>('/measurements/kinds'),
-  history: (kind: string, range: string, deviceIds?: string[]) =>
-    http.get<HistoryResponse>(`/measurements/history${query({ kind, range, device_ids: deviceIds?.join(',') })}`),
+  /** `range` : période prédéfinie (`24h`, `7d`, `30d`, `365d`) ou plage libre en millisecondes. */
+  history: (kind: string, range: string | { from: number; to: number }, deviceIds?: string[]) =>
+    http.get<HistoryResponse>(
+      `/measurements/history${query({
+        kind,
+        ...(typeof range === 'string' ? { range } : { from: new Date(range.from).toISOString(), to: new Date(range.to).toISOString() }),
+        device_ids: deviceIds?.join(','),
+      })}`,
+    ),
   extremes: (kind: string, period: 'today' | '24h' = 'today') => http.get<ExtremesResponse>(`/measurements/extremes${query({ kind, period })}`),
   comfort: () => http.get<ComfortReport>('/comfort'),
   comfortInsights: () => http.get<ComfortInsights>('/comfort/insights'),

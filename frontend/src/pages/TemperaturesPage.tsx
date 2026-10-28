@@ -8,15 +8,9 @@ import { Card, CardBody, CardHeader } from '@/components/ui/card';
 import { Select } from '@/components/ui/form';
 import { ComfortInsightsPanel } from '@/features/comfort/ComfortInsights';
 import { HistoryChart, type ChartSeries, type ComfortBand, type HistoryRange } from '@/features/sensors/HistoryChart';
+import { CustomRangeFields, RangePresets } from '@/features/sensors/RangePicker';
 import { SensorCard } from '@/features/sensors/SensorCard';
-import { cn } from '@/lib/cn';
 import { kindLabel } from '@/lib/format';
-
-const RANGES: { value: HistoryRange; label: string }[] = [
-  { value: '24h', label: '24 heures' },
-  { value: '7d', label: '7 jours' },
-  { value: '30d', label: '30 jours' },
-];
 
 export function TemperaturesPage() {
   const sensors = useQuery({ queryKey: keys.sensors, queryFn: api.sensors, refetchInterval: 60_000 });
@@ -95,22 +89,7 @@ export function TemperaturesPage() {
               description="Survolez la courbe pour lire les valeurs ; cliquez sur un capteur de la légende pour masquer ou afficher sa courbe."
               actions={
                 <div className="flex flex-wrap items-center gap-2">
-                  <div role="group" aria-label="Période" className="flex rounded-lg border border-line p-0.5">
-                    {RANGES.map((r) => (
-                      <button
-                        key={r.value}
-                        type="button"
-                        onClick={() => setRange(r.value)}
-                        aria-pressed={range === r.value}
-                        className={cn(
-                          'rounded-md px-2.5 py-1 text-sm',
-                          range === r.value ? 'bg-accent-soft font-medium text-accent-ink' : 'text-ink-2 hover:text-ink',
-                        )}
-                      >
-                        {r.label}
-                      </button>
-                    ))}
-                  </div>
+                  <RangePresets value={range} onChange={setRange} />
                   <Select aria-label="Type de mesure" value={kind} onChange={(e) => setKind(e.target.value)} className="h-9 w-40">
                     {kinds.map((k) => (
                       <option key={k} value={k}>
@@ -129,8 +108,9 @@ export function TemperaturesPage() {
                 </div>
               }
             />
-            <CardBody>
-              <HistoryChart kind={kind} range={range} series={series} temperatureUnit={unit} comfort={comfortBand} />
+            <CardBody className="flex flex-col gap-4">
+              {typeof range !== 'string' && <CustomRangeFields value={range} onChange={setRange} />}
+              <HistoryChart kind={kind} range={range} series={series} temperatureUnit={unit} comfort={comfortBand} onRangeChange={setRange} />
             </CardBody>
           </Card>
           <p className="text-xs text-muted">

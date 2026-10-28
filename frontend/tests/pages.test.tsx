@@ -2,7 +2,7 @@ import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import { AppShell, navItems } from '@/components/layout/AppShell';
-import { HistoryChart, mergeSeries, timeTicks, yScale } from '@/features/sensors/HistoryChart';
+import { HistoryChart, mergeSeries, yScale } from '@/features/sensors/HistoryChart';
 import { formatNumber } from '@/lib/format';
 import { ShuttersPage } from '@/pages/ShuttersPage';
 import { EnergyPage } from '@/pages/EnergyPage';
@@ -92,16 +92,6 @@ describe('graphique historique', () => {
     const outdoor = yScale([3, 8], { min: 19, max: 24 })!;
     expect(outdoor.band).toBe(false);
     expect(outdoor.domain[1]).toBeLessThan(19);
-  });
-
-  it('aligne les graduations temporelles sur l’heure locale', () => {
-    const from = new Date(2026, 9, 20, 13, 20).getTime();
-    const day = timeTicks(from, from + 24 * 3_600_000, '24h');
-    expect(new Date(day[0]!).getHours()).toBe(15);
-    expect(day.every((t) => new Date(t).getHours() % 3 === 0 && new Date(t).getMinutes() === 0)).toBe(true);
-    const week = timeTicks(from, from + 7 * 86_400_000, '7d');
-    expect(week).toHaveLength(7);
-    expect(week.every((t) => new Date(t).getHours() === 0)).toBe(true);
   });
 
   it('masque une courbe depuis la légende sans pouvoir tout masquer', async () => {

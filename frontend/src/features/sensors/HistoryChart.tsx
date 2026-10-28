@@ -1,5 +1,5 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
-import { ChartArea, Table2, LineChart as LineIcon } from 'lucide-react';
+import { CalendarRange, ChartArea, ChevronLeft, ChevronRight, LineChart as LineIcon, RotateCcw, Table2, ZoomIn, ZoomOut } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { Area, CartesianGrid, ComposedChart, Line, ReferenceArea, ReferenceDot, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { api, keys } from '@/api/endpoints';
@@ -8,7 +8,23 @@ import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/cn';
 import { celsiusToFahrenheit, formatNumber, kindLabel } from '@/lib/format';
 import type { HistoryResponse } from '@/types/api';
+import {
+  coversExtent,
+  detailWindow,
+  fitWindow,
+  formatBucket,
+  formatTick,
+  formatWindow,
+  isMidnight,
+  MIN_SPAN,
+  panWindow,
+  timeTicks,
+  zoomWindow,
+  type TimeWindow,
+} from '../charts/timeAxis';
 import { colorForIndex, useChartTheme } from '../charts/useChartTheme';
+import { useDebouncedValue, useZoomGestures } from '../charts/useZoomGestures';
+import { HistoryNavigator } from './HistoryNavigator';
 
 export interface ChartSeries {
   id: string;
@@ -17,7 +33,12 @@ export interface ChartSeries {
   colorIndex: number;
 }
 
-export type HistoryRange = '24h' | '7d' | '30d';
+export type HistoryPreset = '24h' | '7d' | '30d' | '365d';
+
+/** Période prédéfinie (jusqu'à maintenant) ou plage libre, en millisecondes. */
+export type HistoryRange = HistoryPreset | { from: number; to: number };
+
+export const rangeKey = (range: HistoryRange) => (typeof range === 'string' ? range : `${range.from}_${range.to}`);
 
 /** Plage de confort, dans l'unité de stockage de la mesure (°C pour les températures). */
 export interface ComfortBand {
@@ -192,34 +213,21 @@ export function yScale(values: number[], band?: ComfortBand): YScale | null {
   return { domain: [ticks[0]!, ticks[ticks.length - 1]!], ticks, digits, band: near };
 }
 
-/** Graduations alignées sur l'heure locale : toutes les 3 h (24 h), chaque minuit (7 j), chaque lundi (30 j). */
-export function timeTicks(from: number, to: number, range: HistoryRange): number[] {
-  const d = new Date(from);
-  d.setMinutes(0, 0, 0);
-  if (range !== '24h') d.setHours(0);
-  const ticks: number[] = [];
-  for (let guard = 0; d.getTime() <= to && guard < 1000; guard++) {
-    const aligned = range === '24h' ? d.getHours() % 3 === 0 : range === '7d' || d.getDay() === 1;
-    if (aligned && d.getTime() >= from) ticks.push(d.getTime());
-    if (range === '24h') d.setHours(d.getHours() + 1);
-    else d.setDate(d.getDate() + 1);
-  }
-  return ticks;
+/** Lignes de la vue, plus un voisin de chaque côté pour que les courbes touchent les bords. */
+function sliceWindow(rows: Row[], [a, b]: TimeWindow): Row[] {
+  const first = rows.findIndex((r) => r.ts >= a);
+  const after = rows.findIndex((r) => r.ts > b);
+  const start = first < 0 ? rows.length : first;
+  const end = after < 0 ? rows.length : after;
+  return rows.slice(Math.max(0, start - 1), Math.min(rows.length, end + 1));
 }
 
-const isMidnight = (ts: number) => {
-  const d = new Date(ts);
-  return d.getHours() === 0 && d.getMinutes() === 0;
-};
-
-function tickFormatter(range: HistoryRange) {
-  return (ts: number) => {
-    const d = new Date(ts);
-    if (range === '30d') return d.toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit' });
-    if (range === '7d' || isMidnight(ts)) return d.toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric' });
-    return d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
-  };
+/** Remplace les lignes de la zone `[from, to)` par celles, plus fines, du rechargement détaillé. */
+function spliceRows(base: Row[], detail: Row[], [from, to]: TimeWindow): Row[] {
+  return [...base.filter((r) => r.ts < from), ...detail, ...base.filter((r) => r.ts >= to)];
 }
+
+const PLOT_MARGIN = { top: 8, right: 12, bottom: 0, left: 0 };
 
 interface HistoryChartProps {
   kind: string;
@@ -227,18 +235,23 @@ interface HistoryChartProps {
   series: ChartSeries[];
   temperatureUnit?: 'celsius' | 'fahrenheit';
   comfort?: ComfortBand;
+  /** Fait de la vue zoomée la plage de la page (lien « Définir comme plage »). */
+  onRangeChange?: (range: { from: number; to: number }) => void;
 }
 
-export function HistoryChart({ kind, range, series, temperatureUnit = 'celsius', comfort }: HistoryChartProps) {
+export function HistoryChart({ kind, range, series, temperatureUnit = 'celsius', comfort, onRangeChange }: HistoryChartProps) {
   const theme = useChartTheme();
   const [showTable, setShowTable] = useState(false);
   // Bande min–max : lisible pour une seule série, sur demande au-delà.
   const [rangeChoice, setRangeChoice] = useState<boolean | null>(null);
   const [hidden, setHidden] = useState<ReadonlySet<string>>(() => new Set());
   const [focused, setFocused] = useState<string | null>(null);
+  // Le zoom appartient à une mesure et une plage : en changer revient à la vue complète.
+  const context = `${kind}|${rangeKey(range)}`;
+  const [zoom, setZoom] = useState<{ context: string; view: TimeWindow } | null>(null);
   const ids = series.map((s) => s.id);
   const query = useQuery({
-    queryKey: keys.history(kind, range, ids.join(',')),
+    queryKey: keys.history(kind, rangeKey(range), ids.join(',')),
     queryFn: () => api.history(kind, range, ids),
     enabled: ids.length > 0,
     staleTime: 30_000,
@@ -246,18 +259,59 @@ export function HistoryChart({ kind, range, series, temperatureUnit = 'celsius',
     // Changer de période ou de pièce garde le tracé précédent (estompé) au lieu d'un squelette.
     placeholderData: keepPreviousData,
   });
+  const extentFrom = query.data ? new Date(query.data.from).getTime() : null;
+  const extentTo = query.data ? new Date(query.data.to).getTime() : null;
+  const extent = useMemo<TimeWindow | null>(() => (extentFrom !== null && extentTo !== null ? [extentFrom, extentTo] : null), [extentFrom, extentTo]);
+  // Une période glissante avance à chaque actualisation : la vue zoomée y est ramenée.
+  const view = useMemo<TimeWindow | null>(() => {
+    if (!extent || zoom?.context !== context) return null;
+    const fitted = fitWindow(zoom.view[0], zoom.view[1], extent);
+    return coversExtent(fitted, extent) ? null : fitted;
+  }, [zoom, context, extent]);
+  const setView = (next: TimeWindow | null) => setZoom(next ? { context, view: next } : null);
+
+  // Zoom sur une longue période : la zone affichée est rechargée dans une résolution plus fine.
+  const wanted = extent && query.data ? detailWindow(view, extent, query.data.bucket_seconds) : null;
+  const detailKey = useDebouncedValue(wanted ? `${wanted[0]}_${wanted[1]}` : '', 300);
+  const [detailFrom = 0, detailTo = 0] = detailKey ? detailKey.split('_').map(Number) : [];
+  const detail = useQuery({
+    queryKey: keys.history(kind, detailKey, ids.join(',')),
+    queryFn: () => api.history(kind, { from: detailFrom, to: detailTo }, ids),
+    enabled: detailKey !== '' && wanted !== null && ids.length > 0,
+    staleTime: 60_000,
+    placeholderData: keepPreviousData,
+  });
+  // Les données de remplacement peuvent encore venir d'une autre mesure ou d'autres capteurs.
+  const detailData =
+    wanted &&
+    query.data &&
+    detail.data &&
+    detail.data.kind === kind &&
+    detail.data.bucket_seconds < query.data.bucket_seconds &&
+    ids.every((id) => detail.data.series.some((s) => s.device_id === id))
+      ? detail.data
+      : undefined;
+
   const storedUnit = query.data?.series.find((s) => s.unit)?.unit ?? '';
   const fahrenheit = kind === 'temperature' && storedUnit === '°C' && temperatureUnit === 'fahrenheit';
   const convert = fahrenheit ? celsiusToFahrenheit : identity;
   const unit = fahrenheit ? '°F' : storedUnit;
-  const rows = useMemo(() => mergeSeries(query.data, series, fahrenheit ? celsiusToFahrenheit : identity), [query.data, series, fahrenheit]);
+  const overviewRows = useMemo(() => mergeSeries(query.data, series, fahrenheit ? celsiusToFahrenheit : identity), [query.data, series, fahrenheit]);
+  const rows = useMemo(() => {
+    if (!detailData) return overviewRows;
+    const fine = mergeSeries(detailData, series, fahrenheit ? celsiusToFahrenheit : identity);
+    return spliceRows(overviewRows, fine, [new Date(detailData.from).getTime(), new Date(detailData.to).getTime()]);
+  }, [overviewRows, detailData, series, fahrenheit]);
 
   const visible = series.filter((s) => !hidden.has(s.id));
   const highlight = focused && !hidden.has(focused) ? focused : null;
   const showRange = rangeChoice ?? visible.length === 1;
+  const domain: TimeWindow | null = view ?? extent;
+  const shown = view ? sliceWindow(rows, view) : rows;
+  const inView = domain ? shown.filter((r) => r.ts >= domain[0] && r.ts <= domain[1]) : shown;
   const band = comfort ? { min: round2(convert(comfort.min)), max: round2(convert(comfort.max)) } : undefined;
   const values: number[] = [];
-  for (const row of rows) {
+  for (const row of inView) {
     for (const s of visible) {
       const span = row[`${s.id}__range`];
       if (showRange && Array.isArray(span)) values.push(span[0], span[1]);
@@ -265,19 +319,22 @@ export function HistoryChart({ kind, range, series, temperatureUnit = 'celsius',
     }
   }
   const scale = yScale(values, band);
-  const stats = new Map(series.map((s) => [s.id, periodStats(rows, s.id)]));
-  const from = query.data ? new Date(query.data.from).getTime() : undefined;
-  const to = query.data ? new Date(query.data.to).getTime() : undefined;
-  const xTicks = from !== undefined && to !== undefined ? timeTicks(from, to, range) : undefined;
-  const formatTick = tickFormatter(range);
+  const stats = new Map(series.map((s) => [s.id, periodStats(inView, s.id)]));
+  const xAxis = domain ? timeTicks(domain[0], domain[1]) : null;
   const formatValue = (v: number) => `${formatNumber(v)}${unit ? ` ${unit}` : ''}`;
   const tickUnit = unit === '°C' || unit === '°F' || unit === '%' ? ` ${unit}` : '';
   const yWidth = scale ? Math.max(36, Math.max(...scale.ticks.map((t) => (formatNumber(t, scale.digits) + tickUnit).length)) * 7 + 10) : 44;
+  const inset = { left: showTable ? 0 : yWidth + PLOT_MARGIN.left, right: showTable ? 0 : PLOT_MARGIN.right };
+  const gestures = useZoomGestures({ view: domain ?? [0, 1], extent: extent ?? [0, 1], inset, onChange: setView });
+  const navigatorSeries = useMemo(
+    () => series.filter((s) => !hidden.has(s.id)).map((s) => ({ id: s.id, color: colorForIndex(theme, s.colorIndex) })),
+    [series, hidden, theme],
+  );
 
   if (series.length === 0) return <EmptyState title="Aucun capteur sélectionné" />;
   if (query.isLoading || (query.isPlaceholderData && rows.length === 0)) return <Skeleton className="h-72 w-full" />;
   if (query.isError) return <ErrorState error={query.error} onRetry={() => void query.refetch()} />;
-  if (rows.length === 0) {
+  if (rows.length === 0 || !extent || !domain || !query.data) {
     return (
       <EmptyState
         title={`Aucune donnée « ${kindLabel(kind)} » sur cette période`}
@@ -294,6 +351,13 @@ export function HistoryChart({ kind, range, series, temperatureUnit = 'celsius',
       return next;
     });
   };
+
+  const span = domain[1] - domain[0];
+  const zoomBy = (factor: number) => {
+    const next = zoomWindow(domain, factor, (domain[0] + domain[1]) / 2, extent);
+    setView(coversExtent(next, extent) ? null : next);
+  };
+  const panBy = (fraction: number) => setView(panWindow(domain, span * fraction, extent));
 
   const CustomTooltip = ({ active, label, payload }: TooltipLikeProps) => {
     if (!active || !payload?.length) return null;
@@ -332,6 +396,9 @@ export function HistoryChart({ kind, range, series, temperatureUnit = 'celsius',
   };
 
   const single = series.length === 1 ? stats.get(series[0]!.id) : null;
+  const source = detailData ?? query.data;
+  const selection = gestures.selection;
+  const iconButton = 'h-7 px-1.5';
 
   return (
     <div className="flex flex-col gap-3">
@@ -362,7 +429,7 @@ export function HistoryChart({ kind, range, series, temperatureUnit = 'celsius',
                     {st && (
                       <>
                         <span className="font-medium text-ink tabular">{formatValue(st.last)}</span>
-                        <span className="text-xs text-muted tabular" title="Minimum – maximum sur la période">
+                        <span className="text-xs text-muted tabular" title={view ? 'Minimum – maximum sur la vue' : 'Minimum – maximum sur la période'}>
                           {formatNumber(st.min)} – {formatNumber(st.max)}
                         </span>
                       </>
@@ -375,13 +442,30 @@ export function HistoryChart({ kind, range, series, temperatureUnit = 'celsius',
         ) : (
           single && (
             <p className="text-sm text-ink-2">
-              Dernière mesure <span className="font-medium text-ink tabular">{formatValue(single.last)}</span>
+              {view ? 'En fin de vue' : 'Dernière mesure'} <span className="font-medium text-ink tabular">{formatValue(single.last)}</span>
               <span className="text-muted"> · </span>min <span className="text-ink tabular">{formatValue(single.min)}</span>
               <span className="text-muted"> · </span>max <span className="text-ink tabular">{formatValue(single.max)}</span>
             </p>
           )
         )}
-        <div className="ml-auto flex gap-1">
+        <div className="ml-auto flex flex-wrap items-center gap-1">
+          <div role="toolbar" aria-label="Zoom et déplacement" className="flex items-center rounded-lg border border-line p-0.5">
+            <Button size="sm" variant="ghost" className={iconButton} onClick={() => zoomBy(2)} disabled={!view} aria-label="Zoom arrière" title="Zoom arrière (−)">
+              <ZoomOut className="size-4" aria-hidden />
+            </Button>
+            <Button size="sm" variant="ghost" className={iconButton} onClick={() => zoomBy(0.5)} disabled={span <= MIN_SPAN + 1000} aria-label="Zoom avant" title="Zoom avant (+)">
+              <ZoomIn className="size-4" aria-hidden />
+            </Button>
+            <Button size="sm" variant="ghost" className={iconButton} onClick={() => panBy(-0.5)} disabled={domain[0] <= extent[0]} aria-label="Plus tôt" title="Plus tôt (←)">
+              <ChevronLeft className="size-4" aria-hidden />
+            </Button>
+            <Button size="sm" variant="ghost" className={iconButton} onClick={() => panBy(0.5)} disabled={domain[1] >= extent[1]} aria-label="Plus tard" title="Plus tard (→)">
+              <ChevronRight className="size-4" aria-hidden />
+            </Button>
+            <Button size="sm" variant="ghost" className={iconButton} onClick={() => setView(null)} disabled={!view} aria-label="Vue complète" title="Vue complète (Échap, double-clic)">
+              <RotateCcw className="size-4" aria-hidden />
+            </Button>
+          </div>
           <Button size="sm" variant="ghost" onClick={() => setRangeChoice(!showRange)} aria-pressed={showRange} title="Afficher les minimums et maximums de chaque intervalle">
             <ChartArea className="size-4" aria-hidden /> Min/max
           </Button>
@@ -407,7 +491,7 @@ export function HistoryChart({ kind, range, series, temperatureUnit = 'celsius',
                 </tr>
               </thead>
               <tbody>
-                {rows
+                {inView
                   .filter((r) => visible.some((s) => measuredAt(r, s.id) !== undefined))
                   .reverse()
                   .map((r) => (
@@ -434,14 +518,25 @@ export function HistoryChart({ kind, range, series, temperatureUnit = 'celsius',
             </table>
           </div>
         ) : (
-          <div className="h-72 w-full" role="img" aria-label={`Historique ${kindLabel(kind)} (${unit})`}>
+          <div
+            ref={gestures.ref}
+            {...gestures.handlers}
+            tabIndex={0}
+            role="group"
+            aria-roledescription="graphique zoomable"
+            aria-label={`Historique ${kindLabel(kind)} (${unit}). Touches plus et moins pour zoomer, flèches pour se déplacer, Échap pour la vue complète.`}
+            aria-keyshortcuts="+ - ArrowLeft ArrowRight Escape"
+            className={cn(
+              'h-72 w-full touch-pan-y rounded-md select-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent',
+              gestures.panning ? 'cursor-grabbing' : 'cursor-crosshair',
+            )}
+          >
             <ResponsiveContainer width="100%" height="100%">
-              <ComposedChart data={rows} margin={{ top: 8, right: 12, bottom: 0, left: 0 }}>
+              <ComposedChart data={shown} margin={PLOT_MARGIN}>
                 <CartesianGrid
                   stroke={theme.grid}
                   strokeWidth={1}
-                  verticalValues={xTicks ? (range === '24h' ? xTicks.filter(isMidnight) : xTicks) : undefined}
-                  vertical={xTicks !== undefined}
+                  verticalValues={xAxis ? (xAxis.step.unit === 'minute' || xAxis.step.unit === 'hour' ? xAxis.ticks.filter(isMidnight) : xAxis.ticks) : undefined}
                 />
                 {scale?.band && band && (
                   <>
@@ -454,9 +549,10 @@ export function HistoryChart({ kind, range, series, temperatureUnit = 'celsius',
                   dataKey="ts"
                   type="number"
                   scale="time"
-                  domain={from !== undefined && to !== undefined ? [from, to] : ['dataMin', 'dataMax']}
-                  ticks={xTicks}
-                  tickFormatter={formatTick}
+                  domain={[domain[0], domain[1]]}
+                  allowDataOverflow
+                  ticks={xAxis?.ticks}
+                  tickFormatter={(ts: number) => (xAxis ? formatTick(ts, xAxis.step) : '')}
                   stroke={theme.axis}
                   tick={{ fill: theme.ink2, fontSize: 12 }}
                   tickLine={false}
@@ -474,7 +570,7 @@ export function HistoryChart({ kind, range, series, temperatureUnit = 'celsius',
                   axisLine={false}
                   unit={tickUnit}
                 />
-                <Tooltip content={CustomTooltip} cursor={{ stroke: theme.axis, strokeWidth: 1 }} />
+                <Tooltip content={CustomTooltip} active={gestures.active ? false : undefined} cursor={{ stroke: theme.axis, strokeWidth: 1 }} />
                 {showRange &&
                   visible.map((s) => (
                     <Area
@@ -509,13 +605,16 @@ export function HistoryChart({ kind, range, series, temperatureUnit = 'celsius',
                   />
                 ))}
                 {visible.map((s) => {
-                  const st = stats.get(s.id);
+                  // Point sur la dernière mesure reçue, quand elle est dans la vue.
+                  const last = periodStats(rows, s.id);
                   return (
-                    st && (
+                    last &&
+                    last.lastTs >= domain[0] &&
+                    last.lastTs <= domain[1] && (
                       <ReferenceDot
                         key={`${s.id}-last`}
-                        x={st.lastTs}
-                        y={st.last}
+                        x={last.lastTs}
+                        y={last.last}
                         r={4}
                         fill={colorForIndex(theme, s.colorIndex)}
                         fillOpacity={highlight && highlight !== s.id ? 0.2 : 1}
@@ -525,26 +624,53 @@ export function HistoryChart({ kind, range, series, temperatureUnit = 'celsius',
                     )
                   );
                 })}
+                {selection && selection[0] !== selection[1] && (
+                  <ReferenceArea x1={selection[0]} x2={selection[1]} fill={theme.ink} fillOpacity={0.06} stroke={theme.axis} strokeOpacity={0.6} ifOverflow="hidden" />
+                )}
               </ComposedChart>
             </ResponsiveContainer>
           </div>
         )}
       </div>
-      {query.data && (
-        <p className="flex flex-wrap items-center gap-x-1 text-xs text-muted">
-          <span>
-            Moyennes par intervalle de {Math.round(query.data.bucket_seconds / 60)} min
-            {query.data.source === 'hourly' ? ' (agrégats horaires)' : ''}
-            {showRange ? ' ; zone colorée : minimum et maximum de chaque intervalle' : ''} ; courbe interrompue : aucune mesure reçue.
+
+      <HistoryNavigator rows={overviewRows} series={navigatorSeries} extent={extent} view={view} onChange={setView} inset={inset} />
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs" aria-live="polite">
+        {view ? (
+          <>
+            <span className="font-medium text-ink-2">Vue : {formatWindow(view)}</span>
+            <button type="button" className="text-accent hover:underline" onClick={() => setView(null)}>
+              Vue complète
+            </button>
+            {onRangeChange && (
+              <button
+                type="button"
+                className="inline-flex items-center gap-1 text-accent hover:underline"
+                onClick={() => onRangeChange({ from: Math.round(view[0]), to: Math.round(view[1]) })}
+              >
+                <CalendarRange className="size-3.5" aria-hidden /> Définir comme plage
+              </button>
+            )}
+            {wanted && detail.isFetching && <span className="text-muted">Chargement du détail…</span>}
+          </>
+        ) : (
+          <span className="text-muted">
+            Glisser sur le graphique pour zoomer · Maj + glisser ou la barre ci-dessus pour se déplacer · Ctrl + molette ou pincement pour zoomer · double-clic pour revenir
           </span>
-          {scale?.band && band && !showTable && (
-            <span className="inline-flex items-center gap-1.5">
-              <span className="inline-block h-2.5 w-4 rounded-sm border-y border-dashed" style={{ borderColor: theme.good, background: `color-mix(in srgb, ${theme.good} 12%, transparent)` }} aria-hidden />
-              Plage de confort {formatNumber(band.min)} – {formatValue(band.max)}
-            </span>
-          )}
-        </p>
-      )}
+        )}
+      </div>
+      <p className="flex flex-wrap items-center gap-x-1 text-xs text-muted">
+        <span>
+          Moyennes par intervalle de {formatBucket(source.bucket_seconds)}
+          {source.source === 'hourly' ? ' (agrégats horaires)' : ''}
+          {showRange ? ' ; zone colorée : minimum et maximum de chaque intervalle' : ''} ; courbe interrompue : aucune mesure reçue.
+        </span>
+        {scale?.band && band && !showTable && (
+          <span className="inline-flex items-center gap-1.5">
+            <span className="inline-block h-2.5 w-4 rounded-sm border-y border-dashed" style={{ borderColor: theme.good, background: `color-mix(in srgb, ${theme.good} 12%, transparent)` }} aria-hidden />
+            Plage de confort {formatNumber(band.min)} – {formatValue(band.max)}
+          </span>
+        )}
+      </p>
     </div>
   );
 }
