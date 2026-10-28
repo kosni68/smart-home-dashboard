@@ -1724,6 +1724,96 @@ async fn discovered_sensors_are_added_in_one_click(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn discovered_shelly_shutters_are_added_with_their_commands(pool: PgPool) {
+    let app = setup(pool).await;
+    let admin = app.admin().await;
+    processor::process_message(
+        &app.state,
+        inbound(
+            "shellyshutter/cuisine/status/cover:0",
+            r#"{"id":0,"source":"init","state":"stopped","apower":0.0,"pos_control":true,"current_pos":30}"#,
+            false,
+        ),
+    )
+    .await;
+    let (_, body, _) = app.call(Method::GET, "/api/discovery", Some(&admin), None).await;
+    let devices = body["devices"].as_array().unwrap();
+    assert_eq!(devices.len(), 1, "{body}");
+    let found = &devices[0];
+    assert_eq!(found["source"], "shelly");
+    assert_eq!(found["configured"], false);
+    assert_eq!(found["shutter"]["position"], 30.0);
+    let key = found["key"].as_str().unwrap().to_string();
+
+    let (s, device, _) = app
+        .call(
+            Method::POST,
+            &format!("/api/discovery/{key}/adopt"),
+            Some(&admin),
+            Some(json!({"name": "Volet cuisine"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{device}");
+    assert_eq!(device["kind"], "shutter");
+    assert_eq!(device["capabilities"]["position"], true);
+    assert_eq!(
+        device["config"]["command_topic"],
+        "shellyshutter/cuisine/command/cover:0"
+    );
+    assert!(mqtt::desired_filters(&app.state).contains("shellyshutter/cuisine/status/cover:0"));
+
+    // Le retour d'état du module est interprété, puis les commandes partent au bon format.
+    processor::process_message(
+        &app.state,
+        inbound(
+            "shellyshutter/cuisine/status/cover:0",
+            r#"{"id":0,"state":"closed","pos_control":true,"current_pos":0}"#,
+            false,
+        ),
+    )
+    .await;
+    let (_, list, _) = app.call(Method::GET, "/api/shutters", Some(&admin), None).await;
+    assert_eq!(list[0]["state"]["state"], "closed", "{list}");
+    assert_eq!(list[0]["state"]["position"], 0.0);
+    app.call(
+        Method::PUT,
+        "/api/settings/security",
+        Some(&admin),
+        Some(json!({"device_commands_enabled": true})),
+    )
+    .await;
+    let uri = format!("/api/devices/{}/commands", device["id"].as_str().unwrap());
+    let (s, cmd, _) = app
+        .call(
+            Method::POST,
+            &uri,
+            Some(&admin),
+            Some(json!({"command": "set_position", "value": 75})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{cmd}");
+    assert_eq!(
+        app.publisher.published.lock().unwrap().as_slice(),
+        &[(
+            "shellyshutter/cuisine/command/cover:0".to_string(),
+            "pos,75".to_string()
+        )]
+    );
+
+    let (_, body, _) = app.call(Method::GET, "/api/discovery", Some(&admin), None).await;
+    assert_eq!(body["devices"][0]["configured"], true);
+    let (s, _, _) = app
+        .call(
+            Method::POST,
+            &format!("/api/discovery/{key}/adopt"),
+            Some(&admin),
+            Some(json!({"name": "Doublon"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "déjà configuré");
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn house_mode_is_persisted_and_drives_scenarios(pool: PgPool) {
     let mut app = setup(pool.clone()).await;
     let mut signals = app.receivers.take().unwrap().automation;

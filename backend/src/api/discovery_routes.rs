@@ -20,6 +20,11 @@ fn is_bound(state: &AppState) -> impl Fn(&str) -> bool + '_ {
     |topic| !state.sensors.matching_bindings(topic).is_empty()
 }
 
+/// Un topic est-il déjà commandé ou suivi par un volet ou une prise ?
+fn is_controlled(state: &AppState) -> impl Fn(&str) -> bool + '_ {
+    |topic| state.devices.uses_topic(topic)
+}
+
 fn audit(state: &AppState, who: &str, message: String) {
     state.events.emit(NewEvent::new(
         Category::Config,
@@ -33,7 +38,7 @@ pub async fn list(State(state): State<AppState>, Admin(_): Admin) -> AppResult<J
     Ok(Json(json!({
         "auto_discovery": state.settings.get().mqtt.auto_discovery,
         "scan_ends_at": state.discovery.scan_ends_at(),
-        "devices": state.discovery.snapshot(is_bound(&state)),
+        "devices": state.discovery.snapshot(is_bound(&state), is_controlled(&state)),
     })))
 }
 
@@ -73,7 +78,8 @@ pub struct AdoptInput {
     pub room_id: Option<Uuid>,
 }
 
-/// Crée l'équipement et ses liaisons d'après la proposition.
+/// Crée l'équipement et ses liaisons d'après la proposition ; un volet est
+/// créé avec sa configuration de commande, sans liaison.
 pub async fn adopt(
     State(state): State<AppState>,
     Admin(user): Admin,
@@ -82,25 +88,33 @@ pub async fn adopt(
 ) -> AppResult<(StatusCode, Json<DeviceRow>)> {
     let found = state
         .discovery
-        .get(&key, is_bound(&state))
+        .get(&key, is_bound(&state), is_controlled(&state))
         .ok_or_else(|| AppError::not_found("capteur découvert"))?;
     if found.configured {
         return Err(AppError::Conflict("ce capteur est déjà lié à un équipement".into()));
     }
-    if found.bindings.is_empty() {
-        return Err(AppError::BadRequest(
-            "aucune mesure prise en charge pour ce capteur".into(),
-        ));
-    }
+    let (kind, capabilities, config) = match &found.shutter {
+        Some(s) => (
+            "shutter",
+            Some(serde_json::to_value(&s.capabilities).map_err(anyhow::Error::from)?),
+            Some(serde_json::to_value(&s.config).map_err(anyhow::Error::from)?),
+        ),
+        None if found.bindings.is_empty() => {
+            return Err(AppError::BadRequest(
+                "aucune mesure prise en charge pour ce capteur".into(),
+            ));
+        }
+        None => ("sensor", None, None),
+    };
     let device = devices::create_device(
         &state.db,
         DeviceInput {
             name: input.name,
             room_id: input.room_id,
-            kind: "sensor".into(),
+            kind: kind.into(),
             enabled: true,
-            capabilities: None,
-            config: None,
+            capabilities,
+            config,
         },
     )
     .await?;
@@ -120,11 +134,11 @@ pub async fn adopt(
         }
     }
     state.reload_registries().await?;
-    audit(
-        &state,
-        &user.username,
-        format!("Capteur découvert « {} » ajouté ({count} liaison(s) MQTT)", device.name),
-    );
+    let message = match &found.shutter {
+        Some(_) => format!("Volet découvert « {} » ajouté", device.name),
+        None => format!("Capteur découvert « {} » ajouté ({count} liaison(s) MQTT)", device.name),
+    };
+    audit(&state, &user.username, message);
     for entity in ["devices", "bindings"] {
         state.hub.publish("config_changed", &json!({ "entity": entity }));
     }
