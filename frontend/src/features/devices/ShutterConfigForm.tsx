@@ -27,7 +27,7 @@ export function normalizeShutterConfig(raw: Record<string, unknown>): ShutterCon
   };
 }
 
-const stateLabels: Record<PhysicalState, string> = {
+export const shutterStateLabels: Record<PhysicalState, string> = {
   open: 'Ouvert',
   closed: 'Fermé',
   opening: 'En ouverture',
@@ -104,8 +104,8 @@ export function ShutterConfigForm({
       </div>
       <fieldset className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <legend className="mb-1 text-sm font-medium text-ink">Valeurs d'état rapportées (séparées par des virgules)</legend>
-        {(Object.keys(stateLabels) as PhysicalState[]).map((s) => (
-          <Field key={s} label={stateLabels[s]}>
+        {(Object.keys(shutterStateLabels) as PhysicalState[]).map((s) => (
+          <Field key={s} label={shutterStateLabels[s]}>
             {(p) => (
               <Input
                 {...p}
