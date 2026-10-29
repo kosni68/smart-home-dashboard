@@ -168,6 +168,16 @@ Déclencheurs : `measurement` (sur front montant), `schedule` (`at` HH:MM, `days
 }
 ```
 
+Soleil : déclencheur `sun` (`event` ∈ `sunrise, sunset`, `offset_minutes` de −180 — avant — à 180 — après —, 0 par défaut, `days` 1–7 comme `schedule`, rattachés au jour de l'événement) et condition `daylight` (`daylight` : `true` entre le lever et le coucher du soleil, `false` la nuit ; jour ou nuit polaire pris en compte). Heures calculées par le backend pour la position de la maison (`latitude` et `longitude` des paramètres `weather`, même météo désactivée), sans service externe ; sans position, déclencheur et condition sont refusés (422). `trigger_info` du journal d'exécution : `{type: "sun", event, offset_minutes, at}` (`at` : heure locale HH:MM du déclenchement).
+
+```json
+{
+  "trigger": { "type": "sun", "event": "sunset", "offset_minutes": 15 },
+  "conditions": [ { "type": "house_mode", "modes": ["away", "vacation"] } ],
+  "actions": [ { "type": "device_command", "device_id": "…", "command": "close" } ]
+}
+```
+
 ## Temps réel : `GET /ws` (WebSocket)
 
 Authentifié par le cookie de session, origine contrôlée, session revérifiée toutes les 5 minutes. Messages serveur → client : `{"type": "...", "data": ...}`.

@@ -33,6 +33,7 @@ pub mod sensors;
 pub mod settings;
 pub mod state;
 pub mod storage;
+pub mod sun;
 pub mod totp;
 pub mod weather;
 pub mod webpush;

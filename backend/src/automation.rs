@@ -16,7 +16,7 @@ use std::{
     time::Duration,
 };
 
-use chrono::{DateTime, Datelike, NaiveTime, Utc};
+use chrono::{DateTime, Datelike, NaiveDate, NaiveTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{FromRow, PgPool};
@@ -41,8 +41,9 @@ use crate::{
     house::{self, HouseMode},
     pollen::POLLEN_VARIABLES,
     sensors::{Freshness, compute_freshness, kinds::validate_kind_name},
-    settings::MAX_RECORDING_SECONDS,
+    settings::{MAX_RECORDING_SECONDS, WeatherSettings},
     state::AppState,
+    sun::{self, SunEvent},
 };
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -86,6 +87,15 @@ pub enum Trigger {
     Interval {
         minutes: u32,
     },
+    /// Lever ou coucher du soleil à la position de la maison, décalé de
+    /// `offset_minutes` (négatif : avant) ; `days` comme pour `Schedule`.
+    Sun {
+        event: SunEvent,
+        #[serde(default)]
+        offset_minutes: i32,
+        #[serde(default)]
+        days: Vec<u8>,
+    },
     Alert {
         #[serde(default)]
         kind: Option<String>,
@@ -115,6 +125,10 @@ pub enum Condition {
     TimeBetween {
         start: String,
         end: String,
+    },
+    /// Il fait jour (entre le lever et le coucher du soleil) ou nuit.
+    Daylight {
+        daylight: bool,
     },
     Weather {
         field: String,
@@ -257,6 +271,8 @@ pub struct RunRow {
 /// Informations nécessaires à la validation (équipements et caméras existants).
 #[derive(Debug, Default)]
 pub struct ValidationContext {
+    /// Position de la maison, requise par le déclencheur et la condition soleil.
+    pub location: Option<sun::Location>,
     pub devices: HashMap<Uuid, (String, ShutterCapabilities)>,
     /// Caméras, avec leurs moyens de détection.
     pub cameras: HashMap<Uuid, CameraFeatures>,
@@ -282,6 +298,12 @@ impl CameraFeatures {
 }
 
 pub async fn load_context(db: &PgPool) -> Result<ValidationContext, sqlx::Error> {
+    let weather: Option<Value> = sqlx::query_scalar("SELECT value FROM settings WHERE key = 'weather'")
+        .fetch_optional(db)
+        .await?;
+    let location = weather
+        .and_then(|v| serde_json::from_value::<WeatherSettings>(v).ok())
+        .and_then(|w| sun::Location::from_settings(&w));
     let rows: Vec<(Uuid, String, Value)> = sqlx::query_as("SELECT id, kind, capabilities FROM devices")
         .fetch_all(db)
         .await?;
@@ -289,6 +311,7 @@ pub async fn load_context(db: &PgPool) -> Result<ValidationContext, sqlx::Error>
         .fetch_all(db)
         .await?;
     Ok(ValidationContext {
+        location,
         devices: rows
             .into_iter()
             .map(|(id, kind, caps)| (id, (kind, serde_json::from_value(caps).unwrap_or_default())))
@@ -303,6 +326,11 @@ pub async fn load_context(db: &PgPool) -> Result<ValidationContext, sqlx::Error>
 pub fn parse_hhmm(s: &str) -> Option<NaiveTime> {
     NaiveTime::parse_from_str(s.trim(), "%H:%M").ok()
 }
+
+/// Décalage maximal par rapport au lever ou au coucher du soleil.
+pub const MAX_SUN_OFFSET_MINUTES: i32 = 180;
+
+const MISSING_LOCATION: &str = "renseignez la position de la maison (Configuration › Météo)";
 
 pub fn validate_definition(def: &Definition, ctx: &ValidationContext) -> Vec<FieldError> {
     let mut errors = Vec::new();
@@ -350,6 +378,22 @@ pub fn validate_definition(def: &Definition, ctx: &ValidationContext) -> Vec<Fie
         Trigger::Interval { minutes } => {
             if !(1..=1440).contains(minutes) {
                 err("definition.trigger.minutes".into(), "entre 1 et 1440 minutes");
+            }
+        }
+        Trigger::Sun {
+            offset_minutes, days, ..
+        } => {
+            if ctx.location.is_none() {
+                err("definition.trigger".into(), MISSING_LOCATION);
+            }
+            if !(-MAX_SUN_OFFSET_MINUTES..=MAX_SUN_OFFSET_MINUTES).contains(offset_minutes) {
+                err(
+                    "definition.trigger.offset_minutes".into(),
+                    &format!("décalage de {MAX_SUN_OFFSET_MINUTES} minutes au plus, avant ou après"),
+                );
+            }
+            if days.iter().any(|d| !(1..=7).contains(d)) {
+                err("definition.trigger.days".into(), "jours de 1 (lundi) à 7 (dimanche)");
             }
         }
         Trigger::Alert { kind } => {
@@ -408,6 +452,11 @@ pub fn validate_definition(def: &Definition, ctx: &ValidationContext) -> Vec<Fie
             Condition::TimeBetween { start, end } => {
                 if parse_hhmm(start).is_none() || parse_hhmm(end).is_none() {
                     err(p, "heures au format HH:MM attendues");
+                }
+            }
+            Condition::Daylight { .. } => {
+                if ctx.location.is_none() {
+                    err(p, MISSING_LOCATION);
                 }
             }
             Condition::Weather { field, value, .. } => {
@@ -683,6 +732,8 @@ pub struct EvalContext<'a> {
     pub weather: WeatherLookup<'a>,
     pub camera: CameraLookup<'a>,
     pub house_mode: HouseMode,
+    /// Il fait jour ; `None` sans position de la maison.
+    pub daylight: Option<bool>,
 }
 
 pub fn time_between(now: NaiveTime, start: NaiveTime, end: NaiveTime) -> bool {
@@ -711,6 +762,10 @@ pub fn eval_condition(cond: &Condition, ctx: &EvalContext<'_>) -> Result<bool, S
             };
             Ok(time_between(ctx.local_time, s, e))
         }
+        Condition::Daylight { daylight } => match ctx.daylight {
+            Some(d) => Ok(d == *daylight),
+            None => Err(MISSING_LOCATION.into()),
+        },
         Condition::Weather { field, op, value } => match (ctx.weather)(field) {
             Some(v) => Ok(op.eval(v, *value)),
             None => Err(format!("donnée météo « {field} » indisponible")),
@@ -850,15 +905,35 @@ async fn load_rules(db: &PgPool) -> Vec<LoadedRule> {
     }
 }
 
-fn local_now(app: &AppState) -> chrono::NaiveDateTime {
-    let tz: chrono_tz::Tz = app
-        .settings
+fn timezone(app: &AppState) -> chrono_tz::Tz {
+    app.settings
         .get()
         .general
         .timezone
         .parse()
-        .unwrap_or(chrono_tz::Europe::Paris);
-    Utc::now().with_timezone(&tz).naive_local()
+        .unwrap_or(chrono_tz::Europe::Paris)
+}
+
+fn local_now(app: &AppState) -> chrono::NaiveDateTime {
+    Utc::now().with_timezone(&timezone(app)).naive_local()
+}
+
+/// Événement solaire dont l'heure de déclenchement vient d'être atteinte
+/// (fenêtre de 90 s, comme les horaires) : sa date locale et son instant. Le
+/// décalage peut faire tomber le déclenchement la veille ou le lendemain.
+pub fn sun_trigger_due(
+    today: NaiveDate,
+    now: DateTime<Utc>,
+    location: sun::Location,
+    event: SunEvent,
+    offset_minutes: i32,
+) -> Option<(NaiveDate, DateTime<Utc>)> {
+    [today.pred_opt()?, today, today.succ_opt()?]
+        .into_iter()
+        .find_map(|date| {
+            let at = sun::event_time(date, location, event, offset_minutes)?;
+            (0..90).contains(&(now - at).num_seconds()).then_some((date, at))
+        })
 }
 
 pub async fn run_engine(app: AppState, mut rx: mpsc::Receiver<Signal>, shutdown: CancellationToken) {
@@ -921,8 +996,10 @@ pub async fn run_engine(app: AppState, mut rx: mpsc::Receiver<Signal>, shutdown:
                 }
             }
             _ = tick.tick() => {
-                let local = local_now(&app);
+                let tz = timezone(&app);
                 let now = Utc::now();
+                let local = now.with_timezone(&tz).naive_local();
+                let location = sun::Location::from_settings(&app.settings.get().weather);
                 for (i, rule) in rules.iter().enumerate() {
                     match &rule.def.trigger {
                         Trigger::Schedule { at, days } => {
@@ -940,6 +1017,27 @@ pub async fn run_engine(app: AppState, mut rx: mpsc::Receiver<Signal>, shutdown:
                             let reference = last_fire.get(&rule.row.id).copied().unwrap_or(started);
                             if (now - reference).num_seconds() >= i64::from(*minutes) * 60 {
                                 to_fire.push((i, json!({"type": "interval", "minutes": minutes})));
+                            }
+                        }
+                        Trigger::Sun { event, offset_minutes, days } => {
+                            let Some(location) = location else { continue };
+                            let Some((date, at)) = sun_trigger_due(local.date(), now, location, *event, *offset_minutes)
+                            else {
+                                continue;
+                            };
+                            let weekday = date.weekday().number_from_monday() as u8;
+                            let key = date.to_string();
+                            if (days.is_empty() || days.contains(&weekday)) && schedule_fired.get(&rule.row.id) != Some(&key) {
+                                schedule_fired.insert(rule.row.id, key);
+                                to_fire.push((
+                                    i,
+                                    json!({
+                                        "type": "sun",
+                                        "event": event,
+                                        "offset_minutes": offset_minutes,
+                                        "at": at.with_timezone(&tz).format("%H:%M").to_string(),
+                                    }),
+                                ));
                             }
                         }
                         _ => {}
@@ -1052,7 +1150,10 @@ fn photo_camera(from: PhotoSource, trigger_info: &Value) -> Option<Uuid> {
 /// Exécute une règle : conditions puis actions, avec journal détaillé.
 pub async fn execute(app: &AppState, rule_id: Uuid, name: &str, def: &Definition, trigger_info: Value) {
     let started = Utc::now();
-    let local = local_now(app).time();
+    let local_date_time = local_now(app);
+    let local = local_date_time.time();
+    let daylight = sun::Location::from_settings(&app.settings.get().weather)
+        .map(|location| sun::is_daylight(local_date_time.date(), location, started));
     let measurement = |device_id: Uuid, kind: &str| {
         let r = app.sensors.current(device_id, kind)?;
         let view = app.sensors.view(device_id, Utc::now());
@@ -1073,6 +1174,7 @@ pub async fn execute(app: &AppState, rule_id: Uuid, name: &str, def: &Definition
         weather: &weather,
         camera: &camera,
         house_mode: app.house.mode(),
+        daylight,
     };
 
     let mut condition_results = Vec::new();
@@ -1283,6 +1385,7 @@ mod tests {
 
     fn ctx_with(devices: &[(Uuid, &str, ShutterCapabilities)]) -> ValidationContext {
         ValidationContext {
+            location: None,
             devices: devices
                 .iter()
                 .map(|(id, k, c)| (*id, (k.to_string(), c.clone())))
@@ -1438,6 +1541,7 @@ mod tests {
             weather: &weather,
             camera: &lookup,
             house_mode: HouseMode::Home,
+            daylight: None,
         };
         let cond = |camera_id, within_minutes, detected| Condition::CameraActivity {
             camera_id,
@@ -1574,6 +1678,7 @@ mod tests {
             weather: &weather,
             camera: &no_camera,
             house_mode: HouseMode::Home,
+            daylight: None,
         };
         let c = Condition::Measurement {
             device_id: dev,
@@ -1645,6 +1750,7 @@ mod tests {
             weather: &weather,
             camera: &no_camera,
             house_mode: HouseMode::Vacation,
+            daylight: None,
         };
         assert_eq!(eval_condition(&def.conditions[0], &ctx), Ok(true));
         ctx.house_mode = HouseMode::Home;
@@ -1664,6 +1770,7 @@ mod tests {
             weather: &weather,
             camera: &no_camera,
             house_mode: HouseMode::Home,
+            daylight: None,
         };
         let c = Condition::Measurement {
             device_id: dev,
@@ -1721,5 +1828,105 @@ mod tests {
         alert.source = "sensor".into();
         handle.notify_alert(&alert);
         assert!(rx.try_recv().is_ok());
+    }
+
+    const PARIS: sun::Location = sun::Location {
+        latitude: 48.8566,
+        longitude: 2.3522,
+    };
+
+    fn sun_rule(trigger: Value, conditions: Value) -> Definition {
+        serde_json::from_value(json!({
+            "trigger": trigger,
+            "conditions": conditions,
+            "actions": [{"type": "log_event", "message": "soleil"}]
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn sun_trigger_and_daylight_condition_need_the_house_location() {
+        let def = sun_rule(
+            json!({"type": "sun", "event": "sunset"}),
+            json!([{"type": "daylight", "daylight": false}]),
+        );
+        assert_eq!(
+            def.trigger,
+            Trigger::Sun {
+                event: SunEvent::Sunset,
+                offset_minutes: 0,
+                days: vec![]
+            }
+        );
+        let fields: Vec<String> = validate_definition(&def, &ValidationContext::default())
+            .into_iter()
+            .map(|e| e.field)
+            .collect();
+        assert_eq!(fields, ["definition.trigger", "definition.conditions.0"]);
+        let located = ValidationContext {
+            location: Some(PARIS),
+            ..ValidationContext::default()
+        };
+        assert!(validate_definition(&def, &located).is_empty());
+
+        let bounds = sun_rule(
+            json!({"type": "sun", "event": "sunrise", "offset_minutes": -181, "days": [0]}),
+            json!([]),
+        );
+        let fields: Vec<String> = validate_definition(&bounds, &located)
+            .into_iter()
+            .map(|e| e.field)
+            .collect();
+        assert_eq!(fields, ["definition.trigger.offset_minutes", "definition.trigger.days"]);
+    }
+
+    #[test]
+    fn sun_trigger_fires_once_in_its_window() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 21).unwrap();
+        let at = sun::event_time(today, PARIS, SunEvent::Sunset, 30).unwrap();
+        let due = |now| sun_trigger_due(today, now, PARIS, SunEvent::Sunset, 30);
+        assert_eq!(due(at + chrono::Duration::seconds(10)), Some((today, at)));
+        assert_eq!(due(at - chrono::Duration::seconds(10)), None);
+        assert_eq!(due(at + chrono::Duration::seconds(95)), None);
+    }
+
+    #[test]
+    fn sun_offset_can_move_the_trigger_to_the_next_day() {
+        // Coucher vers 21 h 58 (heure d'été) + 3 h : déclenchement le lendemain
+        // vers 0 h 58, rattaché au coucher de la veille.
+        let evening = NaiveDate::from_ymd_opt(2026, 6, 21).unwrap();
+        let at = sun::event_time(evening, PARIS, SunEvent::Sunset, 180).unwrap();
+        let next_day = evening.succ_opt().unwrap();
+        assert_eq!(
+            sun_trigger_due(
+                next_day,
+                at + chrono::Duration::seconds(30),
+                PARIS,
+                SunEvent::Sunset,
+                180
+            ),
+            Some((evening, at))
+        );
+    }
+
+    #[test]
+    fn daylight_condition() {
+        let measurement = |_: Uuid, _: &str| None;
+        let weather = |_: &str| None;
+        let no_camera = |_: Uuid| None;
+        let mut ctx = EvalContext {
+            now: Utc::now(),
+            local_time: NaiveTime::from_hms_opt(22, 0, 0).unwrap(),
+            measurement: &measurement,
+            weather: &weather,
+            camera: &no_camera,
+            house_mode: HouseMode::Home,
+            daylight: Some(false),
+        };
+        let night = Condition::Daylight { daylight: false };
+        assert_eq!(eval_condition(&night, &ctx), Ok(true));
+        assert_eq!(eval_condition(&Condition::Daylight { daylight: true }, &ctx), Ok(false));
+        ctx.daylight = None;
+        assert!(eval_condition(&night, &ctx).is_err());
     }
 }

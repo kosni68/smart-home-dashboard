@@ -13,14 +13,14 @@ import { Card, CardBody, CardHeader } from '@/components/ui/card';
 import { ConfirmDialog, Dialog } from '@/components/ui/dialog';
 import { Field, FormError, Input, Select } from '@/components/ui/form';
 import { Switch } from '@/components/ui/switch';
-import { describeTrigger, parsePhoto, photoValue } from '@/features/automations/scenario';
+import { describeTrigger, parsePhoto, photoValue, shiftTime, sunEventLabels } from '@/features/automations/scenario';
 import { commandLabels, scenarioCommands, scenarioCommandsFor } from '@/features/devices/commands';
 import { cameraDetects, cameraEventLabels, cameraHasPhoto, detectionLabels, needsDetection } from '@/features/cameras/Detection';
 import { houseModeOrder, houseModes } from '@/features/house/HouseMode';
 import { useAuth } from '@/hooks/useAuth';
 import { useToast } from '@/hooks/useToast';
-import { taxa } from '@/lib/pollen';
-import type { Action, AutomationInput, AutomationRule, AutomationRun, CameraEvent, CompareOp, Condition, Detection, Device, DeviceCommand, HouseMode, Trigger } from '@/types/api';
+import { isoDay, taxa } from '@/lib/pollen';
+import type { Action, AutomationInput, AutomationRule, AutomationRun, CameraEvent, CompareOp, Condition, Detection, Device, DeviceCommand, HouseMode, SunEvent, Trigger } from '@/types/api';
 
 const runLabels: Record<AutomationRun['status'], { label: string; tone: 'good' | 'warning' | 'critical' | 'neutral' }> = {
   success: { label: 'Succès', tone: 'good' },
@@ -254,7 +254,9 @@ function RuleDialog({ rule, devices, onClose }: { rule: AutomationRule | null; d
           ? { type, at: '07:00', days: [] }
           : type === 'interval'
             ? { type, minutes: 60 }
-            : type === 'camera'
+            : type === 'sun'
+              ? { type, event: 'sunset', offset_minutes: 0, days: [] }
+              : type === 'camera'
               ? detecting[0]
                 ? { type, camera_id: detecting[0].id, event: 'motion' }
                 : { type, camera_id: cameras[0]?.id ?? null, event: 'offline' }
@@ -311,6 +313,7 @@ function RuleDialog({ rule, devices, onClose }: { rule: AutomationRule | null; d
             <option value="measurement">Mesure franchissant un seuil</option>
             <option value="schedule">Horaire</option>
             <option value="interval">Intervalle régulier</option>
+            <option value="sun">Lever ou coucher du soleil</option>
             <option value="alert">Nouvelle alerte</option>
             <option value="camera" disabled={cameras.length === 0}>
               Événement caméra (mouvement, personne, connexion)
@@ -384,6 +387,7 @@ function RuleDialog({ rule, devices, onClose }: { rule: AutomationRule | null; d
               {(p) => <Input {...p} type="number" min={1} value={def.trigger.type === 'interval' ? def.trigger.minutes : 60} onChange={(e) => setDef({ trigger: { type: 'interval', minutes: Number(e.target.value) } })} />}
             </Field>
           )}
+          {def.trigger.type === 'sun' && <SunTriggerEditor value={def.trigger} onChange={(trigger) => setDef({ trigger })} />}
         </fieldset>
 
         <fieldset className="flex flex-col gap-3 rounded-xl border border-line p-3">
@@ -396,6 +400,11 @@ function RuleDialog({ rule, devices, onClose }: { rule: AutomationRule | null; d
                     <Input aria-label="Début" type="time" value={c.start} onChange={(e) => setDef({ conditions: def.conditions.map((x, j) => (j === i ? { ...c, start: e.target.value } : x)) })} />
                     <Input aria-label="Fin" type="time" value={c.end} onChange={(e) => setDef({ conditions: def.conditions.map((x, j) => (j === i ? { ...c, end: e.target.value } : x)) })} />
                   </div>
+                ) : c.type === 'daylight' ? (
+                  <Select aria-label="Jour ou nuit" value={c.daylight ? 'day' : 'night'} onChange={(e) => setDef({ conditions: def.conditions.map((x, j) => (j === i ? { ...c, daylight: e.target.value === 'day' } : x)) })}>
+                    <option value="day">Il fait jour (entre le lever et le coucher du soleil)</option>
+                    <option value="night">Il fait nuit (entre le coucher et le lever du soleil)</option>
+                  </Select>
                 ) : c.type === 'measurement' ? (
                   <MeasurementEditor value={c} devices={sensors} onChange={(v) => setDef({ conditions: def.conditions.map((x, j) => (j === i ? { ...v, type: 'measurement' } : x)) })} />
                 ) : c.type === 'weather' ? (
@@ -462,6 +471,9 @@ function RuleDialog({ rule, devices, onClose }: { rule: AutomationRule | null; d
           <div className="flex flex-wrap gap-2">
             <Button size="sm" onClick={() => setDef({ conditions: [...def.conditions, { type: 'time_between', start: '22:00', end: '07:00' } as Condition] })}>
               + Plage horaire
+            </Button>
+            <Button size="sm" onClick={() => setDef({ conditions: [...def.conditions, { type: 'daylight', daylight: false }] })}>
+              + Jour ou nuit
             </Button>
             {sensors[0] && (
               <Button size="sm" onClick={() => setDef({ conditions: [...def.conditions, { type: 'measurement', device_id: sensors[0]!.id, kind: 'temperature', op: '>', value: 25 }] })}>
@@ -656,6 +668,48 @@ function MeasurementEditor({
         ))}
       </Select>
       <Input aria-label="Seuil" type="number" step="0.1" value={value.value} onChange={(e) => onChange({ ...value, value: Number(e.target.value) })} />
+    </div>
+  );
+}
+
+type SunTrigger = Extract<Trigger, { type: 'sun' }>;
+
+function SunTriggerEditor({ value, onChange }: { value: SunTrigger; onChange: (v: SunTrigger) => void }) {
+  const weather = useQuery({ queryKey: keys.weather, queryFn: api.weather });
+  // Sens conservé à part : « avant » reste choisi tant que le décalage vaut 0.
+  const [before, setBefore] = useState(value.offset_minutes < 0);
+  const minutes = Math.abs(value.offset_minutes);
+  const setOffset = (m: number, isBefore: boolean) => onChange({ ...value, offset_minutes: isBefore ? -m : m });
+  const today = weather.data?.snapshot?.data.daily.find((d) => d.date === isoDay(new Date()));
+  const sunTime = (value.event === 'sunrise' ? today?.sunrise : today?.sunset)?.slice(11, 16);
+  const shifted = sunTime ? shiftTime(sunTime, value.offset_minutes) : null;
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+        <Input aria-label="Décalage (minutes)" type="number" min={0} max={180} value={minutes} onChange={(e) => setOffset(Number(e.target.value), before)} />
+        <Select
+          aria-label="Avant ou après"
+          value={before ? 'before' : 'after'}
+          onChange={(e) => {
+            setBefore(e.target.value === 'before');
+            setOffset(minutes, e.target.value === 'before');
+          }}
+        >
+          <option value="after">après le</option>
+          <option value="before">avant le</option>
+        </Select>
+        <Select aria-label="Moment" value={value.event} onChange={(e) => onChange({ ...value, event: e.target.value as SunEvent })}>
+          <option value="sunrise">lever du soleil</option>
+          <option value="sunset">coucher du soleil</option>
+        </Select>
+      </div>
+      <p className="text-xs text-ink-2">
+        {weather.data && !weather.data.configured
+          ? 'Renseignez d’abord la position de la maison (Configuration › Météo) : les heures du soleil en dépendent.'
+          : 'Heures recalculées chaque jour pour la position de la maison, sans service externe. Décalage de 3 h au plus.'}
+        {shifted &&
+          ` Aujourd’hui : ${sunEventLabels[value.event]} à ${sunTime}, déclenchement vers ${shifted.time}${shifted.dayShift > 0 ? ' (le lendemain)' : shifted.dayShift < 0 ? ' (la veille)' : ''}.`}
+      </p>
     </div>
   );
 }

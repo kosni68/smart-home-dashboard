@@ -106,3 +106,5 @@ Un style (Geek, Militaire…) est un bloc `[data-style='…']` dans `frontend/sr
 2. Vérifier les contrastes (au moins 4,5:1 pour `--ink-2`, `--muted`, `--accent` sur `--surface` et `--on-accent` sur `--accent`).
 3. Déclarer le style dans `themeStyles` (`frontend/src/hooks/useTheme.tsx`) ; s'il est toujours sombre (`scheme: 'dark'`), l'ajouter aussi à `darkOnly` dans `frontend/public/theme-init.js`.
 4. Une police supplémentaire s'installe avec `@fontsource/…` et s'importe dans `frontend/src/main.tsx` (la CSP n'autorise que les polices servies par l'application).
+
+`frontend/tests/styles.test.ts` contrôle les points 1 à 3 : un bloc CSS par style déclaré, la liste `darkOnly` en phase avec `themeStyles`, et les contrastes de chaque style hors Classique, dans chacun de ses modes.
