@@ -21,6 +21,7 @@ pub mod events;
 pub mod floor_plans;
 pub mod house;
 pub mod hub;
+pub mod matter;
 pub mod mqtt;
 pub mod netguard;
 pub mod netscan;

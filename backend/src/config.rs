@@ -77,6 +77,8 @@ pub struct AppConfig {
     pub weather_api_base: String,
     pub air_quality_api_base: String,
     pub geocoding_api_base: String,
+    /// Jeton partagé avec le pont Matter (routes `/api/bridge/*`).
+    pub matter_bridge_token: Option<Secret>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -142,6 +144,17 @@ impl AppConfig {
             }
         }
 
+        let matter_bridge_token = get("MATTER_BRIDGE_TOKEN").map(Secret::new);
+        if matter_bridge_token
+            .as_ref()
+            .is_some_and(|t| t.expose().chars().count() < 32)
+        {
+            return Err(ConfigError::Invalid {
+                name: "MATTER_BRIDGE_TOKEN",
+                reason: "au moins 32 caractères sont requis (ex. : openssl rand -hex 32)".into(),
+            });
+        }
+
         let log_format = match get("LOG_FORMAT").as_deref() {
             None | Some("pretty") | Some("text") => LogFormat::Pretty,
             Some("json") => LogFormat::Json,
@@ -193,6 +206,7 @@ impl AppConfig {
                 .unwrap_or_else(|| "https://air-quality-api.open-meteo.com".into()),
             geocoding_api_base: get("GEOCODING_API_BASE")
                 .unwrap_or_else(|| "https://geocoding-api.open-meteo.com".into()),
+            matter_bridge_token,
         })
     }
 }
@@ -284,6 +298,32 @@ mod tests {
         assert!(!dump.contains("hunter2"));
         assert!(!dump.contains("tres-secret"));
         assert!(!dump.contains(KEY));
+    }
+
+    #[test]
+    fn matter_bridge_token_must_be_long_and_stays_masked() {
+        let err = config_from(&[
+            ("DATABASE_URL", "postgres://x"),
+            ("APP_SECRET_KEY", KEY),
+            ("MATTER_BRIDGE_TOKEN", "court"),
+        ])
+        .unwrap_err();
+        assert!(matches!(
+            err,
+            ConfigError::Invalid {
+                name: "MATTER_BRIDGE_TOKEN",
+                ..
+            }
+        ));
+        let token = "jeton-du-pont-matter-0123456789abcdef";
+        let cfg = config_from(&[
+            ("DATABASE_URL", "postgres://x"),
+            ("APP_SECRET_KEY", KEY),
+            ("MATTER_BRIDGE_TOKEN", token),
+        ])
+        .unwrap();
+        assert_eq!(cfg.matter_bridge_token.as_ref().map(Secret::expose), Some(token));
+        assert!(!format!("{cfg:?}").contains(token));
     }
 
     #[test]
