@@ -17,21 +17,9 @@ import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useAuth } from '@/hooks/useAuth';
 import { useToast } from '@/hooks/useToast';
+import { alertKindLabels as alertKinds, alertKindOrder } from '@/features/alerts/kinds';
 import { formatDateTime, kindLabel } from '@/lib/format';
 import type { AlertKind, AlertRecord, AlertRule, AlertRuleInput, EventCategory, KindInfo } from '@/types/api';
-
-const alertKinds: Record<AlertKind, string> = {
-  sensor_stale: 'Capteur sans données récentes',
-  temperature_low: 'Température trop basse',
-  temperature_high: 'Température trop élevée',
-  measurement_low: 'Mesure sous un seuil (batterie, humidité…)',
-  measurement_high: 'Mesure au-dessus d’un seuil (humidité, CO₂…)',
-  smoke_alarm: 'Fumée détectée (détecteur de fumée)',
-  camera_down: 'Caméra indisponible',
-  mqtt_down: 'Perte de connexion MQTT',
-  storage_error: 'Erreur persistante de stockage',
-  service_anomaly: 'Anomalie de service',
-};
 
 const categories: Record<EventCategory, string> = {
   mqtt: 'MQTT',
@@ -264,7 +252,7 @@ function AlertRules() {
               <p className="text-sm font-medium text-ink">{r.name}</p>
               <p className="text-xs text-ink-2">
                 {isMeasurementKind(r.kind) && r.measurement_kind ? `${kindLabel(r.measurement_kind)} ${r.kind === 'measurement_low' ? 'sous' : 'au-dessus de'} ${r.threshold} ${thresholdUnit(r, kinds.data)}` : alertKinds[r.kind]}
-                {r.threshold !== null && !isMeasurementKind(r.kind) && ` · seuil ${r.threshold} °C`}
+                {r.threshold !== null && !isMeasurementKind(r.kind) && (r.kind === 'window_open' ? ` · chute de ${r.threshold} °C en 15 min` : ` · seuil ${r.threshold} °C`)}
                 {r.hysteresis ? ` · hystérésis ${r.hysteresis} ${thresholdUnit(r, kinds.data)}` : ''}
                 {r.device_id && ` · ${devices.data?.find((d) => d.id === r.device_id)?.name ?? 'capteur'}`}
                 {` · temporisation ${r.delay_seconds} s`}
@@ -359,7 +347,7 @@ function RuleDialog({
   const error = save.error instanceof ApiError ? save.error : null;
   const needsThreshold = isThresholdKind(form.kind);
   const measurement = isMeasurementKind(form.kind);
-  const sensorScoped = needsThreshold || form.kind === 'sensor_stale' || form.kind === 'smoke_alarm';
+  const sensorScoped = needsThreshold || form.kind === 'sensor_stale' || form.kind === 'smoke_alarm' || form.kind === 'window_open';
   const unit = thresholdUnit(form, kinds);
   // Les types énergétiques n'ont guère de sens pour une alerte de seuil simple ;
   // la fumée a sa propre alerte.
@@ -411,6 +399,11 @@ function RuleDialog({
                   });
                   return;
                 }
+                if (kind === 'window_open') {
+                  // Rappel au bout de 10 minutes : le temps d'une aération en saison froide.
+                  setForm({ ...form, kind, threshold: 1, measurement_kind: null, hysteresis: null, camera_id: null, delay_seconds: 0, renotify_after_seconds: 600 });
+                  return;
+                }
                 const threshold = kind === 'temperature_low' ? 17 : kind === 'temperature_high' ? 26 : null;
                 setForm({
                   ...form,
@@ -425,7 +418,7 @@ function RuleDialog({
                 });
               }}
             >
-              {(Object.keys(alertKinds) as AlertKind[]).map((k) => (
+              {alertKindOrder.map((k) => (
                 <option key={k} value={k}>
                   {alertKinds[k]}
                 </option>
@@ -472,6 +465,15 @@ function RuleDialog({
                 ))}
               </Select>
             )}
+          </Field>
+        )}
+        {form.kind === 'window_open' && (
+          <Field
+            label="Chute de température (°C en 15 min au plus)"
+            hint="Repérée quand il fait plus frais dehors ; résolue quand la pièce se réchauffe. 1 °C convient à un capteur à quelques mètres de la fenêtre. Le rappel invite à refermer."
+            error={error?.fieldMessage('threshold')}
+          >
+            {(p) => <Input {...p} type="number" step="0.1" min={0.3} max={5} value={form.threshold ?? ''} onChange={(e) => setForm({ ...form, threshold: e.target.value === '' ? null : Number(e.target.value) })} />}
           </Field>
         )}
         {needsThreshold && (

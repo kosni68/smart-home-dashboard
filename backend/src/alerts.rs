@@ -12,6 +12,10 @@
 //! L'alarme de fumée (`smoke_alarm`) suit le dernier état rapporté par le
 //! détecteur, quelle que soit son ancienneté : seul un retour explicite à la
 //! normale la résout, pas le silence du détecteur.
+//!
+//! La fenêtre ouverte probable (`window_open`, seuil : chute de température
+//! en °C) s'appuie sur l'historique récent des températures tenu par
+//! l'évaluateur ([`crate::comfort::window`]) ; elle se résout à la fermeture.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -26,6 +30,7 @@ use uuid::Uuid;
 
 use crate::{
     cameras::{CameraState, CameraStatus, GatewayStatus},
+    comfort::window::{self, TemperatureHistory, WindowInputs},
     error::{AppError, AppResult, Validator},
     events::{Category, NewEvent, Page, Severity},
     hub::Hub,
@@ -39,13 +44,14 @@ use crate::{
     storage::{describe_db_error, persister::PersistStatsView},
 };
 
-pub const ALERT_KINDS: [&str; 10] = [
+pub const ALERT_KINDS: [&str; 11] = [
     "sensor_stale",
     "temperature_low",
     "temperature_high",
     "measurement_low",
     "measurement_high",
     "smoke_alarm",
+    "window_open",
     "camera_down",
     "mqtt_down",
     "storage_error",
@@ -149,7 +155,20 @@ pub fn validate_rule(input: &AlertRuleInput) -> AppResult<()> {
     );
     let is_temperature = matches!(input.kind.as_str(), "temperature_low" | "temperature_high");
     let is_measurement = matches!(input.kind.as_str(), "measurement_low" | "measurement_high");
-    if is_temperature {
+    let is_window = input.kind == "window_open";
+    if is_window {
+        v.check(
+            input
+                .threshold
+                .is_some_and(|t| t.is_finite() && (window::MIN_DROP..=window::MAX_DROP).contains(&t)),
+            "threshold",
+            format!(
+                "chute de température requise (entre {} et {} °C)",
+                window::MIN_DROP,
+                window::MAX_DROP
+            ),
+        );
+    } else if is_temperature {
         v.check(
             input
                 .threshold
@@ -217,7 +236,7 @@ pub fn validate_rule(input: &AlertRuleInput) -> AppResult<()> {
         input.device_id.is_none()
             || is_temperature
             || is_measurement
-            || matches!(input.kind.as_str(), "sensor_stale" | "smoke_alarm"),
+            || matches!(input.kind.as_str(), "sensor_stale" | "smoke_alarm" | "window_open"),
         "device_id",
         "ce type d'alerte ne concerne pas un capteur",
     );
@@ -367,6 +386,8 @@ pub struct Snapshot {
     pub new_mqtt_drops: u64,
     /// Clés de déduplication des alertes actives (hystérésis).
     pub active_keys: HashSet<String>,
+    /// Historique des températures et air extérieur (fenêtre ouverte).
+    pub windows: WindowInputs,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -540,6 +561,38 @@ pub fn evaluate(rules: &[AlertRule], snap: &Snapshot) -> Vec<Candidate> {
                         None,
                         format!("Fumée détectée — {}{silent}", sensor_label(s)),
                         Some(r.reading.value),
+                    ));
+                }
+            }
+            "window_open" => {
+                let drop = rule.threshold.unwrap_or(window::DEFAULT_DROP);
+                let w = &snap.windows;
+                for s in sensors.filter(|s| Some(s.device_id) != w.outdoor_device_id) {
+                    let Some(o) = w
+                        .history
+                        .get(&s.device_id)
+                        .and_then(|samples| window::detect(samples, drop, w.outdoor_temperature, snap.now))
+                    else {
+                        continue;
+                    };
+                    let minutes = (snap.now - o.since).num_minutes().max(0);
+                    let temperatures = format!("{:.1} → {:.1} °C", o.before, o.current);
+                    // Le message suit l'aération : les rappels invitent à refermer.
+                    let message = if minutes >= window::AIRING_MINUTES {
+                        format!(
+                            "Fenêtre ouverte depuis {minutes} min — {} : {temperatures} ; aération suffisante, pensez à refermer",
+                            sensor_label(s)
+                        )
+                    } else {
+                        format!("Fenêtre ouverte probable — {} : {temperatures}", sensor_label(s))
+                    };
+                    out.push(mk(
+                        s.device_id.to_string(),
+                        "sensor",
+                        Some(s.device_id),
+                        None,
+                        message,
+                        Some(o.current),
                     ));
                 }
             }
@@ -881,6 +934,7 @@ async fn sync_alerts(
 
 pub async fn run_alert_evaluator(app: AppState, shutdown: CancellationToken) {
     let mut tracker = DelayTracker::default();
+    let mut temperatures = TemperatureHistory::default();
     let mut last_drops = app.mqtt.status().messages_dropped;
     let mut interval = tokio::time::interval(std::time::Duration::from_secs(15));
     let mut storage_alerted = false;
@@ -931,15 +985,28 @@ pub async fn run_alert_evaluator(app: AppState, shutdown: CancellationToken) {
                 (c.id, c.name, c.enabled, status)
             })
             .collect();
+        let sensors = app.sensors.views(now);
+        // Historique tenu en permanence : la détection est prête dès l'activation d'une règle.
+        temperatures.record(&sensors, now);
+        let windows = if rules.iter().any(|r| r.kind == "window_open") {
+            WindowInputs {
+                history: temperatures.series(),
+                outdoor_temperature: crate::comfort::report(&app).outdoor.map(|o| o.air.temperature),
+                outdoor_device_id: app.settings.get().general.outdoor_device_id,
+            }
+        } else {
+            WindowInputs::default()
+        };
         let snapshot = Snapshot {
             now,
-            sensors: app.sensors.views(now),
+            sensors,
             cameras,
             mqtt,
             storage: app.persister.stats(),
             gateway: app.cameras.gateway(),
             new_mqtt_drops,
             active_keys: active.iter().map(|a| a.dedup_key.clone()).collect(),
+            windows,
         };
         let candidates = evaluate(&rules, &snapshot);
         let ready = tracker.filter(candidates, &rules, now);
@@ -1027,6 +1094,7 @@ mod tests {
             gateway: GatewayStatus::default(),
             new_mqtt_drops: 0,
             active_keys: HashSet::new(),
+            windows: WindowInputs::default(),
         }
     }
 
@@ -1287,5 +1355,76 @@ mod tests {
         assert_eq!(format_duration(600), "10 min");
         assert_eq!(format_duration(10_800), "3 h");
         assert_eq!(format_duration(300_000), "3 jours");
+    }
+
+    #[test]
+    fn window_open_rule_validation() {
+        let window = AlertRuleInput {
+            name: "Fenêtre ouverte probable".into(),
+            kind: "window_open".into(),
+            enabled: true,
+            device_id: Some(Uuid::new_v4()),
+            camera_id: None,
+            threshold: Some(1.0),
+            measurement_kind: None,
+            hysteresis: None,
+            delay_seconds: 0,
+            severity: "warning".into(),
+            renotify_after_seconds: 600,
+        };
+        assert!(validate_rule(&window).is_ok());
+        for threshold in [None, Some(0.1), Some(8.0)] {
+            assert!(
+                validate_rule(&AlertRuleInput {
+                    threshold,
+                    ..window.clone()
+                })
+                .is_err(),
+                "{threshold:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn window_open_follows_the_temperature_history() {
+        let now = Utc::now();
+        let room = sensor(SensorHealth::Ok, Some(19.9), now);
+        let outdoor = sensor(SensorHealth::Ok, Some(4.0), now);
+        let series = |points: &[(i64, f64)]| -> window::Series {
+            points.iter().map(|&(m, v)| (now - Duration::minutes(m), v)).collect()
+        };
+        let falling = series(&[(40, 21.4), (8, 21.4), (5, 20.8), (1, 19.9)]);
+        let mut snap = snapshot(vec![room.clone(), outdoor.clone()]);
+        snap.now = now;
+        snap.windows = WindowInputs {
+            history: HashMap::from([(room.device_id, falling.clone()), (outdoor.device_id, falling)]),
+            outdoor_temperature: Some(4.0),
+            outdoor_device_id: Some(outdoor.device_id),
+        };
+        let rules = vec![rule("window_open", Some(1.0), 0)];
+        let c = evaluate(&rules, &snap);
+        assert_eq!(c.len(), 1, "capteur extérieur exclu : {c:?}");
+        assert_eq!(c[0].device_id, Some(room.device_id));
+        assert_eq!(
+            c[0].message,
+            "Fenêtre ouverte probable — « Capteur salon » (Salon) : 21.4 → 19.9 °C"
+        );
+
+        // Ouverte depuis plus de 10 minutes : le message invite à refermer.
+        let long = series(&[(40, 21.4), (14, 21.4), (12, 20.8), (6, 20.1), (1, 19.5)]);
+        snap.windows.history.insert(room.device_id, long);
+        let c = evaluate(&rules, &snap);
+        assert!(
+            c[0].message
+                .starts_with("Fenêtre ouverte depuis 12 min — « Capteur salon » (Salon) : 21.4 → 19.5 °C"),
+            "{}",
+            c[0].message
+        );
+        assert!(c[0].message.ends_with("pensez à refermer"));
+
+        // Refermée : la température remonte, l'alerte se résout.
+        let closed = series(&[(40, 21.4), (14, 21.4), (12, 20.8), (6, 20.1), (1, 20.7)]);
+        snap.windows.history.insert(room.device_id, closed);
+        assert!(evaluate(&rules, &snap).is_empty());
     }
 }

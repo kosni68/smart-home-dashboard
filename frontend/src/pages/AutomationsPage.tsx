@@ -13,6 +13,7 @@ import { Card, CardBody, CardHeader } from '@/components/ui/card';
 import { ConfirmDialog, Dialog } from '@/components/ui/dialog';
 import { Field, FormError, Input, Select } from '@/components/ui/form';
 import { Switch } from '@/components/ui/switch';
+import { alertKindLabels, alertKindOrder } from '@/features/alerts/kinds';
 import { describeTrigger, parsePhoto, photoValue, shiftTime, sunEventLabels } from '@/features/automations/scenario';
 import { commandLabels, scenarioCommands, scenarioCommandsFor } from '@/features/devices/commands';
 import { cameraDetects, cameraEventLabels, cameraHasPhoto, detectionLabels, needsDetection } from '@/features/cameras/Detection';
@@ -20,7 +21,7 @@ import { houseModeOrder, houseModes } from '@/features/house/HouseMode';
 import { useAuth } from '@/hooks/useAuth';
 import { useToast } from '@/hooks/useToast';
 import { isoDay, taxa } from '@/lib/pollen';
-import type { Action, AutomationInput, AutomationRule, AutomationRun, CameraEvent, CompareOp, Condition, Detection, Device, DeviceCommand, HouseMode, SunEvent, Trigger } from '@/types/api';
+import type { Action, AlertKind, AutomationInput, AutomationRule, AutomationRun, CameraEvent, CompareOp, Condition, Detection, Device, DeviceCommand, HouseMode, SunEvent, Trigger } from '@/types/api';
 
 const runLabels: Record<AutomationRun['status'], { label: string; tone: 'good' | 'warning' | 'critical' | 'neutral' }> = {
   success: { label: 'Succès', tone: 'good' },
@@ -388,6 +389,16 @@ function RuleDialog({ rule, devices, onClose }: { rule: AutomationRule | null; d
             </Field>
           )}
           {def.trigger.type === 'sun' && <SunTriggerEditor value={def.trigger} onChange={(trigger) => setDef({ trigger })} />}
+          {def.trigger.type === 'alert' && (
+            <Select aria-label="Type d'alerte" value={def.trigger.kind ?? ''} onChange={(e) => setDef({ trigger: { type: 'alert', kind: (e.target.value || null) as AlertKind | null } })}>
+              <option value="">N'importe quelle alerte</option>
+              {alertKindOrder.map((k) => (
+                <option key={k} value={k}>
+                  {alertKindLabels[k]}
+                </option>
+              ))}
+            </Select>
+          )}
         </fieldset>
 
         <fieldset className="flex flex-col gap-3 rounded-xl border border-line p-3">

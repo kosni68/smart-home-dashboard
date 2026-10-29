@@ -7,6 +7,7 @@
 //! comparer, pas l'humidité relative.
 
 pub mod insights;
+pub mod window;
 
 use chrono::Utc;
 use serde::Serialize;

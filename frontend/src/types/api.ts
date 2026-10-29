@@ -719,6 +719,8 @@ export type AlertKind =
   | 'measurement_low'
   | 'measurement_high'
   | 'smoke_alarm'
+  /** Seuil : chute de température en °C sur 15 minutes au plus. */
+  | 'window_open'
   | 'camera_down'
   | 'mqtt_down'
   | 'storage_error'
