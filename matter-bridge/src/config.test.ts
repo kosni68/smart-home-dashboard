@@ -27,4 +27,15 @@ describe("loadConfig", () => {
         expect(() => loadConfig({ MATTER_BRIDGE_TOKEN: TOKEN, BACKEND_URL: "ftp://x" })).toThrow(ConfigError);
         expect(() => loadConfig({ MATTER_BRIDGE_TOKEN: TOKEN, MATTER_PORT: "70000" })).toThrow(ConfigError);
     });
+
+    it("déduit l'adresse du tableau de bord de son fichier .env", () => {
+        expect(loadConfig({ MATTER_BRIDGE_TOKEN: TOKEN, HTTP_PORT: "8088" }).backendUrl).toBe("http://127.0.0.1:8088");
+        expect(
+            loadConfig({ MATTER_BRIDGE_TOKEN: TOKEN, HTTP_PORT: "8088", MATTER_BACKEND_URL: "http://192.168.1.20:8088" }).backendUrl,
+        ).toBe("http://192.168.1.20:8088");
+        expect(
+            loadConfig({ MATTER_BRIDGE_TOKEN: TOKEN, MATTER_BACKEND_URL: "http://192.168.1.20:8088", BACKEND_URL: "http://nginx:8080" })
+                .backendUrl,
+        ).toBe("http://nginx:8080");
+    });
 });
