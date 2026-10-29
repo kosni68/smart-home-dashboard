@@ -14,9 +14,20 @@ export const cameraEventLabels: Record<CameraEvent, string> = {
   online: 'Caméra de nouveau en ligne',
 };
 
-/** Événements exigeant la détection ONVIF de la caméra. */
+/** Événements exigeant une détection : ONVIF, ou analyse de l'image pour le mouvement. */
 export function needsDetection(event: CameraEvent): boolean {
   return event === 'motion' || event === 'person';
+}
+
+/** La caméra signale-t-elle cet événement ? Les personnes exigent ONVIF. */
+export function cameraDetects(camera: CameraView, event: CameraEvent): boolean {
+  if (!needsDetection(event)) return true;
+  return camera.onvif_enabled || (event === 'motion' && camera.motion_detection);
+}
+
+/** Photo instantanée disponible : ONVIF ou dernière image analysée. */
+export function cameraHasPhoto(camera: CameraView): boolean {
+  return camera.onvif_enabled || camera.motion_detection;
 }
 
 /** Activité détectée en direct par la caméra (mouvement, personne) ou détection indisponible. */

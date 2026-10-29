@@ -1,7 +1,7 @@
-import { screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
-import { ActivityBadges } from '@/features/cameras/Detection';
+import { ActivityBadges, cameraDetects, cameraHasPhoto } from '@/features/cameras/Detection';
 import { CameraForm } from '@/features/settings/CameraSettings';
 import { describeTrigger, parsePhoto, photoValue } from '@/features/automations/scenario';
 import { AutomationsPage } from '@/pages/AutomationsPage';
@@ -23,6 +23,8 @@ function camera(overrides: Partial<CameraView> = {}): CameraView {
     sub_path_name: null,
     onvif_enabled: true,
     onvif_port: 80,
+    motion_detection: false,
+    motion_sensitivity: 50,
     status: {
       state: 'online',
       reachable: true,
@@ -56,6 +58,18 @@ describe('détection par la caméra', () => {
     renderWithProviders(<ActivityBadges camera={cam} />);
     expect(screen.getByLabelText('Mouvement détecté')).toBeInTheDocument();
     expect(screen.getByLabelText('Personne détectée')).toBeInTheDocument();
+  });
+
+  it('l’analyse de l’image détecte le mouvement et fournit une photo, pas les personnes', () => {
+    const analysed = camera({ onvif_enabled: false, motion_detection: true });
+    expect(cameraDetects(analysed, 'motion')).toBe(true);
+    expect(cameraDetects(analysed, 'person')).toBe(false);
+    expect(cameraDetects(analysed, 'offline')).toBe(true);
+    expect(cameraHasPhoto(analysed)).toBe(true);
+    const plain = camera({ onvif_enabled: false });
+    expect(cameraDetects(plain, 'motion')).toBe(false);
+    expect(cameraHasPhoto(plain)).toBe(false);
+    expect(cameraDetects(camera(), 'person')).toBe(true);
   });
 
   it('indique une détection indisponible', () => {
@@ -92,6 +106,34 @@ describe('détection par la caméra', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Enregistrer' }));
     await waitFor(() => expect(sent).toMatchObject({ onvif_enabled: true, onvif_port: 2020 }));
   });
+
+  it('active l’analyse de l’image, exclusive de l’écoute ONVIF', async () => {
+    let sent: unknown = null;
+    mockFetch({
+      '/rooms': [],
+      'PUT /cameras/cam-1': (init?: RequestInit) => {
+        sent = JSON.parse(String(init?.body));
+        return camera();
+      },
+    });
+    renderWithProviders(<CameraForm camera={camera({ onvif_enabled: true, stream_url: 'rtsp://192.168.1.196:554/stream1' })} onSaved={() => {}} onCancel={() => {}} />);
+    const analysis = screen.getByRole('switch', { name: /analyse de l'image/i });
+    expect(analysis).toBeDisabled();
+    await userEvent.click(screen.getByRole('switch', { name: /écouter les événements/i }));
+    expect(analysis).toBeEnabled();
+    expect(screen.queryByLabelText(/sensibilité/i)).not.toBeInTheDocument();
+    await userEvent.click(analysis);
+    const sensitivity = screen.getByLabelText('Sensibilité : 50');
+    fireEvent.change(sensitivity, { target: { value: '80' } });
+    expect(screen.getByLabelText('Sensibilité : 80')).toBeInTheDocument();
+    // Réactiver ONVIF désactive l'analyse de l'image.
+    await userEvent.click(screen.getByRole('switch', { name: /écouter les événements/i }));
+    expect(analysis).not.toBeChecked();
+    await userEvent.click(screen.getByRole('switch', { name: /écouter les événements/i }));
+    await userEvent.click(analysis);
+    await userEvent.click(screen.getByRole('button', { name: 'Enregistrer' }));
+    await waitFor(() => expect(sent).toMatchObject({ onvif_enabled: false, motion_detection: true, motion_sensitivity: 80 }));
+  });
 });
 
 describe('scénario sur mouvement', () => {
@@ -117,7 +159,7 @@ describe('scénario sur mouvement', () => {
     expect(within(dialog).getByLabelText('Événement')).toHaveValue('motion');
     const cameraSelect = within(dialog).getByLabelText('Caméra');
     expect(cameraSelect).toHaveValue('cam-1');
-    expect(within(cameraSelect).getByRole('option', { name: /Jardin \(détection ONVIF désactivée\)/ })).toBeInTheDocument();
+    expect(within(cameraSelect).getByRole('option', { name: /Jardin \(détection désactivée\)/ })).toBeInTheDocument();
     expect(within(dialog).getByLabelText(/intervalle minimal/i)).toHaveValue(300);
 
     await userEvent.click(within(dialog).getByRole('button', { name: '+ Plage horaire' }));

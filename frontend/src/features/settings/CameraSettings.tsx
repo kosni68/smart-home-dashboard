@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Pencil, Plus, Stethoscope, Trash2 } from 'lucide-react';
-import { useState } from 'react';
+import { useState, type CSSProperties } from 'react';
 import { ApiError, errorMessage } from '@/api/client';
 import { api, keys } from '@/api/endpoints';
 import { StatusBadge, cameraStatus } from '@/components/status';
@@ -29,6 +29,8 @@ function toInput(c: CameraView | null): CameraInput {
     always_on: c?.always_on ?? false,
     onvif_enabled: c?.onvif_enabled ?? false,
     onvif_port: c?.onvif_port ?? 80,
+    motion_detection: c?.motion_detection ?? false,
+    motion_sensitivity: c?.motion_sensitivity ?? 50,
     username: null,
     password: null,
     clear_credentials: false,
@@ -123,16 +125,47 @@ export function CameraForm({ camera, onSaved, onCancel }: { camera: CameraView |
         <Switch checked={form.always_on} onCheckedChange={(v) => setForm({ ...form, always_on: v })} label="Flux permanent" description="Sinon, démarré à la demande" />
       </div>
       <fieldset className="flex flex-col gap-3 rounded-xl border border-line p-3">
-        <legend className="px-1 text-sm font-medium text-ink">Détection (ONVIF)</legend>
+        <legend className="px-1 text-sm font-medium text-ink">Détection</legend>
         <Switch
           checked={form.onvif_enabled}
-          onCheckedChange={(v) => setForm({ ...form, onvif_enabled: v })}
-          label="Écouter les événements de la caméra"
+          onCheckedChange={(v) => setForm({ ...form, onvif_enabled: v, motion_detection: v ? false : form.motion_detection })}
+          label="Écouter les événements ONVIF de la caméra"
           description="Mouvement et détection de personne réglés dans l'application de la caméra ; déclenchent les scénarios. Permet aussi de joindre une photo aux notifications. Mêmes identifiants que le flux RTSP."
         />
         {form.onvif_enabled && (
           <Field label="Port ONVIF" hint="Souvent 80, 2020 (Tapo), 8000 (Reolink) ou 8899" error={err('onvif_port')}>
             {(p) => <Input {...p} type="number" min={1} max={65535} value={form.onvif_port} onChange={(e) => setForm({ ...form, onvif_port: Number(e.target.value) })} className="sm:w-40" />}
+          </Field>
+        )}
+        <Switch
+          checked={form.motion_detection}
+          disabled={form.onvif_enabled}
+          onCheckedChange={(v) => setForm({ ...form, motion_detection: v })}
+          label="Détecter les mouvements par analyse de l'image"
+          description={
+            form.onvif_enabled
+              ? 'Inutile avec ONVIF : la caméra signale déjà les mouvements.'
+              : "Pour les caméras sans ONVIF : le serveur compare les images du flux (le flux secondaire, s'il existe, est moins coûteux à analyser), qui reste alors actif en permanence. Déclenche les scénarios et fournit les photos des notifications."
+          }
+        />
+        {form.motion_detection && (
+          <Field
+            label={`Sensibilité : ${form.motion_sensitivity}`}
+            hint="Élevée : petits mouvements et sujets éloignés. Faible : moins d'alertes dues au feuillage, à la pluie ou aux ombres."
+            error={err('motion_sensitivity')}
+          >
+            {(p) => (
+              <input
+                {...p}
+                type="range"
+                min={1}
+                max={100}
+                value={form.motion_sensitivity}
+                className="range sm:w-72"
+                style={{ '--fill': `${form.motion_sensitivity}%` } as CSSProperties}
+                onChange={(e) => setForm({ ...form, motion_sensitivity: Number(e.target.value) })}
+              />
+            )}
           </Field>
         )}
       </fieldset>
@@ -191,6 +224,7 @@ export function CameraSettings() {
                   {c.has_credentials && <Badge>Identifiants chiffrés</Badge>}
                   {c.transcode !== 'none' && <Badge tone="accent">Transcodage</Badge>}
                   {c.onvif_enabled && <Badge tone="accent">Détection ONVIF</Badge>}
+                  {c.motion_detection && <Badge tone="accent">Analyse d'image</Badge>}
                 </div>
                 <p className="font-mono text-xs break-all text-muted">{c.stream_url}</p>
               </div>
