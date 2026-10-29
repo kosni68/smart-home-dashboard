@@ -356,7 +356,7 @@ Le service optionnel `matter-bridge` (profil Compose `matter`, dossier [`matter-
 
 ### Mise en place
 
-1. **Prérequis** : machine Docker sous **Linux** (le pont utilise le réseau hôte, que Docker Desktop ne relie pas au réseau local), IPv6 actif sur l'interface réseau (cas par défaut), et enceintes sur le même réseau local (pas d'isolation des clients Wi-Fi). Côté assistant : un Echo compatible Matter, un concentrateur Google Nest ou un HomePod / une Apple TV.
+1. **Prérequis** : machine Docker sous **Linux** (le pont utilise le réseau hôte ; sous Windows ou macOS, voir [plus bas](#sous-windows-ou-macos)), IPv6 actif sur l'interface réseau (cas par défaut), et enceintes sur le même réseau local (pas d'isolation des clients Wi-Fi). Côté assistant : un Echo compatible Matter, un concentrateur Google Nest ou un HomePod / une Apple TV.
 2. Dans `.env` : `MATTER_BRIDGE_TOKEN=` suivi de la sortie de `openssl rand -hex 32`, et `COMPOSE_PROFILES=matter` (ou `https,matter`). `MATTER_BRIDGE_NAME` fixe le nom du pont dans les applications.
 3. `docker compose up -d` : le backend redémarre pour lire le jeton, le pont démarre.
 4. Pare-feu : `sudo ufw allow from 192.168.1.0/24 to any port 5540 proto udp` et `sudo ufw allow from 192.168.1.0/24 to any port 5353 proto udp`.
@@ -367,6 +367,23 @@ Le service optionnel `matter-bridge` (profil Compose `matter`, dossier [`matter-
 6. **Plusieurs assistants** : une fois le pont associé, le QR code n'est plus affiché ; utiliser la fonction de partage Matter de l'application déjà associée (« Autres assistants », « Associer à une autre application »…), qui fournit un nouveau code.
 
 Les associations sont conservées dans le volume `matter-data`. Pour tout réinitialiser : `docker compose stop matter-bridge && docker volume rm smart-home-dashboard_matter-data`, retirer le pont dans chaque application, puis `docker compose up -d`.
+
+### Sous Windows ou macOS
+
+Docker Desktop fait tourner les conteneurs dans une machine virtuelle : les annonces du pont n'atteignent pas le réseau local et les enceintes ne le trouvent pas. Le pont se lance alors directement sur la machine, avec [Node.js](https://nodejs.org/) 22 ou plus récent :
+
+1. Dans `.env` : `MATTER_BRIDGE_TOKEN` renseigné comme ci-dessus, mais **sans** `matter` dans `COMPOSE_PROFILES` (un second pont démarrerait dans Docker), puis `docker compose up -d` pour que le backend lise le jeton.
+2. Depuis le dossier du dépôt :
+   ```powershell
+   cd matter-bridge
+   npm ci
+   npm run start:local
+   ```
+   Le pont lit `.env` (jeton, nom, port) et rejoint le tableau de bord sur `http://127.0.0.1:<HTTP_PORT>`. Sous Windows, autoriser Node.js sur les **réseaux privés** quand le pare-feu le demande.
+3. Sous Windows, IPv6 doit être actif sur la carte réseau (Matter ne fonctionne qu'en IPv6, l'adresse locale `fe80::` suffit) : `Get-NetAdapterBinding -ComponentID ms_tcpip6` l'indique ; pour le réactiver, dans un PowerShell administrateur : `Enable-NetAdapterBinding -Name "Wi-Fi" -ComponentID ms_tcpip6` (nom de la carte à adapter).
+4. Appairer depuis Configuration › Commande vocale comme ci-dessus.
+
+Les associations sont conservées dans `matter-bridge/.matter/` (le supprimer réinitialise le pont). Les commandes vocales ne fonctionnent que tant que le pont est lancé.
 
 ---
 
@@ -427,7 +444,7 @@ npm run typecheck && npm test && npm run build
 
 - **Backend** : 234 tests unitaires (décodage des payloads, validation, horodatages, fraîcheur, topics, backoff, crypto, SSRF, sessions, règles d'alerte, scénarios, volets, météo, pollens, journal des allergies, énergie, notifications push, événements et authentification ONVIF, jeton et filtrage du pont Matter) et 39 tests d'intégration sur PostgreSQL (routes HTTP, authentification, permissions, CSRF, persistance, erreurs SQL, reconnexion MQTT, pipeline MQTT → historique, commandes confirmées et groupées, arrêt d'urgence, amorçage, journal des allergies, routes du pont Matter limitées aux équipements exposés). **Aucun test ne contacte d'équipement réel** : les commandes passent par un double de test.
 - **Frontend** : 123 tests (états de chargement/erreur/vide, cartes capteurs, fraîcheur, graphiques et vue tableau, formulaires et validations, droits d'accès, mises à jour WebSocket, navigation responsive, scénarios caméra, pilotage des volets, niveaux de pollens et journal des allergies, appairage et exposition de la commande vocale).
-- **Pont Matter** : 13 tests (traduction des équipements en appareils Matter, conversions de position et de mesures, commandes de volet, configuration).
+- **Pont Matter** : 16 tests (traduction des équipements en appareils Matter, conversions de position et de mesures, commandes de volet, configuration, refus du jeton par le tableau de bord).
 - **CI** (GitHub Actions, [`.github/workflows/ci.yml`](.github/workflows/ci.yml)) : formatage, Clippy, tests Rust avec PostgreSQL, vérification TypeScript, lint, tests et build frontend, vérification, tests et build du pont Matter, validation de `compose.yaml` et construction des images Docker.
 
 Développement sans Rust installé, voir [docs/developpement.md](docs/developpement.md).
@@ -476,8 +493,8 @@ Développement sans Rust installé, voir [docs/developpement.md](docs/developpem
 | Kiosque : l'écran se met en veille | Le maintien de l'écran allumé exige le HTTPS : ouvrir le kiosque par son adresse `https://`. |
 | Connexion impossible, « aucun compte » | Définir `ADMIN_INITIAL_PASSWORD` (12 caractères min.) puis redémarrer le backend. |
 | Météo « en attente » | Vérifier l'accès Internet sortant du conteneur backend et la localisation (page Santé). |
-| Commande vocale : « Pont arrêté » ou « Jamais connecté » | `docker compose logs matter-bridge` : jeton absent ou différent de celui du backend (`MATTER_BRIDGE_TOKEN`), tableau de bord injoignable depuis l'hôte (`HTTP_BIND` sur une adresse précise : renseigner `MATTER_BACKEND_URL`). |
-| Commande vocale : l'assistant ne trouve pas le pont | Pare-feu (5540/udp, 5353/udp), Docker Desktop au lieu de Linux, enceinte sur un autre réseau ou isolation des clients Wi-Fi, IPv6 désactivé sur la machine. |
+| Commande vocale : « Pont arrêté » ou « Jamais connecté » | `docker compose logs matter-bridge` (ou la console de `npm run start:local`) : « jeton refusé » si `MATTER_BRIDGE_TOKEN` diffère de celui du backend, tableau de bord injoignable depuis l'hôte (`HTTP_BIND` sur une adresse précise : renseigner `MATTER_BACKEND_URL`). |
+| Commande vocale : l'assistant ne trouve pas le pont | Pare-feu (5540/udp, 5353/udp), pont dans Docker Desktop (le lancer hors Docker : [Sous Windows ou macOS](#sous-windows-ou-macos)), enceinte sur un autre réseau ou isolation des clients Wi-Fi, IPv6 désactivé sur la machine. |
 | Commande vocale : « l'appareil ne répond pas » | Commandes désactivées (Configuration › Sécurité), équipement désactivé ou retiré de la liste exposée, commande trop rapprochée de la précédente : le motif figure dans le journal du pont. |
 
 ---
