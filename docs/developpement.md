@@ -66,7 +66,8 @@ MATTER_BRIDGE_TOKEN=... BACKEND_URL=http://localhost:8080 npm start
 ```
 
 - `src/model.ts` : traduction des équipements exposés en appareils Matter (fonctions pures, testées) ; `src/bridge.ts` : nœud matter.js (agrégateur, comportements qui relaient les commandes) ; `src/backend.ts` : client des routes `/api/bridge/*` et du canal temps réel.
-- Sous Windows ou macOS, le pont démarre et s'appaire depuis la machine de développement elle-même ; en Docker, seul Linux relie le réseau hôte au réseau local.
+- Sous Windows ou macOS, le pont démarre et s'appaire depuis la machine de développement elle-même ; en Docker, seul Linux relie le réseau hôte au réseau local. Sous Windows, `npm run windows:install` le lance à l'ouverture de session (`scripts/windows-task.ps1` : tâche planifiée ; `scripts/run-windows.cmd` : boucle de relance sans fenêtre, journal `.matter/pont.log`).
+- Le pont n'ouvre son nœud Matter qu'après avoir lu les équipements exposés (présenté vide, il ferait oublier ses appareils aux assistants), puis signale tous ses appareils hors ligne (`reachable`) après 30 s de coupure du canal temps réel.
 - Journal au niveau `notice` par défaut ; `MATTER_LOG_LEVEL=debug` détaille les échanges Matter. Supprimer `.matter/` revient à un pont jamais associé.
 
 ## Organisation du code

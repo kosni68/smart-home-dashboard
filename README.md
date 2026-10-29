@@ -385,6 +385,8 @@ Docker Desktop fait tourner les conteneurs dans une machine virtuelle : les anno
 
 Les associations sont conservées dans `matter-bridge/.matter/` (le supprimer réinitialise le pont). Les commandes vocales ne fonctionnent que tant que le pont est lancé.
 
+**Démarrage automatique sous Windows** : `npm run windows:install` (dossier `matter-bridge`, sans droits administrateur) installe une tâche planifiée qui lance le pont sans fenêtre à chaque ouverture de session. Le pont attend que le tableau de bord réponde (`docker compose up -d`) avant de se présenter aux assistants, et signale ses appareils hors ligne si le tableau de bord reste arrêté plus de 30 secondes. Journal : `matter-bridge/.matter/pont.log`. `npm run windows:restart` le relance après une mise à jour du code (il est recompilé à chaque démarrage), `npm run windows:uninstall` l'arrête et supprime la tâche.
+
 ---
 
 ## Exploitation : commandes courantes
@@ -444,7 +446,7 @@ npm run typecheck && npm test && npm run build
 
 - **Backend** : 234 tests unitaires (décodage des payloads, validation, horodatages, fraîcheur, topics, backoff, crypto, SSRF, sessions, règles d'alerte, scénarios, volets, météo, pollens, journal des allergies, énergie, notifications push, événements et authentification ONVIF, jeton et filtrage du pont Matter) et 39 tests d'intégration sur PostgreSQL (routes HTTP, authentification, permissions, CSRF, persistance, erreurs SQL, reconnexion MQTT, pipeline MQTT → historique, commandes confirmées et groupées, arrêt d'urgence, amorçage, journal des allergies, routes du pont Matter limitées aux équipements exposés). **Aucun test ne contacte d'équipement réel** : les commandes passent par un double de test.
 - **Frontend** : 123 tests (états de chargement/erreur/vide, cartes capteurs, fraîcheur, graphiques et vue tableau, formulaires et validations, droits d'accès, mises à jour WebSocket, navigation responsive, scénarios caméra, pilotage des volets, niveaux de pollens et journal des allergies, appairage et exposition de la commande vocale).
-- **Pont Matter** : 16 tests (traduction des équipements en appareils Matter, conversions de position et de mesures, commandes de volet, configuration, refus du jeton par le tableau de bord).
+- **Pont Matter** : 17 tests (traduction des équipements en appareils Matter, appareils hors ligne, conversions de position et de mesures, commandes de volet, configuration, refus du jeton par le tableau de bord).
 - **CI** (GitHub Actions, [`.github/workflows/ci.yml`](.github/workflows/ci.yml)) : formatage, Clippy, tests Rust avec PostgreSQL, vérification TypeScript, lint, tests et build frontend, vérification, tests et build du pont Matter, validation de `compose.yaml` et construction des images Docker.
 
 Développement sans Rust installé, voir [docs/developpement.md](docs/developpement.md).
@@ -493,7 +495,7 @@ Développement sans Rust installé, voir [docs/developpement.md](docs/developpem
 | Kiosque : l'écran se met en veille | Le maintien de l'écran allumé exige le HTTPS : ouvrir le kiosque par son adresse `https://`. |
 | Connexion impossible, « aucun compte » | Définir `ADMIN_INITIAL_PASSWORD` (12 caractères min.) puis redémarrer le backend. |
 | Météo « en attente » | Vérifier l'accès Internet sortant du conteneur backend et la localisation (page Santé). |
-| Commande vocale : « Pont arrêté » ou « Jamais connecté » | `docker compose logs matter-bridge` (ou la console de `npm run start:local`) : « jeton refusé » si `MATTER_BRIDGE_TOKEN` diffère de celui du backend, tableau de bord injoignable depuis l'hôte (`HTTP_BIND` sur une adresse précise : renseigner `MATTER_BACKEND_URL`). |
+| Commande vocale : « Pont arrêté » ou « Jamais connecté » | `docker compose logs matter-bridge` (sous Windows : `matter-bridge/.matter/pont.log` ou la console de `npm run start:local`) : « jeton refusé » si `MATTER_BRIDGE_TOKEN` diffère de celui du backend, tableau de bord injoignable depuis l'hôte (`HTTP_BIND` sur une adresse précise : renseigner `MATTER_BACKEND_URL`). |
 | Commande vocale : l'assistant ne trouve pas le pont | Pare-feu (5540/udp, 5353/udp), pont dans Docker Desktop (le lancer hors Docker : [Sous Windows ou macOS](#sous-windows-ou-macos)), enceinte sur un autre réseau ou isolation des clients Wi-Fi, IPv6 désactivé sur la machine. |
 | Commande vocale : « l'appareil ne répond pas » | Commandes désactivées (Configuration › Sécurité), équipement désactivé ou retiré de la liste exposée, commande trop rapprochée de la précédente : le motif figure dans le journal du pont. |
 

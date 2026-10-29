@@ -101,9 +101,15 @@ export class BackendClient {
     /**
      * Canal temps réel. `onOpen` est appelé à chaque (re)connexion : les
      * messages manqués pendant une coupure imposent de relire l'état complet.
-     * Retourne une fonction d'arrêt.
+     * `onClose` signale chaque coupure ou tentative échouée. Retourne une
+     * fonction d'arrêt.
      */
-    subscribe(handlers: { onOpen: () => void; onMessage: (message: RealtimeMessage) => void; onError: (error: string) => void }): () => void {
+    subscribe(handlers: {
+        onOpen: () => void;
+        onClose: () => void;
+        onMessage: (message: RealtimeMessage) => void;
+        onError: (error: string) => void;
+    }): () => void {
         const url = `${this.#baseUrl.replace(/^http/, "ws")}/api/bridge/events`;
         let socket: WebSocket | undefined;
         let timer: NodeJS.Timeout | undefined;
@@ -137,6 +143,7 @@ export class BackendClient {
             });
             ws.on("close", () => {
                 if (stopped) return;
+                handlers.onClose();
                 timer = setTimeout(connect, delay);
                 delay = Math.min(delay * 2, 30_000);
             });

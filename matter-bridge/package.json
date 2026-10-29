@@ -11,7 +11,10 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "start": "node dist/main.js",
-    "start:local": "npm run build && node --env-file=../.env dist/main.js"
+    "start:local": "npm run build && node --env-file=../.env dist/main.js",
+    "windows:install": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/windows-task.ps1 install",
+    "windows:restart": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/windows-task.ps1 restart",
+    "windows:uninstall": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/windows-task.ps1 uninstall"
   },
   "dependencies": {
     "@matter/main": "~0.18.0",

@@ -1,4 +1,6 @@
 * text=auto eol=lf
+# cmd.exe lit mal les fins de ligne LF (sauts vers une étiquette).
+*.cmd text eol=crlf
 *.png binary
 *.ico binary
 *.woff2 binary

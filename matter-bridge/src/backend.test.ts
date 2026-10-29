@@ -45,7 +45,13 @@ describe("jeton refusé", () => {
     it("retente le canal temps réel sans attendre l'expiration de la connexion", async () => {
         const client = new BackendClient(baseUrl, "x".repeat(32));
         const errors: string[] = [];
-        const unsubscribe = client.subscribe({ onOpen: () => {}, onMessage: () => {}, onError: e => errors.push(e) });
+        let closes = 0;
+        const unsubscribe = client.subscribe({
+            onOpen: () => {},
+            onClose: () => closes++,
+            onMessage: () => {},
+            onError: e => errors.push(e),
+        });
         try {
             // Deuxième refus après le délai de reconnexion d'une seconde, et non
             // après les dix secondes d'expiration de la poignée de main.
@@ -54,5 +60,6 @@ describe("jeton refusé", () => {
             unsubscribe();
         }
         expect(errors.every(e => e.includes("MATTER_BRIDGE_TOKEN"))).toBe(true);
+        expect(closes).toBeGreaterThanOrEqual(2);
     });
 });

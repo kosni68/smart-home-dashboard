@@ -53,6 +53,21 @@ describe("plan", () => {
         ]);
     });
 
+    it("signale tous les appareils hors ligne quand le tableau de bord ne répond plus", () => {
+        expect(plan(snapshot).map(s => s.reachable)).toEqual([true, true, true, true, true, true]);
+        expect(plan(snapshot, false).every(s => !s.reachable)).toBe(true);
+        const offlineSensor: Snapshot = {
+            ...snapshot,
+            devices: [{ id: SENSOR, name: "Salon", kind: "sensor", reachable: false, temperature: 21.5, humidity: null }],
+        };
+        expect(plan(offlineSensor).map(s => [s.kind, s.reachable])).toEqual([
+            ["temperature", false],
+            ["mode", true],
+            ["mode", true],
+            ["mode", true],
+        ]);
+    });
+
     it("n'ajoute une mesure qu'une fois reçue", () => {
         const withHumidity: Snapshot = {
             ...snapshot,
@@ -76,6 +91,7 @@ describe("plan", () => {
         expect(structure(moved)).toBe(structure(shutter));
         const renamed = { ...shutter, name: "Volet bureau" };
         expect(structure(renamed)).toBe(structure(shutter));
+        expect(structure({ ...shutter, reachable: false })).toBe(structure(shutter));
         const noPosition = { ...shutter, capabilities: { ...shutter.capabilities, position: false } };
         expect(structure(noPosition)).not.toBe(structure(shutter));
     });
