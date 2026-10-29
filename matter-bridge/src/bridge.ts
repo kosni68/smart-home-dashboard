@@ -266,7 +266,7 @@ function basicInformation(spec: EndpointSpec) {
         productName: PRODUCT_NAMES[spec.kind],
         nodeLabel: matterLabel(spec.name),
         ...identifiersOf(spec.id),
-        reachable: "reachable" in spec ? spec.reachable : true,
+        reachable: spec.reachable,
     };
 }
 
@@ -314,8 +314,11 @@ function build(spec: EndpointSpec): Endpoint {
 
 /** Met à jour l'état présenté d'un appareil existant. */
 async function apply(endpoint: Endpoint, spec: EndpointSpec, previous: EndpointSpec) {
-    if (spec.name !== previous.name) {
-        await endpoint.setStateOf(BridgedDeviceBasicInformationServer, { nodeLabel: matterLabel(spec.name) });
+    if (spec.name !== previous.name || spec.reachable !== previous.reachable) {
+        await endpoint.setStateOf(BridgedDeviceBasicInformationServer, {
+            nodeLabel: matterLabel(spec.name),
+            reachable: spec.reachable,
+        });
     }
     switch (spec.kind) {
         case "switch":
@@ -347,11 +350,9 @@ async function apply(endpoint: Endpoint, spec: EndpointSpec, previous: EndpointS
             return;
         }
         case "temperature":
-            await endpoint.setStateOf(BridgedDeviceBasicInformationServer, { reachable: spec.reachable });
             await endpoint.setStateOf(TemperatureMeasurementServer, { measuredValue: toMeasured(spec.value) });
             return;
         case "humidity":
-            await endpoint.setStateOf(BridgedDeviceBasicInformationServer, { reachable: spec.reachable });
             await endpoint.setStateOf(RelativeHumidityMeasurementServer, { measuredValue: toMeasured(spec.value) });
             return;
     }

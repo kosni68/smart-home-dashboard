@@ -57,26 +57,18 @@ export const MODE_NAMES: Record<HouseMode, string> = {
 };
 
 /** Appareil Matter présenté par le pont. */
-export type EndpointSpec =
-    | { id: string; kind: "switch"; deviceId: string; name: string; on: boolean | null }
+export type EndpointSpec = { id: string; name: string; reachable: boolean } & (
+    | { kind: "switch"; deviceId: string; on: boolean | null }
     | {
-          id: string;
           kind: "shutter";
           deviceId: string;
-          name: string;
           capabilities: ShutterCapabilities;
           position: number | null;
           state: ShutterState | null;
       }
-    | {
-          id: string;
-          kind: "temperature" | "humidity";
-          deviceId: string;
-          name: string;
-          value: number | null;
-          reachable: boolean;
-      }
-    | { id: string; kind: "mode"; mode: HouseMode; name: string; on: boolean };
+    | { kind: "temperature" | "humidity"; deviceId: string; value: number | null }
+    | { kind: "mode"; mode: HouseMode; on: boolean }
+);
 
 /** Longueur maximale des libellés Matter (`nodeLabel`, `productName`...). */
 const MAX_LABEL = 32;
@@ -92,13 +84,23 @@ export function endpointId(kind: string, deviceId: string): string {
     return `${kind}-${deviceId.replace(/-/g, "")}`;
 }
 
-/** Appareils Matter à présenter pour une liste d'équipements. */
-export function plan(snapshot: Snapshot): EndpointSpec[] {
+/**
+ * Appareils Matter à présenter pour une liste d'équipements. Tableau de bord
+ * injoignable (`online` faux) : tous sont signalés hors ligne aux assistants.
+ */
+export function plan(snapshot: Snapshot, online = true): EndpointSpec[] {
     const specs: EndpointSpec[] = [];
     for (const d of snapshot.devices) {
         switch (d.kind) {
             case "switch":
-                specs.push({ id: endpointId("switch", d.id), kind: "switch", deviceId: d.id, name: matterLabel(d.name), on: d.on });
+                specs.push({
+                    id: endpointId("switch", d.id),
+                    kind: "switch",
+                    deviceId: d.id,
+                    name: matterLabel(d.name),
+                    reachable: online,
+                    on: d.on,
+                });
                 break;
             case "shutter":
                 specs.push({
@@ -106,6 +108,7 @@ export function plan(snapshot: Snapshot): EndpointSpec[] {
                     kind: "shutter",
                     deviceId: d.id,
                     name: matterLabel(d.name),
+                    reachable: online,
                     capabilities: d.capabilities,
                     position: d.position,
                     state: d.state,
@@ -121,7 +124,7 @@ export function plan(snapshot: Snapshot): EndpointSpec[] {
                         deviceId: d.id,
                         name: matterLabel(d.name),
                         value: d.temperature,
-                        reachable: d.reachable,
+                        reachable: online && d.reachable,
                     });
                 }
                 if (d.humidity !== null) {
@@ -131,7 +134,7 @@ export function plan(snapshot: Snapshot): EndpointSpec[] {
                         deviceId: d.id,
                         name: matterLabel(`Humidité ${d.name}`),
                         value: d.humidity,
-                        reachable: d.reachable,
+                        reachable: online && d.reachable,
                     });
                 }
                 break;
@@ -139,7 +142,14 @@ export function plan(snapshot: Snapshot): EndpointSpec[] {
     }
     if (snapshot.expose_house_modes) {
         for (const mode of HOUSE_MODES) {
-            specs.push({ id: `mode-${mode}`, kind: "mode", mode, name: MODE_NAMES[mode], on: snapshot.house_mode === mode });
+            specs.push({
+                id: `mode-${mode}`,
+                kind: "mode",
+                mode,
+                name: MODE_NAMES[mode],
+                reachable: online,
+                on: snapshot.house_mode === mode,
+            });
         }
     }
     return specs;

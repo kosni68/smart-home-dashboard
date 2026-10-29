@@ -21,6 +21,9 @@ const logger = Logger.get("pont");
 const VERSION: string = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
 const REPORT_INTERVAL_MS = 60_000;
 const REFRESH_INTERVAL_MS = 5 * 60_000;
+const RETRY_MAX_MS = 30_000;
+/** Coupure du tableau de bord au-delà de laquelle les appareils sont signalés hors ligne. */
+const OFFLINE_GRACE_MS = 30_000;
 
 /** Identifiants propres à cette installation, générés au premier démarrage. */
 function loadIdentity(storagePath: string): Identity {
@@ -48,6 +51,28 @@ function toStatus(error: unknown): StatusResponseError {
     return new StatusResponseError(message, Status.Failure);
 }
 
+/** Attend que le tableau de bord réponde ; chaque nouveau motif d'attente est journalisé une fois. */
+async function firstSnapshot(backend: BackendClient): Promise<Snapshot> {
+    let delay = 2_000;
+    let reason = "";
+    for (;;) {
+        try {
+            const snapshot = await backend.snapshot();
+            if (reason) logger.notice("Tableau de bord joignable");
+            return snapshot;
+        } catch (error) {
+            const next = describe(error);
+            if (next !== reason) {
+                if (isRefusal(error)) logger.error(`En attente du tableau de bord : ${next}`);
+                else logger.notice(`En attente du tableau de bord : ${next}`);
+                reason = next;
+            }
+        }
+        await new Promise(resolve => setTimeout(resolve, delay));
+        delay = Math.min(delay * 2, RETRY_MAX_MS);
+    }
+}
+
 async function main() {
     const config = loadConfig();
     // Journal détaillé seulement sur demande (MATTER_LOG_LEVEL=debug).
@@ -56,7 +81,12 @@ async function main() {
     }
     Environment.default.vars.set("storage.path", config.storagePath);
     const backend = new BackendClient(config.backendUrl, config.token);
-    let snapshot: Snapshot = { house_mode: "home", expose_house_modes: false, devices: [] };
+    // Le pont ne se présente aux assistants qu'avec la liste des équipements :
+    // présenté vide, il leur ferait oublier les appareils (pièces, routines).
+    // Il peut donc être lancé avant le tableau de bord (docker compose up).
+    let snapshot = await firstSnapshot(backend);
+    /** Tableau de bord joignable ; sinon, les appareils sont signalés hors ligne. */
+    let online = true;
     let bridge: Bridge | undefined;
 
     const onAction: ActionHandler = async (endpointId, action) => {
@@ -126,13 +156,13 @@ async function main() {
         try {
             await backend.report(active.report(VERSION));
         } catch (error) {
-            logger.warn(`Compte rendu non transmis : ${describe(error)}`);
+            if (online) logger.warn(`Compte rendu non transmis : ${describe(error)}`);
         }
     };
 
     const syncLocal = async () => {
         try {
-            await active.sync(plan(snapshot));
+            await active.sync(plan(snapshot, online));
         } catch (error) {
             logger.error(`Mise à jour des appareils impossible : ${describe(error)}`);
         }
@@ -148,7 +178,7 @@ async function main() {
                 try {
                     snapshot = await backend.snapshot();
                 } catch (error) {
-                    logger.warn(`Équipements non lus : ${describe(error)}`);
+                    if (online) logger.warn(`Équipements non lus : ${describe(error)}`);
                     return;
                 }
                 const before = active.size;
@@ -196,24 +226,6 @@ async function main() {
         void syncLocal();
     };
 
-    // Équipements présents dès le démarrage (le tableau de bord peut démarrer
-    // après le pont : nouvelles tentatives pendant une minute, sauf refus).
-    for (let attempt = 1; ; attempt++) {
-        try {
-            snapshot = await backend.snapshot();
-            break;
-        } catch (error) {
-            if (isRefusal(error)) {
-                logger.error(`Démarrage sans équipement : ${describe(error)}`);
-                break;
-            }
-            if (attempt >= 12) {
-                logger.warn(`Démarrage sans équipement : ${describe(error)}`);
-                break;
-            }
-            await new Promise(resolve => setTimeout(resolve, 5_000));
-        }
-    }
     await syncLocal();
 
     active.server.events.commissioning.commissioned.on(() => void sendReport());
@@ -228,10 +240,33 @@ async function main() {
     }
     await sendReport();
 
+    let offlineTimer: NodeJS.Timeout | undefined;
+    let lastError = "";
     const unsubscribe = backend.subscribe({
-        onOpen: () => refresh(0),
+        onOpen: () => {
+            clearTimeout(offlineTimer);
+            offlineTimer = undefined;
+            lastError = "";
+            if (!online) {
+                online = true;
+                logger.notice("Tableau de bord de nouveau joignable");
+            }
+            refresh(0);
+        },
+        onClose: () => {
+            // Une courte coupure (redémarrage du backend) passe inaperçue des
+            // assistants ; au-delà, les appareils sont signalés hors ligne.
+            offlineTimer ??= setTimeout(() => {
+                online = false;
+                logger.notice("Tableau de bord injoignable : appareils signalés hors ligne");
+                void syncLocal();
+            }, OFFLINE_GRACE_MS);
+        },
         onMessage,
-        onError: error => logger.warn(error),
+        onError: error => {
+            if (error !== lastError) logger.warn(error);
+            lastError = error;
+        },
     });
     const reportTimer = setInterval(() => void sendReport(), REPORT_INTERVAL_MS);
     const refreshInterval = setInterval(() => refresh(0), REFRESH_INTERVAL_MS);
@@ -241,6 +276,7 @@ async function main() {
         clearInterval(reportTimer);
         clearInterval(refreshInterval);
         clearTimeout(refreshTimer);
+        clearTimeout(offlineTimer);
         unsubscribe();
         await active.close();
         process.exit(0);
