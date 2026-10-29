@@ -16,6 +16,7 @@ import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { TwoFactorCard } from '@/features/account/TwoFactorCard';
 import { CameraSettings } from '@/features/settings/CameraSettings';
+import { ConfigTransfer } from '@/features/settings/ConfigTransfer';
 import { ThisDeviceCard } from '@/features/notifications/ThisDeviceCard';
 import { MqttSettings } from '@/features/settings/MqttSettings';
 import { SectionCard } from '@/features/settings/SectionCard';
@@ -39,6 +40,7 @@ const adminTabs = [
   ['notifications', 'Notifications'],
   ['voice', 'Commande vocale'],
   ['security', 'Sécurité'],
+  ['backup', 'Sauvegarde'],
   ['users', 'Utilisateurs'],
   ['account', 'Mon compte'],
 ] as const;
@@ -114,6 +116,9 @@ export function SettingsPage() {
         </TabsContent>
         <TabsContent value="security">
           <SecuritySettings />
+        </TabsContent>
+        <TabsContent value="backup">
+          <ConfigTransfer />
         </TabsContent>
         <TabsContent value="users">
           <UsersSettings />

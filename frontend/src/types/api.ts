@@ -1407,3 +1407,47 @@ export interface MatterStatus {
   ecosystems: string[];
   qr_svg: string | null;
 }
+
+/** Fichier de configuration exporté (format `smart-home-dashboard/config`). */
+export interface ConfigFile {
+  format: string;
+  version: number;
+  exported_at?: string;
+  app_version?: string;
+  secrets?: unknown;
+  [section: string]: unknown;
+}
+
+export type ConfigSection = 'settings' | 'rooms' | 'devices' | 'cameras' | 'alert_rules' | 'automations' | 'floor_plans' | 'discovery_ignored';
+
+/** replace : les éléments absents du fichier sont supprimés ; merge : ajout et mise à jour seulement. */
+export type ImportMode = 'replace' | 'merge';
+
+export interface ConfigImportRequest {
+  file: ConfigFile;
+  mode: ImportMode;
+  sections?: ConfigSection[];
+  passphrase?: string;
+  dry_run: boolean;
+}
+
+export interface ConfigSectionReport {
+  created: number;
+  updated: number;
+  deleted: number;
+  deleted_names: string[];
+}
+
+export interface ConfigImportReport {
+  dry_run: boolean;
+  mode: ImportMode;
+  exported_at: string | null;
+  app_version: string | null;
+  /** Sections présentes dans le fichier. */
+  available: ConfigSection[];
+  sections: Partial<Record<ConfigSection, ConfigSectionReport>>;
+  settings_sections: string[];
+  /** none : aucun secret ; locked : phrase de passe non fournie ; unlocked : déchiffrés. */
+  secrets: 'none' | 'locked' | 'unlocked';
+  warnings: string[];
+}

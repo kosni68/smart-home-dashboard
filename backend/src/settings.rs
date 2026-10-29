@@ -741,6 +741,14 @@ impl SettingsStore {
         self.store(db, section, next).await
     }
 
+    /// Remplace les paramètres en mémoire par des valeurs déjà validées et
+    /// enregistrées par l'appelant (import d'une configuration, dans une
+    /// transaction), puis prévient les services concernés.
+    pub fn replace_stored(&self, next: Settings) {
+        *self.inner.write().expect("verrou des paramètres") = next;
+        self.version.send_modify(|v| *v += 1);
+    }
+
     async fn store(&self, db: &PgPool, section: Section, next: Settings) -> AppResult<Settings> {
         sqlx::query(
             "INSERT INTO settings (key, value, updated_at) VALUES ($1, $2, now())

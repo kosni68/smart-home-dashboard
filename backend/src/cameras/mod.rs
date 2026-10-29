@@ -207,10 +207,11 @@ fn default_motion_sensitivity() -> i32 {
     motion::DEFAULT_SENSITIVITY
 }
 
+/// Identifiants d'une caméra, tels que chiffrés dans la table `secrets`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-struct Credentials {
-    username: String,
-    password: Option<String>,
+pub(crate) struct Credentials {
+    pub(crate) username: String,
+    pub(crate) password: Option<String>,
 }
 
 pub fn secret_key(camera_id: Uuid) -> String {
@@ -644,7 +645,7 @@ impl CameraService {
         codecs
     }
 
-    fn remove_status(&self, id: Uuid) {
+    pub(crate) fn remove_status(&self, id: Uuid) {
         self.statuses.write().expect("verrou caméras").remove(&id);
     }
 }

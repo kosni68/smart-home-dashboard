@@ -13,6 +13,7 @@ pub mod automation;
 pub mod cameras;
 pub mod comfort;
 pub mod config;
+pub mod config_transfer;
 pub mod crypto;
 pub mod devices;
 pub mod energy;

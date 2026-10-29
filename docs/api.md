@@ -121,7 +121,7 @@ Base : `/api` (servie par le backend, relayée par nginx). Réponses JSON, dates
 | POST / DELETE | `/network/scan` | 🛠 | `{target}` (adresse, réseau CIDR ou intervalle `192.168.1.10-50`, 1 024 adresses au plus, toutes dans `ALLOWED_NETWORKS`) → 202, scan en tâche de fond (ping ICMP sans privilège, puis ports TCP) ; 409 si un scan est en cours / interruption |
 | GET / POST | `/floor-plans` | 👁 / 🛠 | Plans de la maison `{id, name, sort_order, items, image_type, created_at, updated_at}` ; création `{name}` |
 | PUT / DELETE | `/floor-plans/{id}` | 🛠 | `{name, sort_order?, items?}` ; `items` : `[{kind: device\|camera, id, x, y}]`, positions en fraction (0 à 1) de la largeur et de la hauteur de l'image, 200 éléments existants au plus |
-| GET / PUT | `/floor-plans/{id}/image` | 👁 / 🛠 | Image du plan ; envoi : corps brut PNG, JPEG ou WebP (reconnu par sa signature, SVG refusé), 5 Mo maximum — seule route acceptant plus de 64 Ko |
+| GET / PUT | `/floor-plans/{id}/image` | 👁 / 🛠 | Image du plan ; envoi : corps brut PNG, JPEG ou WebP (reconnu par sa signature, SVG refusé), 5 Mo maximum — avec l'import de configuration, seule route acceptant plus de 64 Ko |
 | GET / POST | `/alert-rules` | 👁 / 🛠 | `{name, kind, enabled, device_id?, camera_id?, threshold?, measurement_kind?, hysteresis?, delay_seconds, severity, renotify_after_seconds}` ; `measurement_low` / `measurement_high` portent sur `measurement_kind` (batterie, humidité, CO₂…) ; `hysteresis` : marge de retour à la normale ; `smoke_alarm` : fumée détectée (mesure `smoke` à 1, `device_id` facultatif, sans seuil), active tant que le détecteur n'a pas signalé la fin de l'alarme, même s'il s'est tu depuis |
 | PUT / DELETE | `/alert-rules/{id}` | 🛠 | |
 | GET / POST | `/automations` | 👁 / 🛠 | `{name, description?, enabled, definition: {trigger, conditions, actions}, min_interval_seconds}` |
@@ -130,6 +130,30 @@ Base : `/api` (servie par le backend, relayée par nginx). Réponses JSON, dates
 | PUT | `/automations/{id}/enabled` | 🛠 | `{enabled}` ; l'activation exige une définition valide |
 | GET | `/automations/runs?rule_id&limit` | 👁 | Journal d'exécution |
 | GET / PUT | `/automations/emergency-stop` | 👁 / 🛠 | `{active}` |
+| POST | `/config/export` | 🛠 | `{passphrase?}` → fichier de configuration (voir ci-dessous) ; avec `passphrase` (10 à 256 caractères), les mots de passe et jetons sont inclus, chiffrés |
+| POST | `/config/import` | 🛠 | `{file, mode?, sections?, passphrase?, dry_run?}` → bilan ; 32 Mo maximum |
+
+### Export et import de la configuration
+
+Fichier JSON `{format: "smart-home-dashboard/config", version: 1, exported_at, app_version, settings, rooms, devices, cameras, alert_rules, automations, floor_plans, discovery_ignored, secrets?}` :
+
+- `settings` : toutes les sections de `/settings/{section}` ; `devices` : équipements avec leurs liaisons MQTT (`bindings`) ; `cameras` : URL sans identifiants ; `floor_plans` : emplacements et image (`{content_type, data}` en Base64) ; `discovery_ignored` : propositions de découverte écartées.
+- Les identifiants (`id`) sont conservés : un élément existant est mis à jour (son historique est gardé), un élément inconnu est créé avec le même identifiant.
+- `secrets` (export avec phrase de passe) : mot de passe MQTT, jeton des notifications push et identifiants des caméras saisis dans l'interface, chiffrés (`{kdf: "argon2id-v19-m19456-t2-p1", salt, nonce, ciphertext}`, Argon2id puis ChaCha20-Poly1305). Les valeurs de `.env` (`MQTT_PASSWORD`…) ne sont jamais exportées.
+- Jamais exportés : comptes et sessions, historique (mesures, journal, alertes, vidéos, chronologie), mode de la maison, abonnements Web Push.
+
+Import :
+
+| Champ | Valeur |
+|---|---|
+| `mode` | `replace` (défaut) : chaque section importée remplace l'existante, les éléments absents du fichier sont supprimés (un équipement, avec son historique) ; `merge` : ajout et mise à jour seulement |
+| `sections` | Sections à importer (défaut : toutes celles du fichier) ; les autres restent inchangées |
+| `passphrase` | Déchiffre `secrets` ; sans elle, les secrets du fichier sont ignorés et ceux enregistrés conservés ; incorrecte : 422 sur `passphrase` |
+| `dry_run` | `true` : bilan sans rien modifier |
+
+Le fichier est validé dans son ensemble (mêmes règles que les routes de configuration, réseaux autorisés compris), puis appliqué dans une seule transaction ; toute erreur (422, champs `devices.3.bindings.0.topic`…) n'applique rien. Les références vers un élément absent après l'import sont retirées et signalées dans `warnings` : pièce d'un équipement ou d'une caméra, éléments d'un plan, capteur extérieur, rôles énergie, équipements de la commande vocale ; une règle d'alerte limitée à un équipement absent est écartée ; un scénario devenu invalide est importé désactivé. En fusion, une pièce portant le nom d'une autre pièce existante est refusée. Le type d'un équipement existant ne peut pas changer.
+
+Bilan : `{dry_run, mode, exported_at, app_version, available, sections: {<section>: {created, updated, deleted, deleted_names}}, settings_sections, secrets: none|locked|unlocked, warnings}`.
 
 ### Décodeur (`decoder`)
 

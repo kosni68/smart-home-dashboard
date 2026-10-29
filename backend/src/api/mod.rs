@@ -14,6 +14,7 @@ mod discovery_routes;
 mod matter_routes;
 mod network_routes;
 mod plan_routes;
+mod transfer_routes;
 mod web_push_routes;
 mod ws;
 
@@ -42,6 +43,8 @@ use crate::{auth, error::AppError, state::AppState};
 pub const MAX_BODY_BYTES: usize = 64 * 1024;
 /// Taille maximale d'un envoi d'image (plans de la maison).
 pub const MAX_UPLOAD_BYTES: usize = crate::floor_plans::MAX_IMAGE_BYTES + 64 * 1024;
+/// Taille maximale d'un fichier de configuration importé (images des plans comprises).
+pub const MAX_IMPORT_BYTES: usize = 32 * 1024 * 1024;
 
 pub fn router(state: AppState) -> Router {
     let api = Router::new()
@@ -204,6 +207,7 @@ pub fn router(state: AppState) -> Router {
             put(config_routes::update_automation).delete(config_routes::delete_automation),
         )
         .route("/automations/{id}/enabled", put(config_routes::set_automation_enabled))
+        .route("/config/export", post(transfer_routes::export))
         // Pont Matter (jeton du pont) et son état (administrateurs)
         .route("/matter", get(matter_routes::status))
         .route("/bridge/snapshot", get(matter_routes::snapshot))
@@ -227,8 +231,15 @@ pub fn router(state: AppState) -> Router {
         .layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES))
         .layer(RequestBodyLimitLayer::new(MAX_UPLOAD_BYTES));
 
+    // Import d'une configuration : le fichier contient les images des plans.
+    let imports = Router::new()
+        .route("/config/import", post(transfer_routes::import))
+        .layer(DefaultBodyLimit::max(MAX_IMPORT_BYTES))
+        .layer(RequestBodyLimitLayer::new(MAX_IMPORT_BYTES));
+
     let api = api
         .merge(uploads)
+        .merge(imports)
         .fallback(api_not_found)
         .layer(TimeoutLayer::with_status_code(
             StatusCode::REQUEST_TIMEOUT,

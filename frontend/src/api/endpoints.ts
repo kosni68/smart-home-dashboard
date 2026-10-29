@@ -18,6 +18,9 @@ import type {
   ComfortInsights,
   ComfortReport,
   CommandRecord,
+  ConfigFile,
+  ConfigImportReport,
+  ConfigImportRequest,
   DecoderConfig,
   Device,
   DeviceCommand,
@@ -256,4 +259,6 @@ export const api = {
   floorPlanImageUrl: (plan: Pick<FloorPlan, 'id' | 'updated_at'>) => `/api/floor-plans/${plan.id}/image?v=${encodeURIComponent(plan.updated_at)}`,
   emergencyStop: () => http.get<{ active: boolean }>('/automations/emergency-stop'),
   setEmergencyStop: (active: boolean) => http.put<{ active: boolean }>('/automations/emergency-stop', { active }),
+  exportConfig: (passphrase?: string) => http.post<ConfigFile>('/config/export', passphrase ? { passphrase } : {}),
+  importConfig: (body: ConfigImportRequest) => http.post<ConfigImportReport>('/config/import', body),
 };

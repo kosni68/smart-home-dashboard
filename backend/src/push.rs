@@ -27,7 +27,7 @@ use url::Url;
 use crate::{
     alerts::{Notification, NotificationKind, Notifier},
     crypto::{self, base64},
-    error::FieldError,
+    error::{AppError, AppResult, FieldError},
     events::{Category, Severity},
     netguard::{NetworkPolicy, is_valid_hostname},
     settings::{NotificationSettings, PushProvider, PushSettings},
@@ -138,6 +138,23 @@ pub fn validate_server_url(raw: &str) -> Result<Url, String> {
         Some(host) if is_valid_hostname(host.trim_matches(|c| c == '[' || c == ']')) => Ok(url),
         _ => Err("nom d'hôte invalide".into()),
     }
+}
+
+/// Serveur ntfy/Gotify : adresse publique ou réseau autorisé (SSRF).
+pub async fn check_server(network: &NetworkPolicy, p: &PushSettings) -> AppResult<()> {
+    let Some(raw) = p.server_url.as_deref().filter(|u| !u.trim().is_empty()) else {
+        return Ok(());
+    };
+    let url = validate_server_url(raw).map_err(|e| AppError::field("push.server_url", e))?;
+    let host = url
+        .host_str()
+        .unwrap_or_default()
+        .trim_matches(|c| c == '[' || c == ']');
+    network
+        .resolve_outbound(host, url.port_or_known_default().unwrap_or(443))
+        .await
+        .map_err(|e| AppError::field("push.server_url", e))?;
+    Ok(())
 }
 
 fn valid_topic(topic: &str) -> bool {

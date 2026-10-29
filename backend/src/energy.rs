@@ -62,6 +62,19 @@ impl EnergyRoles {
         ]
     }
 
+    pub fn entries_mut(&mut self) -> [(&'static str, &mut Option<MetricRef>); 8] {
+        [
+            ("pv_power", &mut self.pv_power),
+            ("consumption_power", &mut self.consumption_power),
+            ("grid_import_power", &mut self.grid_import_power),
+            ("grid_export_power", &mut self.grid_export_power),
+            ("pv_energy_total", &mut self.pv_energy_total),
+            ("consumption_energy_total", &mut self.consumption_energy_total),
+            ("grid_import_energy_total", &mut self.grid_import_energy_total),
+            ("grid_export_energy_total", &mut self.grid_export_energy_total),
+        ]
+    }
+
     pub fn is_configured(&self) -> bool {
         self.entries().iter().any(|(_, r)| r.is_some())
     }
