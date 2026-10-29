@@ -26,7 +26,7 @@ pub struct RoomInput {
     pub sort_order: Option<i32>,
 }
 
-fn validate(input: &RoomInput) -> AppResult<()> {
+pub(crate) fn validate(input: &RoomInput) -> AppResult<()> {
     let mut v = Validator::new();
     v.name("name", &input.name, 80);
     if let Some(icon) = &input.icon {

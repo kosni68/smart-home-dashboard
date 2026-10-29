@@ -8,12 +8,14 @@
 use std::fmt;
 
 use anyhow::{Context, anyhow, bail};
+use argon2::{Algorithm, Argon2, Params, Version};
 use chacha20poly1305::{
     ChaCha20Poly1305, Key, Nonce,
     aead::{Aead, AeadCore, KeyInit, OsRng, Payload, rand_core::RngCore},
 };
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use sqlx::PgPool;
+use sqlx::{PgExecutor, PgPool};
 
 #[derive(Clone)]
 pub struct SecretBox {
@@ -102,6 +104,109 @@ pub fn base64(input: &[u8]) -> String {
     out
 }
 
+/// Décodage Base64 standard (remplissage facultatif, espaces ignorés).
+pub fn base64_decode(input: &str) -> Option<Vec<u8>> {
+    fn value(c: u8) -> Option<u32> {
+        match c {
+            b'A'..=b'Z' => Some(u32::from(c - b'A')),
+            b'a'..=b'z' => Some(u32::from(c - b'a') + 26),
+            b'0'..=b'9' => Some(u32::from(c - b'0') + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+    let digits: Vec<u8> = input.bytes().filter(|c| !c.is_ascii_whitespace()).collect();
+    let digits = digits
+        .strip_suffix(b"==")
+        .or_else(|| digits.strip_suffix(b"="))
+        .unwrap_or(&digits);
+    if digits.len() % 4 == 1 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(digits.len() * 3 / 4);
+    for chunk in digits.chunks(4) {
+        let mut n = 0u32;
+        for (i, c) in chunk.iter().enumerate() {
+            n |= value(*c)? << (18 - 6 * i);
+        }
+        out.extend_from_slice(&n.to_be_bytes()[1..chunk.len()]);
+    }
+    Some(out)
+}
+
+/// Dérivation de clé des fichiers protégés par une phrase de passe
+/// (paramètres fixes, inscrits dans le fichier).
+pub const PASSPHRASE_KDF: &str = "argon2id-v19-m19456-t2-p1";
+pub const PASSPHRASE_MIN_CHARS: usize = 10;
+
+/// Données chiffrées par une phrase de passe (export de la configuration).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Sealed {
+    pub kdf: String,
+    pub salt: String,
+    pub nonce: String,
+    pub ciphertext: String,
+}
+
+fn passphrase_cipher(passphrase: &str, salt: &[u8]) -> anyhow::Result<ChaCha20Poly1305> {
+    let params = Params::new(19_456, 2, 1, Some(32)).map_err(|e| anyhow!("paramètres Argon2 : {e}"))?;
+    let mut key = [0u8; 32];
+    Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
+        .hash_password_into(passphrase.as_bytes(), salt, &mut key)
+        .map_err(|e| anyhow!("dérivation de la clé : {e}"))?;
+    Ok(ChaCha20Poly1305::new(Key::from_slice(&key)))
+}
+
+/// Chiffre avec une clé dérivée (Argon2id) de la phrase de passe ; `context`
+/// est lié au chiffré comme donnée associée.
+pub fn seal_with_passphrase(passphrase: &str, context: &str, plaintext: &[u8]) -> anyhow::Result<Sealed> {
+    let salt = random_bytes::<16>();
+    let nonce = ChaCha20Poly1305::generate_nonce(&mut OsRng);
+    let ciphertext = passphrase_cipher(passphrase, &salt)?
+        .encrypt(
+            &nonce,
+            Payload {
+                msg: plaintext,
+                aad: context.as_bytes(),
+            },
+        )
+        .map_err(|_| anyhow!("échec du chiffrement"))?;
+    Ok(Sealed {
+        kdf: PASSPHRASE_KDF.into(),
+        salt: base64(&salt),
+        nonce: base64(&nonce),
+        ciphertext: base64(&ciphertext),
+    })
+}
+
+/// Déchiffre des données scellées ; l'erreur est un message destiné à l'utilisateur.
+pub fn open_with_passphrase(sealed: &Sealed, passphrase: &str, context: &str) -> Result<Vec<u8>, String> {
+    if sealed.kdf != PASSPHRASE_KDF {
+        return Err(format!("méthode de chiffrement inconnue : {}", sealed.kdf));
+    }
+    let (Some(salt), Some(nonce), Some(ciphertext)) = (
+        base64_decode(&sealed.salt),
+        base64_decode(&sealed.nonce),
+        base64_decode(&sealed.ciphertext),
+    ) else {
+        return Err("données chiffrées illisibles".into());
+    };
+    if salt.len() < 16 || nonce.len() != 12 {
+        return Err("données chiffrées illisibles".into());
+    }
+    passphrase_cipher(passphrase, &salt)
+        .map_err(|e| e.to_string())?
+        .decrypt(
+            Nonce::from_slice(&nonce),
+            Payload {
+                msg: &ciphertext,
+                aad: context.as_bytes(),
+            },
+        )
+        .map_err(|_| "phrase de passe incorrecte ou fichier modifié".into())
+}
+
 pub fn sha256_hex(input: &str) -> String {
     to_hex(&Sha256::digest(input.as_bytes()))
 }
@@ -115,7 +220,12 @@ pub fn to_hex(bytes: &[u8]) -> String {
 }
 
 /// Enregistre (ou remplace) un secret chiffré.
-pub async fn put_secret(db: &PgPool, crypto: &SecretBox, key: &str, plaintext: &str) -> anyhow::Result<()> {
+pub async fn put_secret<'e>(
+    db: impl PgExecutor<'e>,
+    crypto: &SecretBox,
+    key: &str,
+    plaintext: &str,
+) -> anyhow::Result<()> {
     let (nonce, ciphertext) = crypto.encrypt(key, plaintext.as_bytes())?;
     sqlx::query(
         "INSERT INTO secrets (key, nonce, ciphertext, updated_at) VALUES ($1, $2, $3, now())
@@ -154,7 +264,7 @@ pub async fn secret_exists(db: &PgPool, key: &str) -> anyhow::Result<bool> {
     Ok(exists)
 }
 
-pub async fn delete_secret(db: &PgPool, key: &str) -> anyhow::Result<()> {
+pub async fn delete_secret<'e>(db: impl PgExecutor<'e>, key: &str) -> anyhow::Result<()> {
     sqlx::query("DELETE FROM secrets WHERE key = $1")
         .bind(key)
         .execute(db)
@@ -196,6 +306,42 @@ mod tests {
         assert_eq!(t1.len(), 64);
         assert_ne!(t1, t2);
         assert!(t1.chars().all(|c| c.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    fn base64_roundtrip() {
+        for input in [
+            &b""[..],
+            b"f",
+            b"fo",
+            b"foo",
+            b"foob",
+            b"fooba",
+            b"foobar",
+            &[0, 255, 128, 7],
+        ] {
+            assert_eq!(base64_decode(&base64(input)).unwrap(), input);
+        }
+        assert_eq!(base64_decode("Zm9vYg").unwrap(), b"foob", "remplissage facultatif");
+        assert_eq!(base64_decode("Zm9v\nYmFy").unwrap(), b"foobar");
+        assert!(base64_decode("Zm9v!").is_none());
+        assert!(base64_decode("Z").is_none());
+    }
+
+    #[test]
+    fn passphrase_sealing_roundtrip() {
+        let sealed = seal_with_passphrase("une phrase de passe", "config", b"secrets").unwrap();
+        assert_eq!(
+            open_with_passphrase(&sealed, "une phrase de passe", "config").unwrap(),
+            b"secrets"
+        );
+        assert!(open_with_passphrase(&sealed, "une autre phrase", "config").is_err());
+        assert!(open_with_passphrase(&sealed, "une phrase de passe", "autre").is_err());
+        let tampered = Sealed {
+            kdf: "argon2id-v19-m1-t1-p1".into(),
+            ..sealed
+        };
+        assert!(open_with_passphrase(&tampered, "une phrase de passe", "config").is_err());
     }
 
     #[test]
