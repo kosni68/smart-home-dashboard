@@ -646,6 +646,7 @@ function MeasurementEditor({
         <option value="temperature">Température</option>
         <option value="humidity">Humidité</option>
         <option value="battery">Batterie</option>
+        <option value="smoke">Fumée (1 = détectée)</option>
       </Select>
       <Select aria-label="Opérateur" value={value.op} onChange={(e) => onChange({ ...value, op: e.target.value as CompareOp })}>
         {ops.map((o) => (

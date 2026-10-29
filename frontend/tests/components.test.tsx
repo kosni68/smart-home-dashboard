@@ -96,6 +96,28 @@ describe('carte capteur', () => {
     expect(screen.getByText('Messages invalides')).toBeInTheDocument();
   });
 
+  it('affiche l’état d’un détecteur de fumée et signale une alarme', () => {
+    const detector = (value: number, ts = new Date().toISOString()) =>
+      sensor({
+        name: 'Détecteur cuisine',
+        room_name: 'Cuisine',
+        last_update: ts,
+        readings: [
+          { ...sensor().readings[0]!, kind: 'smoke', value, unit: '', ts },
+          { ...sensor().readings[0]!, kind: 'battery', value: 93, unit: '%', ts },
+        ],
+      });
+    const { unmount } = renderWithProviders(<SensorCard sensor={detector(0)} />);
+    expect(screen.getByText('Aucune fumée')).toBeInTheDocument();
+    expect(screen.getByText('93 %')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    unmount();
+
+    // Alarme reçue il y a 30 h : toujours affichée, sans être estompée.
+    renderWithProviders(<SensorCard sensor={detector(1, new Date(Date.now() - 30 * 3600_000).toISOString())} />);
+    expect(screen.getByRole('alert')).toHaveTextContent('Fumée détectée');
+  });
+
   it('indique une valeur retenue non datée', () => {
     const s = sensor({ readings: sensor().readings.map((r) => ({ ...r, ts_source: 'retained_undated' as const })) });
     renderWithProviders(<SensorCard sensor={s} />);

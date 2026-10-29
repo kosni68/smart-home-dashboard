@@ -26,6 +26,7 @@ const alertKinds: Record<AlertKind, string> = {
   temperature_high: 'Température trop élevée',
   measurement_low: 'Mesure sous un seuil (batterie, humidité…)',
   measurement_high: 'Mesure au-dessus d’un seuil (humidité, CO₂…)',
+  smoke_alarm: 'Fumée détectée (détecteur de fumée)',
   camera_down: 'Caméra indisponible',
   mqtt_down: 'Perte de connexion MQTT',
   storage_error: 'Erreur persistante de stockage',
@@ -358,10 +359,11 @@ function RuleDialog({
   const error = save.error instanceof ApiError ? save.error : null;
   const needsThreshold = isThresholdKind(form.kind);
   const measurement = isMeasurementKind(form.kind);
-  const sensorScoped = needsThreshold || form.kind === 'sensor_stale';
+  const sensorScoped = needsThreshold || form.kind === 'sensor_stale' || form.kind === 'smoke_alarm';
   const unit = thresholdUnit(form, kinds);
-  // Les types énergétiques n'ont guère de sens pour une alerte de seuil simple.
-  const measurementKinds = kinds.filter((k) => k.key !== 'temperature' && !k.key.endsWith('_energy') && k.key !== 'energy');
+  // Les types énergétiques n'ont guère de sens pour une alerte de seuil simple ;
+  // la fumée a sa propre alerte.
+  const measurementKinds = kinds.filter((k) => !['temperature', 'energy', 'smoke'].includes(k.key) && !k.key.endsWith('_energy'));
   const setMeasurementKind = (key: string) => {
     const s = suggestedThresholds[key];
     setForm({
@@ -418,6 +420,8 @@ function RuleDialog({
                   hysteresis: threshold === null ? null : 0.5,
                   device_id: kind === 'camera_down' ? null : form.device_id,
                   camera_id: null,
+                  // Alarme de fumée : critique et sans temporisation par défaut.
+                  ...(kind === 'smoke_alarm' && { severity: 'critical' as const, delay_seconds: 0 }),
                 });
               }}
             >

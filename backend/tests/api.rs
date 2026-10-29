@@ -15,7 +15,7 @@ use futures_util::future::BoxFuture;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use smart_home::{
-    api, auth,
+    alerts, api, auth,
     config::AppConfig,
     devices::RecordingPublisher,
     events::{self, Category},
@@ -1950,6 +1950,128 @@ async fn discovered_shelly_shutters_are_added_with_their_commands(pool: PgPool) 
         )
         .await;
     assert_eq!(s, StatusCode::CONFLICT, "déjà configuré");
+}
+
+/// Candidats d'alarme de fumée d'après l'état courant des capteurs.
+async fn smoke_alarms(app: &TestApp) -> Vec<alerts::Candidate> {
+    let now = Utc::now();
+    let snapshot = alerts::Snapshot {
+        now,
+        sensors: app.state.sensors.views(now),
+        cameras: vec![],
+        mqtt: app.state.mqtt.status(),
+        storage: app.state.persister.stats(),
+        gateway: app.state.cameras.gateway(),
+        new_mqtt_drops: 0,
+        active_keys: Default::default(),
+    };
+    let rules = alerts::list_rules(&app.state.db).await.unwrap();
+    alerts::evaluate(&rules, &snapshot)
+        .into_iter()
+        .filter(|c| c.kind == "smoke_alarm")
+        .collect()
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn shelly_smoke_detectors_are_added_and_raise_alarms(pool: PgPool) {
+    let app = setup(pool).await;
+    let admin = app.admin().await;
+    // Règle installée par la migration, active d'office.
+    let (_, rules, _) = app.call(Method::GET, "/api/alert-rules", Some(&admin), None).await;
+    let rule = rules
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["kind"] == "smoke_alarm")
+        .expect("règle d'alarme de fumée par défaut");
+    assert_eq!(rule["enabled"], true);
+    assert_eq!(rule["severity"], "critical");
+    assert_eq!(rule["delay_seconds"], 0);
+
+    // Réveil périodique du détecteur : statut complet.
+    processor::process_message(
+        &app.state,
+        inbound(
+            "detecteurs/cuisine/events/rpc",
+            r#"{"src":"shellyplussmoke-441793cc9d30","method":"NotifyFullStatus","params":{
+                "smoke:0":{"id":0,"alarm":false,"mute":false},
+                "devicepower:0":{"id":0,"battery":{"V":2.98,"percent":93},"external":{"present":false}},
+                "sys":{"wakeup_period":86400}}}"#,
+            false,
+        ),
+    )
+    .await;
+    let (_, body, _) = app.call(Method::GET, "/api/discovery", Some(&admin), None).await;
+    let found = &body["devices"][0];
+    assert_eq!(found["bindings"][0]["kinds"], json!(["battery", "smoke"]), "{body}");
+    let key = found["key"].as_str().unwrap().to_string();
+    let (s, device, _) = app
+        .call(
+            Method::POST,
+            &format!("/api/discovery/{key}/adopt"),
+            Some(&admin),
+            Some(json!({"name": "Détecteur cuisine"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{device}");
+    let device_id = device["id"].as_str().unwrap().to_string();
+    let (_, bindings, _) = app
+        .call(
+            Method::GET,
+            &format!("/api/devices/{device_id}/bindings"),
+            Some(&admin),
+            None,
+        )
+        .await;
+    assert_eq!(bindings[0]["topic"], "detecteurs/cuisine");
+    assert_eq!(bindings[0]["stale_after_seconds"], 95_040, "un réveil par jour");
+    assert_eq!(bindings[0]["offline_after_seconds"], 181_440);
+    assert!(smoke_alarms(&app).await.is_empty());
+
+    // Alarme : notification immédiate du module, alertes réévaluées sans attendre.
+    processor::process_message(
+        &app.state,
+        inbound(
+            "detecteurs/cuisine/events/rpc",
+            r#"{"method":"NotifyStatus","params":{"smoke:0":{"id":0,"alarm":true}}}"#,
+            false,
+        ),
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(1), app.state.alert_check.notified())
+        .await
+        .expect("évaluation immédiate des alertes demandée");
+    let (_, sensors, _) = app.call(Method::GET, "/api/sensors", Some(&admin), None).await;
+    let detector = sensors
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["device_id"] == device_id.as_str())
+        .unwrap();
+    let smoke = detector["readings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["kind"] == "smoke")
+        .unwrap();
+    assert_eq!(smoke["value"], 1.0, "{detector}");
+    assert_eq!(smoke["label"], "Fumée");
+    let alarms = smoke_alarms(&app).await;
+    assert_eq!(alarms.len(), 1);
+    assert_eq!(alarms[0].message, "Fumée détectée — « Détecteur cuisine »");
+    assert_eq!(alarms[0].severity, "critical");
+
+    // Fin de l'alarme, rapportée par le statut générique.
+    processor::process_message(
+        &app.state,
+        inbound(
+            "detecteurs/cuisine/status/smoke:0",
+            r#"{"id":0,"alarm":false,"mute":false}"#,
+            false,
+        ),
+    )
+    .await;
+    assert!(smoke_alarms(&app).await.is_empty());
 }
 
 #[sqlx::test(migrations = "./migrations")]

@@ -125,8 +125,8 @@ pub async fn adopt(
             include_subtopics: b.include_subtopics,
             enabled: true,
             decoder: b.decoder,
-            stale_after_seconds: None,
-            offline_after_seconds: None,
+            stale_after_seconds: b.stale_after_seconds,
+            offline_after_seconds: b.offline_after_seconds,
         };
         if let Err(e) = devices::create_binding(&state.db, device.id, input).await {
             let _ = devices::delete_device(&state.db, device.id).await;

@@ -4,7 +4,7 @@ use std::{ops::Deref, sync::Arc, time::Duration};
 
 use chrono::{DateTime, Utc};
 use sqlx::PgPool;
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -53,6 +53,8 @@ pub struct AppStateInner {
     pub push: Arc<PushService>,
     pub web_push: Arc<WebPushService>,
     pub notifiers: Vec<Box<dyn Notifier>>,
+    /// Demande une évaluation immédiate des alertes (alarme de fumée).
+    pub alert_check: Notify,
     pub login_limiter: LoginLimiter,
     pub matter: MatterService,
     /// Connexions en attente du second facteur.
@@ -128,6 +130,7 @@ impl AppState {
                 Box::new(PushNotifier(push.clone())),
                 Box::new(WebPushNotifier(web_push.clone())),
             ],
+            alert_check: Notify::new(),
             push,
             web_push,
             hub,

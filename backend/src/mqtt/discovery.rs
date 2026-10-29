@@ -6,6 +6,9 @@
 //!   Tasmota, ESPHome, Shelly…), regroupées par appareil ;
 //! - **Shelly Gen2/Gen3** : topics `<préfixe>/status/temperature:0`… et
 //!   `<préfixe>/events/rpc`, liés au préfixe avec le décodage automatique ;
+//!   les appareils sur batterie (H&T, détecteur de fumée Plus Smoke) ne se
+//!   réveillent que périodiquement (`sys.wakeup_period`) : les délais de
+//!   fraîcheur proposés en tiennent compte ;
 //! - **volets Shelly Gen2/Gen3** : composant `cover:<id>` (topic
 //!   `<préfixe>/status/cover:0` ou notifications `events/rpc`), proposé comme
 //!   volet avec ses topics et payloads de commande ;
@@ -43,7 +46,12 @@ pub const SCAN_DURATION: Duration = Duration::from_secs(30);
 const MAX_DEVICES: usize = 300;
 const MAX_NAME_CHARS: usize = 80;
 /// Composants Shelly Gen2/Gen3 reconnus par le décodage automatique.
-const SHELLY_COMPONENTS: &[&str] = &["temperature", "humidity", "devicepower"];
+const SHELLY_COMPONENTS: &[&str] = &["temperature", "humidity", "devicepower", "smoke"];
+/// Délai de fraîcheur par défaut d'une liaison (hors ligne présumé : triple).
+const DEFAULT_STALE_AFTER: i64 = 7200;
+/// Période de réveil d'un détecteur de fumée Shelly tant qu'elle n'a pas été
+/// annoncée (`NotifyFullStatus`) : réglage d'usine, une fois par jour.
+const SMOKE_WAKEUP_PERIOD: i64 = 86_400;
 
 /// Filtres souscrits en permanence quand la découverte est activée.
 pub fn permanent_filters(ha_prefix: &str) -> [String; 2] {
@@ -65,6 +73,9 @@ pub struct ProposedBinding {
     pub include_subtopics: bool,
     pub decoder: DecoderConfig,
     pub kinds: Vec<String>,
+    /// Délais de fraîcheur adaptés à un appareil en sommeil (`None` : par défaut).
+    pub stale_after_seconds: Option<i32>,
+    pub offline_after_seconds: Option<i32>,
     /// Topic d'un message observé (repère une liaison existante).
     #[serde(skip)]
     sample_topic: String,
@@ -134,6 +145,8 @@ struct Device {
     issues: BTreeMap<String, String>,
     /// Volet Shelly.
     cover: Option<Cover>,
+    /// Appareil Shelly sur batterie : période de réveil annoncée (secondes).
+    wakeup_period: Option<i64>,
     first_seen: DateTime<Utc>,
     last_seen: DateTime<Utc>,
 }
@@ -150,16 +163,43 @@ impl Device {
             samples: BTreeMap::new(),
             issues: BTreeMap::new(),
             cover: None,
+            wakeup_period: None,
             first_seen: now,
             last_seen: now,
         }
+    }
+
+    /// Délais de fraîcheur d'un appareil qui ne se réveille que périodiquement :
+    /// données anciennes après un réveil manqué, hors ligne présumé après deux,
+    /// jamais plus stricts que les délais par défaut.
+    fn sleep_thresholds(&self) -> Option<(i32, i32)> {
+        let period = self
+            .wakeup_period
+            .or_else(|| self.samples.contains_key("smoke").then_some(SMOKE_WAKEUP_PERIOD))?;
+        let margin = (period / 10).max(600);
+        let stale = (period + margin).clamp(DEFAULT_STALE_AFTER, 7 * 86_400);
+        let offline = (2 * period + margin).clamp((3 * DEFAULT_STALE_AFTER).max(stale), 30 * 86_400);
+        Some((stale as i32, offline as i32))
     }
 
     /// Liaisons proposées ; pour Home Assistant, une par topic d'état (champs
     /// JSON regroupés), une seule mesure de chaque type par équipement.
     fn proposed(&self) -> (Vec<ProposedBinding>, Vec<String>) {
         if self.source != Source::HomeAssistant {
-            return (self.bindings.values().cloned().collect(), Vec::new());
+            let thresholds = self.sleep_thresholds();
+            let bindings = self
+                .bindings
+                .values()
+                .cloned()
+                .map(|mut b| {
+                    if let Some((stale, offline)) = thresholds {
+                        b.stale_after_seconds = Some(stale);
+                        b.offline_after_seconds = Some(offline);
+                    }
+                    b
+                })
+                .collect();
+            return (bindings, Vec::new());
         }
         let mut issues = Vec::new();
         let mut kinds = HashSet::new();
@@ -228,6 +268,8 @@ impl Device {
                     include_subtopics: false,
                     decoder,
                     kinds,
+                    stale_after_seconds: None,
+                    offline_after_seconds: None,
                     sample_topic: topic.to_string(),
                 })
             })
@@ -446,7 +488,8 @@ impl DiscoveryService {
         }
         if let Some(prefix) = shelly_prefix(topic) {
             // Notifications `events/rpc` : statut des composants dans `params`.
-            if let Some(params) = json.as_ref().and_then(|j| j.get("params")).and_then(Value::as_object) {
+            let params = json.as_ref().and_then(|j| j.get("params")).and_then(Value::as_object);
+            if let Some(params) = params {
                 for (component, status) in params {
                     if let (Some(("cover", id)), Some(status)) = (shelly_component(component), status.as_object()) {
                         observe_cover(&mut inner, prefix, id, status, false, now);
@@ -454,6 +497,15 @@ impl DiscoveryService {
                 }
             }
             observe_shelly(&mut inner, prefix, topic, payload, now);
+            // Appareil sur batterie : période de réveil (`NotifyFullStatus`).
+            let wakeup = params
+                .and_then(|p| p.get("sys"))
+                .and_then(|sys| sys.get("wakeup_period"))
+                .and_then(Value::as_i64)
+                .filter(|p| (60..=7 * 86_400).contains(p));
+            if let (Some(period), Some(device)) = (wakeup, inner.devices.get_mut(&key_of("shelly", prefix))) {
+                device.wakeup_period = Some(period);
+            }
         } else if json.is_some() {
             observe_json(&mut inner, topic, payload, now);
         } else {
@@ -766,13 +818,18 @@ fn observe_ha_state(device: &mut Device, topic: &str, payload: &[u8], now: DateT
     device.last_seen = now;
     let (bindings, _) = device.proposed();
     for binding in bindings.iter().filter(|b| b.topic == topic) {
-        record_samples(&mut device.samples, &binding.decoder, payload);
+        record_samples(&mut device.samples, &binding.decoder, topic, payload);
     }
 }
 
-/// Décode un payload et retient les valeurs ; renvoie les types obtenus.
-fn record_samples(samples: &mut BTreeMap<String, Sample>, decoder: &DecoderConfig, payload: &[u8]) -> Vec<String> {
-    let Ok(outcome) = decode(decoder, payload) else {
+/// Décode un message et retient les valeurs ; renvoie les types obtenus.
+fn record_samples(
+    samples: &mut BTreeMap<String, Sample>,
+    decoder: &DecoderConfig,
+    topic: &str,
+    payload: &[u8],
+) -> Vec<String> {
+    let Ok(outcome) = decode(decoder, topic, payload) else {
         return Vec::new();
     };
     outcome
@@ -840,7 +897,7 @@ fn upsert_binding(
     let key = key_of(key_source, group);
     let exists = inner.devices.contains_key(&key);
     let mut samples = BTreeMap::new();
-    let kinds = record_samples(&mut samples, &binding.decoder, payload);
+    let kinds = record_samples(&mut samples, &binding.decoder, &binding.sample_topic, payload);
     if kinds.is_empty() && !exists {
         return;
     }
@@ -862,6 +919,8 @@ fn auto_binding(topic: &str, include_subtopics: bool, sample_topic: &str) -> Pro
         include_subtopics,
         decoder: DecoderConfig::Auto { kind: None },
         kinds: Vec::new(),
+        stale_after_seconds: None,
+        offline_after_seconds: None,
         sample_topic: sample_topic.to_string(),
     }
 }
@@ -936,6 +995,8 @@ fn observe_numeric(inner: &mut Inner, topic: &str, payload: &[u8], now: DateTime
             max: None,
         },
         kinds: Vec::new(),
+        stale_after_seconds: None,
+        offline_after_seconds: None,
         sample_topic: topic.to_string(),
     };
     upsert_binding(inner, "topics", Source::Topics, parent, binding, payload, now);
@@ -1111,8 +1172,72 @@ mod tests {
         assert_eq!(d.bindings[0].topic, "ShellyHTG3/bureau");
         assert!(d.bindings[0].include_subtopics);
         assert_eq!(d.bindings[0].kinds, ["battery", "humidity", "temperature"]);
+        assert_eq!(d.bindings[0].stale_after_seconds, None, "délais par défaut");
         // Une liaison existante sur le préfixe couvre les topics de statut.
         assert!(s.snapshot(|t| t.starts_with("ShellyHTG3/bureau/"), unbound)[0].configured);
+    }
+
+    #[test]
+    fn shelly_smoke_detectors_wake_up_once_a_day() {
+        let s = service();
+        // Alarme : seule la notification RPC est garantie, le statut générique
+        // dépend d'une option du module.
+        observe(
+            &s,
+            "detecteurs/cuisine/events/rpc",
+            r#"{"src":"shellyplussmoke-441793cc9d30","dst":"detecteurs/cuisine/events","method":"NotifyStatus",
+                "params":{"ts":1761555600.5,"smoke:0":{"id":0,"alarm":true}}}"#,
+        );
+        observe(
+            &s,
+            "detecteurs/cuisine/status/smoke:0",
+            r#"{"id":0,"alarm":true,"mute":false}"#,
+        );
+        let found = s.snapshot(unbound, unbound);
+        assert_eq!(found.len(), 1, "{found:?}");
+        let d = &found[0];
+        assert_eq!(d.source, Source::Shelly);
+        assert_eq!(d.name, "detecteurs cuisine");
+        assert!(d.shutter.is_none());
+        let b = &d.bindings[0];
+        assert_eq!((b.topic.as_str(), b.include_subtopics), ("detecteurs/cuisine", true));
+        assert_eq!(b.kinds, ["smoke"]);
+        assert_eq!(
+            d.samples[0],
+            Sample {
+                kind: "smoke".into(),
+                value: 1.0,
+                unit: String::new()
+            }
+        );
+        // Période de réveil inconnue : une fois par jour, réglage d'usine.
+        assert_eq!(b.stale_after_seconds, Some(95_040), "26 h 24 min");
+        assert_eq!(b.offline_after_seconds, Some(181_440), "50 h 24 min");
+
+        // Réveil périodique : statut complet avec la période de réveil réglée.
+        observe(
+            &s,
+            "detecteurs/cuisine/events/rpc",
+            r#"{"src":"shellyplussmoke-441793cc9d30","method":"NotifyFullStatus","params":{"ts":1761600000.1,
+                "smoke:0":{"id":0,"alarm":false,"mute":false},
+                "devicepower:0":{"id":0,"battery":{"V":2.98,"percent":93},"external":{"present":false}},
+                "sys":{"wakeup_period":43200}}}"#,
+        );
+        let d = &s.snapshot(unbound, unbound)[0];
+        assert_eq!(d.bindings[0].kinds, ["battery", "smoke"]);
+        assert_eq!(d.samples.iter().find(|x| x.kind == "smoke").unwrap().value, 0.0);
+        assert_eq!(d.bindings[0].stale_after_seconds, Some(47_520));
+        assert_eq!(d.bindings[0].offline_after_seconds, Some(90_720));
+    }
+
+    #[test]
+    fn sleep_thresholds_are_never_stricter_than_defaults() {
+        let mut d = Device::new(Source::Shelly, "H&T".into(), Utc::now());
+        assert_eq!(d.sleep_thresholds(), None);
+        d.wakeup_period = Some(600);
+        assert_eq!(d.sleep_thresholds(), Some((7200, 21_600)));
+        d.wakeup_period = Some(30 * 86_400);
+        assert_eq!(d.sleep_thresholds(), Some((7 * 86_400, 30 * 86_400)));
     }
 
     #[test]

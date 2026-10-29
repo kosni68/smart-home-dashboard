@@ -95,7 +95,7 @@ Base : `/api` (servie par le backend, relayée par nginx). Réponses JSON, dates
 | GET / POST | `/devices/{id}/bindings` | 👁 / 🛠 | Liaisons MQTT `{topic, include_subtopics, enabled, decoder, stale_after_seconds, offline_after_seconds}` |
 | GET | `/bindings` | 👁 | Toutes les liaisons |
 | PUT / DELETE | `/bindings/{id}` | 🛠 | |
-| POST | `/bindings/preview` | 🛠 | `{decoder, payload}` → résultat du décodage, sans rien enregistrer |
+| POST | `/bindings/preview` | 🛠 | `{decoder, payload, topic?}` → résultat du décodage, sans rien enregistrer ; `topic` : topic du message d'exemple, utile au format `auto` pour un statut Shelly (`…/status/smoke:0`) |
 | GET / POST | `/cameras` | 👁 / 🛠 | Les URL et `has_credentials` ne sont renvoyés qu'aux administrateurs |
 | PUT / DELETE | `/cameras/{id}` | 🛠 | `{name, location?, room_id?, stream_url, substream_url?, enabled, protocol, transcode, always_on, onvif_enabled?, onvif_port?, username?, password?, clear_credentials?}` ; `onvif_enabled` : écoute des événements ONVIF (mouvement, personne) et photo instantanée, avec les identifiants RTSP |
 | POST | `/cameras/{id}/test` | 🛠 | Test TCP + RTSP DESCRIBE (codecs) et service ONVIF : `onvif: {ok, port, detections, snapshot_bytes, message}` |
@@ -112,7 +112,7 @@ Base : `/api` (servie par le backend, relayée par nginx). Réponses JSON, dates
 | PUT / DELETE | `/mqtt/password` | 🛠 | `{password}` (chiffré) / retour à `MQTT_PASSWORD` |
 | POST | `/mqtt/test` | 🛠 | `{host?, port?, username?, password?}` → `{ok, message}` (réseaux autorisés uniquement) |
 | GET / DELETE | `/mqtt/diagnostics?topic=` | 🛠 | Derniers messages reçus (en mémoire) / vidage |
-| GET | `/discovery` | 🛠 | `{auto_discovery, scan_ends_at, devices}` : capteurs et volets découverts (`key`, `source` ∈ `home_assistant, shelly, json, topics`, `name`, `model`, `manufacturer`, `bindings` proposées, `shutter` (volet Shelly : `capabilities`, `config`, `state`, `position`, sinon `null`), `samples`, `issues`, `configured`, `ignored`) |
+| GET | `/discovery` | 🛠 | `{auto_discovery, scan_ends_at, devices}` : capteurs et volets découverts (`key`, `source` ∈ `home_assistant, shelly, json, topics`, `name`, `model`, `manufacturer`, `bindings` proposées (`{topic, include_subtopics, decoder, kinds, stale_after_seconds, offline_after_seconds}`, délais renseignés pour un appareil sur batterie réveillé périodiquement, sinon `null`), `shutter` (volet Shelly : `capabilities`, `config`, `state`, `position`, sinon `null`), `samples`, `issues`, `configured`, `ignored`) |
 | POST | `/discovery/scan` | 🛠 | Souscrit `#` pendant 30 s → 202 `{ends_at}` ; 503 si le broker n'est pas connecté |
 | POST | `/discovery/{key}/adopt` | 🛠 | `{name, room_id?}` → 201 équipement `sensor` créé avec les liaisons proposées, ou `shutter` avec la configuration de commande proposée ; 409 si déjà configuré |
 | PUT | `/discovery/{key}/ignored` | 🛠 | `{ignored}` : écarte une proposition (ou la rétablit), mémorisé en base |
@@ -121,7 +121,7 @@ Base : `/api` (servie par le backend, relayée par nginx). Réponses JSON, dates
 | GET / POST | `/floor-plans` | 👁 / 🛠 | Plans de la maison `{id, name, sort_order, items, image_type, created_at, updated_at}` ; création `{name}` |
 | PUT / DELETE | `/floor-plans/{id}` | 🛠 | `{name, sort_order?, items?}` ; `items` : `[{kind: device\|camera, id, x, y}]`, positions en fraction (0 à 1) de la largeur et de la hauteur de l'image, 200 éléments existants au plus |
 | GET / PUT | `/floor-plans/{id}/image` | 👁 / 🛠 | Image du plan ; envoi : corps brut PNG, JPEG ou WebP (reconnu par sa signature, SVG refusé), 5 Mo maximum — seule route acceptant plus de 64 Ko |
-| GET / POST | `/alert-rules` | 👁 / 🛠 | `{name, kind, enabled, device_id?, camera_id?, threshold?, measurement_kind?, hysteresis?, delay_seconds, severity, renotify_after_seconds}` ; `measurement_low` / `measurement_high` portent sur `measurement_kind` (batterie, humidité, CO₂…) ; `hysteresis` : marge de retour à la normale |
+| GET / POST | `/alert-rules` | 👁 / 🛠 | `{name, kind, enabled, device_id?, camera_id?, threshold?, measurement_kind?, hysteresis?, delay_seconds, severity, renotify_after_seconds}` ; `measurement_low` / `measurement_high` portent sur `measurement_kind` (batterie, humidité, CO₂…) ; `hysteresis` : marge de retour à la normale ; `smoke_alarm` : fumée détectée (mesure `smoke` à 1, `device_id` facultatif, sans seuil), active tant que le détecteur n'a pas signalé la fin de l'alarme, même s'il s'est tu depuis |
 | PUT / DELETE | `/alert-rules/{id}` | 🛠 | |
 | GET / POST | `/automations` | 👁 / 🛠 | `{name, description?, enabled, definition: {trigger, conditions, actions}, min_interval_seconds}` |
 | POST | `/automations/validate` | 🛠 | `{valid, errors}` |

@@ -669,6 +669,7 @@ export type AlertKind =
   | 'temperature_high'
   | 'measurement_low'
   | 'measurement_high'
+  | 'smoke_alarm'
   | 'camera_down'
   | 'mqtt_down'
   | 'storage_error'
@@ -1078,6 +1079,9 @@ export interface ProposedBinding {
   include_subtopics: boolean;
   decoder: DecoderConfig;
   kinds: string[];
+  /** Délais adaptés à un appareil sur batterie qui ne se réveille que périodiquement (null : par défaut). */
+  stale_after_seconds: number | null;
+  offline_after_seconds: number | null;
 }
 
 /** Volet découvert (Shelly Gen2/Gen3), proposé avec sa configuration de commande. */

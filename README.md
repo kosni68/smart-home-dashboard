@@ -56,7 +56,7 @@ Documentation complémentaire : [référence de l'API](docs/api.md) · [guide de
 | Configuration | Caméras, MQTT (hôte, port, identifiants, test de connexion, filtres de découverte), pièces, équipements, liaisons topic → équipement, météo, énergie, rétention, notifications, commande vocale, sécurité, comptes |
 | Météo | Open-Meteo : conditions actuelles, ressenti, humidité, vent, rafales, précipitations, prévisions horaires et sur 7 jours, pollens, cache serveur |
 | Pollens et allergies | Pollens d'aulne, bouleau, graminées, armoise, olivier et ambroisie (Europe, prévisions CAMS de Copernicus via Open-Meteo) : concentration actuelle et pic prévu sur 4 jours, niveau de nul à très élevé selon des seuils propres à chaque pollen ; **journal des allergies** propre à chaque compte : ressenti du jour (intensité de 0 à 4, symptômes, traitement pris, note) dans un calendrier mensuel avec le pic de pollens de chaque jour, conservé en base, et ressenti moyen selon le niveau de chaque pollen sur 12 mois ; pollens utilisables en condition de scénario (alerte du matin, par exemple) |
-| Alertes | Règles configurables (capteur muet, température basse/haute, seuil sur n'importe quelle mesure — batterie faible, humidité, CO₂…, caméra indisponible, perte MQTT, erreur de stockage, anomalie de service), hystérésis, temporisation, déduplication, rappel optionnel, acquittement, historique |
+| Alertes | Règles configurables (capteur muet, température basse/haute, seuil sur n'importe quelle mesure — batterie faible, humidité, CO₂…, **fumée détectée**, caméra indisponible, perte MQTT, erreur de stockage, anomalie de service), hystérésis, temporisation, déduplication, rappel optionnel, acquittement, historique |
 | Notifications | Interface web, **notifications Web Push** sur chaque appareil abonné (navigateur ou application installée, chiffrées de bout en bout, sans service tiers à configurer) et **notifications push** via ntfy (ntfy.sh ou auto-hébergé), Gotify ou un bot Telegram : gravité minimale, résolutions, envoi de test, jeton chiffré |
 | Application installable | Icône sur l'écran d'accueil du téléphone, de la tablette ou de l'ordinateur, ouverture en plein écran, raccourcis Caméras / Alertes / Kiosque (HTTPS requis) |
 | Énergie | Coût de l'électricité (base ou heures pleines/creuses, revente du surplus) et prévision de production photovoltaïque d'après l'irradiance prévue sur le plan des panneaux |
@@ -68,7 +68,8 @@ Documentation complémentaire : [référence de l'API](docs/api.md) · [guide de
 
 ### Prêtes mais en attente de matériel
 
-- **Volets roulants** : abstraction complète (capacités, topics de commande et de retour d'état, formats, délais de confirmation, anti-rebond) et pilotage : ouvrir, arrêter, fermer, position précise (curseur et préréglages 25 / 50 / 75 %) pour les volets qui la gèrent, commandes groupées (tous les volets ou ceux d'une pièce, avec le résultat de chaque volet), volets regroupés par pièce, bloc de la vue d'ensemble, commandes depuis le plan, positionnement en action de scénario. Aucun topic ni payload n'est présumé : à renseigner quand le matériel sera connu.
+- **Volets roulants** : abstraction complète (capacités, topics de commande et de retour d'état, formats, délais de confirmation, anti-rebond). Aucun topic ni payload n'est présumé : à renseigner quand le matériel sera connu.
+- **Détecteurs de fumée Shelly Plus Smoke** : découverte, état « Aucune fumée / Fumée détectée », batterie, alerte critique immédiate et délais de fraîcheur adaptés au réveil quotidien du détecteur (voir [Détecteur de fumée Shelly Plus Smoke](#détecteur-de-fumée-shelly-plus-smoke)). Messages construits d'après la documentation Shelly, à confirmer à la réception du matériel.
 - **Photovoltaïque et énergie** : rôles (production, consommation, import, injection, compteurs cumulés) associables à n'importe quelle mesure ; affichage « En attente de configuration » tant qu'aucune source n'est raccordée. La prévision de production et le tarif sont utilisables dès maintenant ; le coût réel nécessite un compteur cumulé.
 - **Notifications e-mail** : interface `Notifier` prévue, adaptateur non implémenté (les notifications push sont disponibles).
 
@@ -199,7 +200,7 @@ Chaque équipement possède une ou plusieurs liaisons « topic → interprétati
 
 | Format | Usage |
 |---|---|
-| `auto` | Détection **stricte** : un nombre seul n'est accepté que si un type de mesure est configuré ; objets JSON avec clés non ambiguës (`temperature`, `humidity`, `tC`, `rh`, formats de notification Shelly Gen2/Gen3). Toute ambiguïté (valeurs contradictoires, clé inconnue) → aucune mesure. |
+| `auto` | Détection **stricte** : un nombre seul n'est accepté que si un type de mesure est configuré ; objets JSON avec clés non ambiguës (`temperature`, `humidity`, `tC`, `rh`, formats de notification Shelly Gen2/Gen3, alarme `smoke:0.alarm` des détecteurs de fumée : 1 = fumée détectée, 0 = aucune). Le statut publié sur `<préfixe>/status/<composant>` est rattaché à son composant d'après le topic. Toute ambiguïté (valeurs contradictoires, clé inconnue) → aucune mesure. |
 | `number` | Le payload complet est un nombre (unité, facteur, décalage, bornes configurables). |
 | `json` | Un ou plusieurs champs par chemin à points (`params.temperature:0.tC`), unité, bornes, horodatage optionnel. |
 | `ignore` | Messages visibles dans le diagnostic uniquement. |
@@ -212,6 +213,8 @@ Chaque équipement possède une ou plusieurs liaisons « topic → interprétati
 {"id":0,"tC":21.6,"tF":70.9}                 → auto : temperature = 21.6 °C
 {"method":"NotifyStatus","params":{"ts":1761555600,"temperature:0":{"tC":20.4}}}
                                              → auto : temperature = 20.4 °C, horodatage du message
+{"id":0,"alarm":true,"mute":false} sur <préfixe>/status/smoke:0
+                                             → auto : smoke = 1 (fumée détectée)
 ```
 
 Les payloads réels n'ayant pas pu être observés lors de l'installation (mot de passe MQTT non fourni), les trois capteurs sont configurés en `auto` avec sous-topics inclus (`ShellyHTG3/salon/#` couvre `ShellyHTG3/salon` et ses sous-topics). **Vérifiez le diagnostic MQTT** : chaque message y apparaît avec son type, son contenu (valeurs sensibles masquées), le résultat de l'interprétation et les champs numériques détectés, réutilisables en un clic dans l'éditeur de liaison (bouton « Tester le décodage »).
@@ -225,7 +228,7 @@ Pièces et équipements › « Capteurs découverts » propose les capteurs rep�
 | Source | Détection | Liaison proposée |
 |---|---|---|
 | Annonces Home Assistant | `homeassistant/sensor/…/config`, retenues : Zigbee2MQTT (intégration Home Assistant activée), Tasmota (`SetOption19 1`), ESPHome, Shelly, rtl_433… | Topic d'état, champs JSON du modèle de valeur (`{{ value_json.temperature }}`…) ou valeur brute ; mesures regroupées par appareil |
-| Shelly Gen2 / Gen3 | `<préfixe>/status/temperature:0`, `humidity:0`, `devicepower:0`, `<préfixe>/events/rpc` | Préfixe avec sous-topics, décodage `auto` |
+| Shelly Gen2 / Gen3 | `<préfixe>/status/temperature:0`, `humidity:0`, `devicepower:0`, `smoke:0`, `<préfixe>/events/rpc` | Préfixe avec sous-topics, décodage `auto` ; appareils sur batterie : délais de fraîcheur adaptés à leur période de réveil (`sys.wakeup_period`, 24 h par défaut pour un détecteur de fumée) |
 | Volets Shelly Gen2 / Gen3 (Plus 2PM, 2PM Gen3, Pro Dual Cover…) | `<préfixe>/status/cover:0`, ou `cover:0` dans `<préfixe>/events/rpc` | Équipement `shutter` : commandes `open`, `close`, `stop`, `pos,<n>` sur `<préfixe>/command/cover:0`, retour d'état `status/cover:0` (champs `state` et `current_pos`), position en % si le volet est calibré |
 | JSON | Payload dont le décodage `auto` reconnaît des mesures (ex. `zigbee2mqtt/<appareil>`) | Topic exact, décodage `auto` |
 | Topics numériques | `<base>/temperature`, `<base>/humidity`… (dont Shelly Gen1 `shellies/<id>/sensor/…`) | Un topic par mesure, format `number` |
@@ -234,6 +237,18 @@ Pièces et équipements › « Capteurs découverts » propose les capteurs rep�
 - Les mesures sans équivalent (qualité de lien, signal…) sont écartées ; les modèles de valeur calculés (`{{ value | float * 10 }}`) ou les unités inconnues sont signalés sans être proposés.
 - Un volet Shelly ne publie son état que lorsqu'il change : actionnez-le pendant la recherche. Le retour d'état nécessite l'option « Generic status update over MQTT » du module (signalée si elle manque).
 - Un capteur dont un topic est déjà lié à un équipement est marqué « déjà configuré » (volets : topic de commande ou de retour d'état déjà utilisé) ; « Ignorer » le retire des propositions (mémorisé en base).
+
+### Détecteur de fumée Shelly Plus Smoke
+
+Le Shelly Plus Smoke fonctionne sur pile (CR123A) et dort la plupart du temps : il se réveille une fois par jour (`sys.wakeup_period`, 24 h d'usine) et **immédiatement en cas d'alarme**.
+
+1. **Configuration du module** (application Shelly ou interface web du détecteur, joignable seulement lorsqu'il est réveillé : voir la notice) : activer MQTT, saisir le broker (`192.168.1.171:1883`) et ses identifiants, choisir un préfixe parlant (ex. `detecteurs/cuisine`). Laisser **« RPC status notifications »** activé (réglage d'usine) : c'est par `<préfixe>/events/rpc` que l'alarme est transmise ; « Generic status update over MQTT » (`<préfixe>/status/smoke:0`) est facultatif.
+2. **Ajout** : le détecteur ne publie qu'à son réveil. Ajouter `detecteurs/#` aux filtres de découverte (Configuration › MQTT) pour qu'il soit repéré à son prochain réveil, ou lancer « Rechercher (30 s) » en le réveillant pendant la recherche. Il est proposé dans Pièces et équipements › Capteurs découverts avec ses mesures « Fumée » et « Batterie » et des délais de fraîcheur adaptés : données anciennes après 26 h sans message, hors ligne présumé après 50 h (deux réveils manqués), ce qui évite une fausse alerte « capteur muet » chaque jour.
+3. **Alerte** : la règle **« Fumée détectée »** (type `smoke_alarm`, gravité critique, sans temporisation, rappel toutes les 5 minutes tant qu'elle n'est pas acquittée) est créée d'office et couvre tous les détecteurs. Elle est évaluée dès réception du message d'alarme (sans attendre le cycle de 15 s) et part sur tous les canaux (interface, Web Push, ntfy/Gotify/Telegram selon la gravité minimale choisie). Elle n'est résolue que lorsque le détecteur signale la fin de l'alarme : un détecteur qui se tait en pleine alarme (incendie, pile, Wi-Fi) la laisse active, avec la mention « détecteur muet depuis… ».
+4. **Batterie et silence** : la règle « Batterie faible d'un capteur » et « Capteur sans données récentes » s'appliquent aussi aux détecteurs.
+5. **Scénarios** : déclencheur « Nouvelle alerte » ou seuil de mesure « Fumée (1 = détectée) » ≥ 1, par exemple pour ouvrir les volets, enregistrer la caméra ou envoyer une photo.
+
+À la réception du matériel, vérifier dans le Diagnostic MQTT le message envoyé lors d'un test d'alarme (bouton de test, voir la notice) : la documentation Shelly décrit l'état `{"id":0,"alarm":true,"mute":false}` et un événement `smoke.alarm_test` distinct, sans préciser si le test publie `alarm: true`. La mise en sourdine depuis le tableau de bord (`Smoke.Mute`) n'est pas proposée : la sirène se coupe sur le détecteur lui-même. Cette alerte complète le détecteur, elle ne remplace pas sa sirène.
 
 ---
 
@@ -472,6 +487,7 @@ Développement sans Rust installé, voir [docs/developpement.md](docs/developpem
 - **Payloads MQTT réels non vérifiés** : le mot de passe du broker n'était pas disponible lors de l'installation. La connexion, les abonnements et l'interprétation des trois topics restent à confirmer sur l'installation réelle, via le Diagnostic MQTT.
 - **Lecture H.265 dans le navigateur** : selon le navigateur ; transcodage H.264 disponible et vérifié (lecture WebRTC de bout en bout constatée avec le transcodage activé).
 - **Volets roulants** : topics, payloads et retours d'état inconnus, donc rien n'est présumé. Les commandes ne sont considérées exécutées qu'après un retour d'état cohérent.
+- **Détecteur de fumée Shelly Plus Smoke** : messages MQTT construits d'après la documentation Shelly (composant `smoke:0`, notifications `events/rpc`), non observés sur un vrai détecteur. Période de réveil de 24 h présumée tant que le détecteur ne l'a pas annoncée.
 - **Photovoltaïque** : aucune source identifiée ; adaptateur MQTT opérationnel via les rôles d'énergie. Les API fabricants restent à développer selon le matériel choisi.
 - **Notifications** : interface web, Web Push (HTTPS requis, sans photo) et push (ntfy, Gotify, Telegram) ; l'adaptateur e-mail est prévu mais non implémenté. Les services push publics (ntfy.sh, Telegram) reçoivent le texte des alertes : utilisez un serveur ntfy/Gotify local pour que rien ne quitte le domicile.
 - **Enregistrement vidéo** : pas de pré-enregistrement (la vidéo commence au déclenchement, après la connexion à la caméra) ; même codec que le flux en direct (H.265 lisible selon le navigateur, sinon téléchargement ou transcodage H.264). Déclenchement par les scénarios (dont la détection de mouvement de la caméra).

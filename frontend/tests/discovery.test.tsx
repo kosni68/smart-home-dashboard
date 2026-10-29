@@ -15,7 +15,16 @@ function discovered(overrides: Partial<DiscoveredDevice> = {}): DiscoveredDevice
     name: 'ShellyHTG3 garage',
     model: null,
     manufacturer: null,
-    bindings: [{ topic: 'ShellyHTG3/garage', include_subtopics: true, decoder: { format: 'auto', kind: null }, kinds: ['humidity', 'temperature'] }],
+    bindings: [
+      {
+        topic: 'ShellyHTG3/garage',
+        include_subtopics: true,
+        decoder: { format: 'auto', kind: null },
+        kinds: ['humidity', 'temperature'],
+        stale_after_seconds: null,
+        offline_after_seconds: null,
+      },
+    ],
     shutter: null,
     samples: [{ kind: 'temperature', value: 12.5, unit: '°C' }],
     issues: [],
@@ -61,6 +70,34 @@ describe('découverte des capteurs', () => {
     expect(within(row).getByText('Aqara · WSDCGQ11LM')).toBeInTheDocument();
     expect(within(row).getByText(/unité « dV » incompatible/)).toBeInTheDocument();
     expect(within(row).queryByRole('button', { name: /Ajouter/ })).not.toBeInTheDocument();
+  });
+
+  it('présente un détecteur de fumée qui ne se réveille qu’une fois par jour', async () => {
+    mockFetch({
+      'GET /discovery': response([
+        discovered({
+          name: 'detecteurs cuisine',
+          bindings: [
+            {
+              topic: 'detecteurs/cuisine',
+              include_subtopics: true,
+              decoder: { format: 'auto', kind: null },
+              kinds: ['battery', 'smoke'],
+              stale_after_seconds: 95_040,
+              offline_after_seconds: 181_440,
+            },
+          ],
+          samples: [
+            { kind: 'battery', value: 93, unit: '%' },
+            { kind: 'smoke', value: 0, unit: '' },
+          ],
+        }),
+      ]),
+    });
+    renderWithProviders(<DiscoveryCard rooms={rooms} />);
+    const row = (await screen.findByText('detecteurs cuisine')).closest('li')!;
+    expect(within(row).getByText('Fumée Aucune fumée')).toBeInTheDocument();
+    expect(within(row).getByText(/hors ligne présumé après 2 jours sans message/)).toBeInTheDocument();
   });
 
   it('ajoute un capteur dans une pièce', async () => {

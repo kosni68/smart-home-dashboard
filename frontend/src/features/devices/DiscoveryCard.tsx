@@ -10,7 +10,7 @@ import { Dialog } from '@/components/ui/dialog';
 import { Field, FormError, Input, Select } from '@/components/ui/form';
 import { useNow } from '@/hooks/useNow';
 import { useToast } from '@/hooks/useToast';
-import { formatReading, kindLabel } from '@/lib/format';
+import { formatDuration, formatReading, kindLabel } from '@/lib/format';
 import type { DiscoveredDevice, DiscoverySource, PhysicalState, ProposedShutter, Room } from '@/types/api';
 import { shutterStateLabels } from './ShutterConfigForm';
 
@@ -112,6 +112,12 @@ export function DiscoveryCard({ rooms }: { rooms: Room[] }) {
                       {b.include_subtopics ? '/#' : ''}
                     </code>
                   ))}
+                  {d.bindings.some((b) => b.offline_after_seconds !== null) && (
+                    <p className="text-xs text-muted">
+                      Appareil sur batterie, réveillé périodiquement : hors ligne présumé après{' '}
+                      {formatDuration(Math.max(...d.bindings.map((b) => b.offline_after_seconds ?? 0)))} sans message.
+                    </p>
+                  )}
                   {d.issues.map((issue) => (
                     <p key={issue} className="text-xs text-warning">
                       {issue}
