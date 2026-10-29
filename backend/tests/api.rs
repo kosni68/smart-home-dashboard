@@ -3519,6 +3519,24 @@ async fn configuration_is_exported_and_imported(pool: PgPool) {
         )
         .await;
     assert_eq!(s, StatusCode::OK, "{body}");
+    let (s, body, _) = app
+        .call(
+            Method::PUT,
+            "/api/settings/weather",
+            Some(&admin),
+            Some(json!({"latitude": 48.85, "longitude": 2.35})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    let (s, body, _) = post(
+        "/api/automations",
+        json!({"name": "Volets au lever", "enabled": true, "definition": {
+            "trigger": {"type": "sun", "event": "sunrise"},
+            "actions": [{"type": "log_event", "message": "Bonjour"}]
+        }}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{body}");
 
     // Export : réservé aux administrateurs, sans secrets par défaut.
     let (s, _, _) = app
@@ -3567,6 +3585,11 @@ async fn configuration_is_exported_and_imported(pool: PgPool) {
         .await;
     assert_eq!(s, StatusCode::NO_CONTENT);
     app.call(Method::DELETE, "/api/mqtt/password", Some(&admin), None).await;
+    // Position effacée : les scénarios liés au soleil la retrouvent à l'import.
+    let (s, body, _) = app
+        .call(Method::PUT, "/api/settings/weather", Some(&admin), Some(json!({})))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{body}");
     let added = app
         .create_sensor(&admin, "maison/garage", json!({"format": "auto"}))
         .await;
@@ -3622,8 +3645,13 @@ async fn configuration_is_exported_and_imported(pool: PgPool) {
     let (_, settings, _) = app.call(Method::GET, "/api/settings", Some(&admin), None).await;
     assert_eq!(settings["meta"]["mqtt_password_source"], "interface");
     assert_eq!(settings["comfort"]["temperature_min"], 18.5);
+    assert!(report["warnings"].as_array().unwrap().is_empty(), "{report}");
     let (_, automations, _) = app.call(Method::GET, "/api/automations", Some(&admin), None).await;
-    assert_eq!(automations[0]["enabled"], true);
+    assert_eq!(automations.as_array().unwrap().len(), 2);
+    assert!(
+        automations.as_array().unwrap().iter().all(|a| a["enabled"] == true),
+        "{automations}"
+    );
     let image: Vec<u8> = sqlx::query_scalar("SELECT image FROM floor_plans WHERE id = $1::uuid")
         .bind(&plan_id)
         .fetch_one(&app.state.db)

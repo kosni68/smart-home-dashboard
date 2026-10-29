@@ -42,6 +42,7 @@ use crate::{
     sensors::{decoder::DecoderConfig, kinds::validate_kind_name},
     settings::{Section, Settings, apply_section, section_value, validate_section},
     state::AppState,
+    sun,
 };
 
 pub const FORMAT: &str = "smart-home-dashboard/config";
@@ -749,11 +750,17 @@ pub async fn import(state: &AppState, req: ImportRequest, username: &str) -> App
         plan.cameras.as_ref().map(|v| v.iter().map(|c| &c.id)),
         mode,
     );
-    let ctx = context(&current, &plan, &final_devices, &final_cameras);
+    let mut ctx = context(&current, &plan, &final_devices, &final_cameras);
 
     if wants("settings") {
         plan.settings = check_settings(state, file, &final_devices, &ctx, &mut checks).await?;
     }
+    // Position de la maison après import (scénarios liés au soleil).
+    let weather = match &plan.settings {
+        Some((next, _)) => next.weather.clone(),
+        None => state.settings.get().weather,
+    };
+    ctx.location = sun::Location::from_settings(&weather);
     if let Some(rooms) = &mut plan.rooms {
         check_rooms(rooms, &current, mode, &mut checks)?;
     }
@@ -865,7 +872,7 @@ pub async fn import(state: &AppState, req: ImportRequest, username: &str) -> App
     }
     state.events.emit(NewEvent::new(
         Category::Config,
-        Severity::Warning,
+        Severity::Info,
         format!("user:{username}"),
         format!(
             "Configuration importée ({}) : {}",
@@ -887,7 +894,8 @@ pub async fn import(state: &AppState, req: ImportRequest, username: &str) -> App
     Ok(report)
 }
 
-/// Contexte de validation des scénarios : équipements et caméras après import.
+/// Contexte de validation des scénarios : équipements et caméras après
+/// import (la position de la maison est renseignée d'après les paramètres).
 fn context(
     current: &Current,
     plan: &Plan,
@@ -903,6 +911,7 @@ fn context(
         cams.insert(c.id, c.onvif_enabled);
     }
     ValidationContext {
+        location: None,
         devices: devices
             .into_iter()
             .filter(|(id, _)| final_devices.contains(id))
@@ -1715,10 +1724,7 @@ mod tests {
     #[test]
     fn automations_with_missing_devices_are_disabled() {
         let mut checks = Checks::default();
-        let ctx = ValidationContext {
-            devices: HashMap::new(),
-            cameras: HashMap::new(),
-        };
+        let ctx = ValidationContext::default();
         let mut rules = vec![AutomationEntry {
             id: Uuid::new_v4(),
             name: "Alerte froid".into(),
