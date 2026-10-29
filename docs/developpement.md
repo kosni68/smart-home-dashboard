@@ -59,13 +59,15 @@ npm ci
 npm run typecheck
 npm test
 npm run build
-# Contre un backend local lancé avec le même MATTER_BRIDGE_TOKEN :
-MATTER_BRIDGE_TOKEN=... BACKEND_URL=http://localhost:8080 MATTER_STORAGE_PATH=.matter npm start
+# Contre la stack Docker locale (lit ../.env : jeton, HTTP_PORT, nom, port) :
+npm run start:local
+# Ou contre un autre backend lancé avec le même MATTER_BRIDGE_TOKEN :
+MATTER_BRIDGE_TOKEN=... BACKEND_URL=http://localhost:8080 npm start
 ```
 
 - `src/model.ts` : traduction des équipements exposés en appareils Matter (fonctions pures, testées) ; `src/bridge.ts` : nœud matter.js (agrégateur, comportements qui relaient les commandes) ; `src/backend.ts` : client des routes `/api/bridge/*` et du canal temps réel.
 - Sous Windows ou macOS, le pont démarre et s'appaire depuis la machine de développement elle-même ; en Docker, seul Linux relie le réseau hôte au réseau local.
-- `MATTER_LOG_LEVEL=debug` détaille les échanges Matter. Supprimer `.matter/` revient à un pont jamais associé.
+- Journal au niveau `notice` par défaut ; `MATTER_LOG_LEVEL=debug` détaille les échanges Matter. Supprimer `.matter/` revient à un pont jamais associé.
 
 ## Organisation du code
 

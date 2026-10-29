@@ -33,6 +33,19 @@ export class BackendError extends Error {
 
 const REQUEST_TIMEOUT_MS = 10_000;
 
+/** Motif d'un refus du backend, plus parlant que « HTTP 401 » pour un jeton différent. */
+function refusal(status: number, message?: string): string {
+    if (status === 401) {
+        return "jeton refusé : MATTER_BRIDGE_TOKEN diffère de celui du tableau de bord (fichier .env)";
+    }
+    return message ?? `HTTP ${status}`;
+}
+
+/** Refus qu'une nouvelle tentative ne changera pas (jeton, pont non configuré). */
+export function isRefusal(error: unknown): boolean {
+    return error instanceof BackendError && (error.status === 401 || error.status === 404);
+}
+
 export class BackendClient {
     readonly #baseUrl: string;
     readonly #token: string;
@@ -80,7 +93,7 @@ export class BackendClient {
         const json: unknown = text ? safeParse(text) : null;
         if (!response.ok) {
             const message = (json as { error?: { message?: string } } | null)?.error?.message;
-            throw new BackendError(response.status, message ?? `HTTP ${response.status}`);
+            throw new BackendError(response.status, refusal(response.status, message));
         }
         return json as T;
     }
@@ -98,22 +111,31 @@ export class BackendClient {
         let stopped = false;
 
         const connect = () => {
-            socket = new WebSocket(url, { headers: { authorization: `Bearer ${this.#token}` }, handshakeTimeout: REQUEST_TIMEOUT_MS });
-            socket.on("open", () => {
+            const ws = new WebSocket(url, { headers: { authorization: `Bearer ${this.#token}` }, handshakeTimeout: REQUEST_TIMEOUT_MS });
+            socket = ws;
+            let refused = false;
+            ws.on("open", () => {
                 delay = 1_000;
                 handlers.onOpen();
             });
-            socket.on("message", raw => {
+            ws.on("message", raw => {
                 const parsed = safeParse(raw.toString()) as RealtimeMessage | null;
                 if (parsed && typeof parsed.type === "string") {
                     handlers.onMessage({ type: parsed.type, data: parsed.data ?? {} });
                 }
             });
-            socket.on("unexpected-response", (_request, response) => {
-                handlers.onError(`canal temps réel refusé (HTTP ${response.statusCode})`);
+            ws.on("unexpected-response", (_request, response) => {
+                // Écouter cet événement laisse la requête ouverte : sans
+                // interruption, la tentative suivante attendrait l'expiration
+                // de la poignée de main.
+                refused = true;
+                handlers.onError(`canal temps réel refusé (${refusal(response.statusCode ?? 0)})`);
+                ws.terminate();
             });
-            socket.on("error", error => handlers.onError(`canal temps réel : ${describe(error)}`));
-            socket.on("close", () => {
+            ws.on("error", error => {
+                if (!refused) handlers.onError(`canal temps réel : ${describe(error)}`);
+            });
+            ws.on("close", () => {
                 if (stopped) return;
                 timer = setTimeout(connect, delay);
                 delay = Math.min(delay * 2, 30_000);

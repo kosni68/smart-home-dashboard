@@ -26,7 +26,13 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
         throw new ConfigError("MATTER_BRIDGE_TOKEN : au moins 32 caractères sont requis (ex. : openssl rand -hex 32)");
     }
 
-    const backendUrl = (get("BACKEND_URL") ?? "http://127.0.0.1:8080").replace(/\/+$/, "");
+    // Lancé hors Docker avec le `.env` du tableau de bord (`npm run start:local`),
+    // le pont rejoint nginx sur le port publié de la machine.
+    const backendUrl = (
+        get("BACKEND_URL") ??
+        get("MATTER_BACKEND_URL") ??
+        `http://127.0.0.1:${get("HTTP_PORT") ?? "8080"}`
+    ).replace(/\/+$/, "");
     let parsed: URL;
     try {
         parsed = new URL(backendUrl);

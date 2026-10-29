@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { Environment, Logger } from "@matter/main";
 import { Status, StatusResponseError } from "@matter/main/types";
 
-import { BackendClient, BackendError, type RealtimeMessage, describe } from "./backend.js";
+import { BackendClient, BackendError, type RealtimeMessage, describe, isRefusal } from "./backend.js";
 import { type ActionHandler, Bridge, type Identity } from "./bridge.js";
 import { ConfigError, loadConfig } from "./config.js";
 import { type Snapshot, plan, shutterCommand } from "./model.js";
@@ -50,6 +50,10 @@ function toStatus(error: unknown): StatusResponseError {
 
 async function main() {
     const config = loadConfig();
+    // Journal détaillé seulement sur demande (MATTER_LOG_LEVEL=debug).
+    if (Environment.default.vars.get("log.level") === undefined) {
+        Environment.default.vars.set("log.level", "notice");
+    }
     Environment.default.vars.set("storage.path", config.storagePath);
     const backend = new BackendClient(config.backendUrl, config.token);
     let snapshot: Snapshot = { house_mode: "home", expose_house_modes: false, devices: [] };
@@ -193,14 +197,18 @@ async function main() {
     };
 
     // Équipements présents dès le démarrage (le tableau de bord peut démarrer
-    // après le pont : nouvelles tentatives pendant une minute).
+    // après le pont : nouvelles tentatives pendant une minute, sauf refus).
     for (let attempt = 1; ; attempt++) {
         try {
             snapshot = await backend.snapshot();
             break;
         } catch (error) {
+            if (isRefusal(error)) {
+                logger.error(`Démarrage sans équipement : ${describe(error)}`);
+                break;
+            }
             if (attempt >= 12) {
-                logger.warn(`Tableau de bord injoignable, démarrage sans équipement : ${describe(error)}`);
+                logger.warn(`Démarrage sans équipement : ${describe(error)}`);
                 break;
             }
             await new Promise(resolve => setTimeout(resolve, 5_000));
