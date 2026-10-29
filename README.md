@@ -19,13 +19,14 @@ Tableau de bord domotique centralisé, auto-hébergé sur le réseau local : vid
 6. [Broker MQTT et topics](#broker-mqtt-et-topics)
 7. [Caméras RTSP](#caméras-rtsp)
 8. [Ports et pare-feu](#ports-et-pare-feu)
-9. [Exploitation : commandes courantes](#exploitation--commandes-courantes)
-10. [Sauvegarde, restauration, mise à jour](#sauvegarde-restauration-mise-à-jour)
-11. [Tests et qualité](#tests-et-qualité)
-12. [Sécurité](#sécurité)
-13. [Problèmes courants](#problèmes-courants)
-14. [Limitations et fonctionnalités en attente de matériel](#limitations-et-fonctionnalités-en-attente-de-matériel)
-15. [Structure du dépôt](#structure-du-dépôt)
+9. [Commande vocale (Alexa, Google Home, Apple Maison)](#commande-vocale-alexa-google-home-apple-maison)
+10. [Exploitation : commandes courantes](#exploitation--commandes-courantes)
+11. [Sauvegarde, restauration, mise à jour](#sauvegarde-restauration-mise-à-jour)
+12. [Tests et qualité](#tests-et-qualité)
+13. [Sécurité](#sécurité)
+14. [Problèmes courants](#problèmes-courants)
+15. [Limitations et fonctionnalités en attente de matériel](#limitations-et-fonctionnalités-en-attente-de-matériel)
+16. [Structure du dépôt](#structure-du-dépôt)
 
 Documentation complémentaire : [référence de l'API](docs/api.md) · [guide de développement](docs/developpement.md).
 
@@ -40,7 +41,8 @@ Documentation complémentaire : [référence de l'API](docs/api.md) · [guide de
 | Vue d'ensemble | Températures des pièces et extérieure (min/max du jour), conseil d'aération, aperçu caméras, disponibilité des capteurs, état MQTT, météo, pollens, énergie, alertes actives, derniers événements, date d'actualisation ; disposition personnalisable sur chaque appareil (ordre par glisser-déposer, souris, tactile ou clavier ; largeur ; blocs masqués) |
 | Mode de la maison | Présent, Absent ou Vacances : choisi depuis l'en-tête de chaque page ou le kiosque, conservé au redémarrage, journalisé ; déclencheur, condition et action des scénarios (par exemple : photo et enregistrement sur détection de personne uniquement en mode Absent) |
 | Prises et interrupteurs | Commande marche/arrêt (Shelly, Tasmota, Zigbee2MQTT ou tout module MQTT, avec préréglages applicables en un clic), état rapporté par le module, confirmation par retour d'état, bascule, historique, puissance affichée si une liaison de mesure est associée, actions de scénario, bloc de la vue d'ensemble |
-| Plan de la maison | Un plan par niveau (image PNG, JPEG ou WebP, 5 Mo max.) sur lequel capteurs, volets, prises et caméras sont placés par glisser-déposer (souris, tactile ou clavier) ; valeurs en direct colorées selon la plage de confort, direct d'une caméra et bascule d'une prise d'un simple toucher ; bloc de la vue d'ensemble |
+| Commande vocale | **Alexa, Google Home ou Apple Maison en local** par le pont Matter optionnel : prises, volets (position comprise), capteurs de température et d'humidité, et modes de la maison choisis dans l'interface ; commandes soumises aux mêmes protections que l'interface et journalisées ; aucun accès depuis Internet ([détails](#commande-vocale-alexa-google-home-apple-maison)) |
+| Plan de la maison | Un plan par niveau (image PNG, JPEG ou WebP, 5 Mo max.) sur lequel capteurs, volets, prises et caméras sont placés par glisser-déposer (souris, tactile ou clavier) ; valeurs en direct colorées selon la plage de confort, direct d'une caméra, bascule d'une prise et commandes d'un volet d'un simple toucher ; bloc de la vue d'ensemble |
 | Mode kiosque | Page `/kiosk` pour tablette murale : grande horloge, météo, températures, conseil d'aération, alertes, caméra au choix ; plein écran, écran maintenu allumé, veille de nuit (réglages propres à chaque appareil) |
 | Caméras | Grille multi-flux (disposition configurable, nombre de flux simultanés limité), plein écran, reconnexion automatique, indicateur de connexion, sous-flux basse résolution pour la grille, transcodage H.264 optionnel |
 | Enregistrement | Vidéo sur événement (action de scénario ou bouton « Enregistrer »), prolongée si un nouvel événement survient, vérifiée à la fin ; relecture et téléchargement dans le navigateur ; conservation réglable. La caméra n'est sollicitée que pendant l'enregistrement |
@@ -51,7 +53,7 @@ Documentation complémentaire : [référence de l'API](docs/api.md) · [guide de
 | Nuit et humidité | Pour chaque pièce : résumé de la dernière nuit (plage horaire réglable) — températures minimale, moyenne et maximale, temps passé sous ou au-dessus de la plage de confort, humidité — et **risque de moisissure** d'après l'humidité des 7 derniers jours et l'humidité estimée sur les points froids (ponts thermiques) ; statistiques pondérées par la durée, adaptées aux capteurs qui n'émettent qu'aux changements |
 | MQTT | Connexion au broker existant, reconnexion progressive avec gigue, file bornée, décodage configurable (nombre, champs JSON, détection stricte), page de diagnostic des messages reçus, **découverte automatique des capteurs** (annonces Home Assistant, Shelly, JSON, topics numériques) ajoutés en un clic |
 | Historique | Persistance PostgreSQL par lots avec reprise sur erreur, agrégation horaire, rétention configurable |
-| Configuration | Caméras, MQTT (hôte, port, identifiants, test de connexion, filtres de découverte), pièces, équipements, liaisons topic → équipement, météo, énergie, rétention, notifications, sécurité, comptes |
+| Configuration | Caméras, MQTT (hôte, port, identifiants, test de connexion, filtres de découverte), pièces, équipements, liaisons topic → équipement, météo, énergie, rétention, notifications, commande vocale, sécurité, comptes |
 | Météo | Open-Meteo : conditions actuelles, ressenti, humidité, vent, rafales, précipitations, prévisions horaires et sur 7 jours, pollens, cache serveur |
 | Pollens et allergies | Pollens d'aulne, bouleau, graminées, armoise, olivier et ambroisie (Europe, prévisions CAMS de Copernicus via Open-Meteo) : concentration actuelle et pic prévu sur 4 jours, niveau de nul à très élevé selon des seuils propres à chaque pollen ; **journal des allergies** propre à chaque compte : ressenti du jour (intensité de 0 à 4, symptômes, traitement pris, note) dans un calendrier mensuel avec le pic de pollens de chaque jour, conservé en base, et ressenti moyen selon le niveau de chaque pollen sur 12 mois ; pollens utilisables en condition de scénario (alerte du matin, par exemple) |
 | Alertes | Règles configurables (capteur muet, température basse/haute, seuil sur n'importe quelle mesure — batterie faible, humidité, CO₂…, **fumée détectée**, caméra indisponible, perte MQTT, erreur de stockage, anomalie de service), hystérésis, temporisation, déduplication, rappel optionnel, acquittement, historique |
@@ -171,9 +173,12 @@ Le fichier `.env` n'est **jamais versionné** (`.gitignore`). Modèle : [`.env.e
 | `WEBRTC_PUBLIC_HOST` | **IP LAN de la machine Docker**, annoncée aux navigateurs pour WebRTC | `192.168.1.20` |
 | `WEBRTC_PORT` | Port ICE WebRTC publié (UDP + TCP) | `8189` |
 | `COOKIE_SECURE` | Forcer l'attribut `Secure` des cookies (ajouté automatiquement aux connexions HTTPS relayées par le proxy) | `false` |
-| `COMPOSE_PROFILES` | `https` pour lancer le service HTTPS (Caddy) | — |
+| `COMPOSE_PROFILES` | `https` pour lancer le service HTTPS (Caddy), `matter` pour le pont de commande vocale (combinables : `https,matter`) | — |
 | `HTTPS_HOST`, `HTTPS_ALIASES` | Adresse principale du HTTPS (IP LAN ou nom local) et autres noms, séparés par des virgules | `192.168.1.20` |
 | `HTTPS_PORT` | Port HTTPS publié | `443` |
+| `MATTER_BRIDGE_TOKEN` | Jeton partagé entre le backend et le pont Matter (≥ 32 caractères, `openssl rand -hex 32`) ; vide = commande vocale désactivée | — |
+| `MATTER_BRIDGE_NAME`, `MATTER_PORT` | Nom du pont dans les applications des assistants (32 caractères max.) et port UDP Matter | `Smart Home Dashboard`, `5540` |
+| `MATTER_BACKEND_URL` | Adresse du tableau de bord vue par le pont, si `HTTP_BIND` n'est ni `0.0.0.0` ni `127.0.0.1` | `http://127.0.0.1:${HTTP_PORT}` |
 | `SESSION_TTL_HOURS` | Durée des sessions | `720` |
 | `LOG_FORMAT`, `RUST_LOG` | Format (`json`/`pretty`) et niveau des journaux | `json` |
 | `TZ` | Fuseau des conteneurs | `Europe/Paris` |
@@ -294,6 +299,8 @@ Un scénario se déclenche au **début** de chaque détection ; l'intervalle min
 | `8080` (`HTTP_PORT`) | TCP | Interface, API, WebSocket, flux relayés | réseau local uniquement |
 | `8189` (`WEBRTC_PORT`) | UDP + TCP | Transport média WebRTC | réseau local uniquement |
 | `443` (`HTTPS_PORT`) | TCP | Interface en HTTPS (profil `https`, optionnel) | réseau local uniquement |
+| `5540` (`MATTER_PORT`) | UDP | Pont Matter (profil `matter`, optionnel, réseau hôte) | réseau local uniquement |
+| `5353` | UDP | Découverte mDNS du pont Matter (profil `matter`) | réseau local uniquement |
 
 PostgreSQL (5432), l'API MediaMTX (9997), RTSP interne (8554), WebRTC HTTP (8889), HLS (8888) et la relecture des enregistrements (9996) **ne sont pas publiés**. N'exposez ni le broker MQTT, ni les caméras, ni ces ports à Internet. Exemple avec `ufw` :
 
@@ -328,6 +335,38 @@ Une fois le HTTPS en place et l'autorité approuvée sur l'appareil :
 - **Réglages** (administrateurs) : Configuration › Notifications › « Notifications Web Push » : activation, gravité minimale, résolutions.
 
 Le message est chiffré de bout en bout (RFC 8291) : le service du navigateur qui le relaie (Google, Mozilla, Apple, Microsoft) ne peut pas le lire. Le backend doit pouvoir joindre ce service sur Internet (HTTPS sortant). La clé d'identification du serveur (VAPID) est générée au premier usage et chiffrée en base ; un abonnement expiré ou révoqué par le navigateur est supprimé automatiquement. Les photos jointes aux notifications restent réservées à ntfy et Telegram.
+
+---
+
+## Commande vocale (Alexa, Google Home, Apple Maison)
+
+Le service optionnel `matter-bridge` (profil Compose `matter`, dossier [`matter-bridge/`](matter-bridge)) présente les équipements choisis comme appareils **Matter** sur le réseau local. Les enceintes et concentrateurs compatibles Matter (Echo, Google Nest, HomePod / Apple TV) les commandent **directement en local** : aucun port n'est ouvert vers Internet et aucun service cloud n'est à configurer pour le pont.
+
+| Équipement du tableau de bord | Présenté comme | Exemple de phrase |
+|---|---|---|
+| Prise ou interrupteur | Prise (marche/arrêt) | « Alexa, allume Prise salon » |
+| Volet avec position | Volet roulant (position) | « Alexa, mets Volet chambre à 50 % », « Alexa, ferme Volet chambre » |
+| Volet sans position | Volet roulant (ouverture, fermeture) | « Alexa, ouvre Volet cuisine » |
+| Capteur de température / d'humidité | Capteur de température, capteur d'humidité (« Humidité … ») | « Alexa, quelle est la température de Salon ? » |
+| Mode de la maison (si activé) | Interrupteurs « Mode présent », « Mode absent », « Mode vacances » | « Alexa, allume Mode absent » |
+
+- **Commandes** : relayées au backend, avec les mêmes protections que depuis l'interface (autorisation des commandes dans Configuration › Sécurité, anti-rebond, confirmation par retour d'état) et inscrites au journal avec l'origine `matter`. L'état affiché par l'assistant suit le retour réel du module ; une commande refusée est signalée en erreur par l'assistant.
+- **Modes de la maison** : un changement de mode déclenche les scénarios associés (par exemple, une routine Alexa « Alexa, je pars » qui allume « Mode absent »). Éteindre le mode actif ramène au mode « Présent ».
+- **Exposition** : seuls les équipements cochés dans Configuration › Commande vocale sont présentés. Le jeton du pont ne donne accès qu'aux routes `/api/bridge/*`, limitées à ces équipements ([référence de l'API](docs/api.md#pont-matter)). Un équipement renommé l'est aussi dans l'application de l'assistant, sans perdre sa pièce.
+
+### Mise en place
+
+1. **Prérequis** : machine Docker sous **Linux** (le pont utilise le réseau hôte, que Docker Desktop ne relie pas au réseau local), IPv6 actif sur l'interface réseau (cas par défaut), et enceintes sur le même réseau local (pas d'isolation des clients Wi-Fi). Côté assistant : un Echo compatible Matter, un concentrateur Google Nest ou un HomePod / une Apple TV.
+2. Dans `.env` : `MATTER_BRIDGE_TOKEN=` suivi de la sortie de `openssl rand -hex 32`, et `COMPOSE_PROFILES=matter` (ou `https,matter`). `MATTER_BRIDGE_NAME` fixe le nom du pont dans les applications.
+3. `docker compose up -d` : le backend redémarre pour lire le jeton, le pont démarre.
+4. Pare-feu : `sudo ufw allow from 192.168.1.0/24 to any port 5540 proto udp` et `sudo ufw allow from 192.168.1.0/24 to any port 5353 proto udp`.
+5. **Configuration › Commande vocale** : cocher les équipements (et les modes), enregistrer, puis scanner le QR code affiché (le code numérique peut aussi être saisi) :
+   - **Alexa** : application Alexa › Appareils › « + » › Ajouter un appareil › Matter.
+   - **Apple Maison** : « Ajouter un accessoire », puis « Ajouter quand même » à l'avertissement « accessoire non certifié ».
+   - **Google Home** : le pont utilise les identifiants de test Matter (fabricant `0xFFF1`, produit `0x8000`). Google ne les accepte qu'après déclaration dans la [Google Home Developer Console](https://console.home.google.com/) : créer un projet, ajouter une intégration Matter avec ces deux identifiants, puis appairer depuis l'application Google Home avec le même compte.
+6. **Plusieurs assistants** : une fois le pont associé, le QR code n'est plus affiché ; utiliser la fonction de partage Matter de l'application déjà associée (« Autres assistants », « Associer à une autre application »…), qui fournit un nouveau code.
+
+Les associations sont conservées dans le volume `matter-data`. Pour tout réinitialiser : `docker compose stop matter-bridge && docker volume rm smart-home-dashboard_matter-data`, retirer le pont dans chaque application, puis `docker compose up -d`.
 
 ---
 
@@ -379,11 +418,17 @@ DATABASE_URL=postgres://postgres:test@localhost:5432/postgres cargo test
 cd frontend
 npm ci
 npm run typecheck && npm run lint && npm test && npm run build
+
+# Pont Matter
+cd matter-bridge
+npm ci
+npm run typecheck && npm test && npm run build
 ```
 
-- **Backend** : 216 tests unitaires (décodage des payloads, validation, horodatages, fraîcheur, topics, backoff, crypto, SSRF, sessions, règles d'alerte, scénarios, volets, météo, pollens, journal des allergies, énergie, notifications push, événements et authentification ONVIF) et 34 tests d'intégration sur PostgreSQL (routes HTTP, authentification, permissions, CSRF, persistance, erreurs SQL, reconnexion MQTT, pipeline MQTT → historique, commandes confirmées, arrêt d'urgence, amorçage, journal des allergies). **Aucun test ne contacte d'équipement réel** : les commandes passent par un double de test.
-- **Frontend** : 95 tests (états de chargement/erreur/vide, cartes capteurs, fraîcheur, graphiques et vue tableau, formulaires et validations, droits d'accès, mises à jour WebSocket, navigation responsive, scénarios caméra, niveaux de pollens et journal des allergies).
-- **CI** (GitHub Actions, [`.github/workflows/ci.yml`](.github/workflows/ci.yml)) : formatage, Clippy, tests Rust avec PostgreSQL, vérification TypeScript, lint, tests et build frontend, validation de `compose.yaml` et construction des images Docker.
+- **Backend** : 234 tests unitaires (décodage des payloads, validation, horodatages, fraîcheur, topics, backoff, crypto, SSRF, sessions, règles d'alerte, scénarios, volets, météo, pollens, journal des allergies, énergie, notifications push, événements et authentification ONVIF, jeton et filtrage du pont Matter) et 39 tests d'intégration sur PostgreSQL (routes HTTP, authentification, permissions, CSRF, persistance, erreurs SQL, reconnexion MQTT, pipeline MQTT → historique, commandes confirmées et groupées, arrêt d'urgence, amorçage, journal des allergies, routes du pont Matter limitées aux équipements exposés). **Aucun test ne contacte d'équipement réel** : les commandes passent par un double de test.
+- **Frontend** : 123 tests (états de chargement/erreur/vide, cartes capteurs, fraîcheur, graphiques et vue tableau, formulaires et validations, droits d'accès, mises à jour WebSocket, navigation responsive, scénarios caméra, pilotage des volets, niveaux de pollens et journal des allergies, appairage et exposition de la commande vocale).
+- **Pont Matter** : 13 tests (traduction des équipements en appareils Matter, conversions de position et de mesures, commandes de volet, configuration).
+- **CI** (GitHub Actions, [`.github/workflows/ci.yml`](.github/workflows/ci.yml)) : formatage, Clippy, tests Rust avec PostgreSQL, vérification TypeScript, lint, tests et build frontend, vérification, tests et build du pont Matter, validation de `compose.yaml` et construction des images Docker.
 
 Développement sans Rust installé, voir [docs/developpement.md](docs/developpement.md).
 
@@ -397,6 +442,7 @@ Développement sans Rust installé, voir [docs/developpement.md](docs/developpem
 - **Autorisations** : lecture pour `viewer`, configuration et commandes pour `admin`. Le mode kiosque (lecture sans connexion) est désactivé par défaut. Les commandes physiques sont **désactivées par défaut** (Configuration › Sécurité).
 - **Web** : CSP stricte, `X-Frame-Options: DENY`, `nosniff`, contrôle de l'en-tête `Origin` sur les requêtes modifiantes et le WebSocket, corps limités à 64 Ko (5 Mo pour l'envoi des images de plan, reconnues par leur signature : PNG, JPEG, WebP), délai de 30 s par requête, CORS fermé par défaut.
 - **Réseau** : PostgreSQL sur un réseau Docker interne isolé, ports publiés limités, aucun conteneur privilégié, images non-root (distroless pour le backend, nginx non privilégié) ; Caddy, s'il est activé, sans aucune capacité Linux hormis l'écoute sur le port 443. nginx ne fait confiance à l'adresse client transmise par un proxy que sur son port interne réservé à Caddy (non publié).
+- **Pont Matter** (optionnel) : seul service en réseau hôte, sans aucune capacité Linux, utilisateur non-root. Son jeton (comparé en temps constant) n'ouvre que les routes `/api/bridge/*` : lecture et commande des seuls équipements cochés, mode de la maison si son exposition est activée ; une session de l'interface ne permet pas d'y accéder, et le jeton ne permet aucune autre route. Le pont reste local : rien n'est exposé à Internet. Toute personne qui peut appairer le pont (QR code affiché aux administrateurs tant qu'aucun assistant n'est associé) peut commander les équipements exposés.
 
 ### Rotation des identifiants
 
@@ -408,6 +454,7 @@ Développement sans Rust installé, voir [docs/developpement.md](docs/developpem
 | `POSTGRES_PASSWORD` | `docker compose exec postgres psql -U smarthome -c "ALTER USER smarthome PASSWORD '...'"`, puis modifier `.env` et `docker compose up -d backend`. |
 | `APP_SECRET_KEY` | Les secrets chiffrés deviennent illisibles : ressaisir ensuite les mots de passe MQTT/RTSP enregistrés dans l'interface. Une nouvelle clé Web Push est générée : réactiver les notifications sur chaque appareil. Les secrets de double authentification deviennent illisibles : se connecter avec un code de secours, puis désactiver et réactiver la double authentification. Les sessions ne sont pas affectées. |
 | Identifiants RTSP | Configuration › Caméras › Modifier (ou « Supprimer les identifiants enregistrés »). |
+| `MATTER_BRIDGE_TOKEN` | Modifier `.env` puis `docker compose up -d backend matter-bridge` (les associations aux assistants sont conservées). |
 
 ---
 
@@ -429,6 +476,9 @@ Développement sans Rust installé, voir [docs/developpement.md](docs/developpem
 | Kiosque : l'écran se met en veille | Le maintien de l'écran allumé exige le HTTPS : ouvrir le kiosque par son adresse `https://`. |
 | Connexion impossible, « aucun compte » | Définir `ADMIN_INITIAL_PASSWORD` (12 caractères min.) puis redémarrer le backend. |
 | Météo « en attente » | Vérifier l'accès Internet sortant du conteneur backend et la localisation (page Santé). |
+| Commande vocale : « Pont arrêté » ou « Jamais connecté » | `docker compose logs matter-bridge` : jeton absent ou différent de celui du backend (`MATTER_BRIDGE_TOKEN`), tableau de bord injoignable depuis l'hôte (`HTTP_BIND` sur une adresse précise : renseigner `MATTER_BACKEND_URL`). |
+| Commande vocale : l'assistant ne trouve pas le pont | Pare-feu (5540/udp, 5353/udp), Docker Desktop au lieu de Linux, enceinte sur un autre réseau ou isolation des clients Wi-Fi, IPv6 désactivé sur la machine. |
+| Commande vocale : « l'appareil ne répond pas » | Commandes désactivées (Configuration › Sécurité), équipement désactivé ou retiré de la liste exposée, commande trop rapprochée de la précédente : le motif figure dans le journal du pont. |
 
 ---
 
@@ -444,6 +494,7 @@ Développement sans Rust installé, voir [docs/developpement.md](docs/developpem
 - **Coût de l'électricité** : estimation TTC hors abonnement, répartition heures pleines / creuses à l'heure près ; Tempo non pris en charge.
 - **Audio** : le G.711 de la caméra est transmis en WebRTC sans transcodage. En HLS, il n'est disponible qu'avec le transcodage (Opus).
 - **Protection DNS rebinding** : les noms d'hôte sont résolus et vérifiés lors de l'enregistrement et des tests ; préférez des adresses IP pour les caméras.
+- **Commande vocale** : le pont n'est pas certifié Matter (identifiants de test) : avertissement à l'ajout dans Apple Maison, déclaration préalable dans la console développeur pour Google Home. Les assistants ne gèrent pas tous chaque type d'appareil de la même façon (capteur d'humidité, volet sans position) : vérifier dans l'application après l'appairage. Pas de scénarios déclenchés directement à la voix : passer par un mode de la maison. Non vérifié avec une enceinte réelle à ce stade.
 - **Interface en HTTP** sur le réseau local par défaut : HTTPS par le service Caddy optionnel (autorité de certification locale à approuver sur chaque appareil).
 
 ---
@@ -460,11 +511,12 @@ frontend/           React + TypeScript
   src/              pages/, features/, components/, hooks/, api/, types/, lib/, styles/
   tests/            Vitest + Testing Library
   nginx.conf        Serveur web + reverse proxy (API, WebSocket, flux vidéo authentifiés)
+matter-bridge/      Pont Matter (Node.js + matter.js) : commande vocale locale, profil « matter »
 deploy/
   caddy/            Terminaison HTTPS optionnelle (autorité de certification locale)
   mediamtx/         Configuration de la passerelle vidéo
   scripts/          Sauvegarde, restauration, mise à jour
 docs/               Référence de l'API, guide de développement
-compose.yaml        Services frontend, backend, postgres, mediamtx (+ caddy, profil https)
+compose.yaml        Services frontend, backend, postgres, mediamtx (+ caddy, profil https ; matter-bridge, profil matter)
 .env.example        Modèle de configuration (valeurs fictives)
 ```

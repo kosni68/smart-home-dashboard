@@ -51,6 +51,22 @@ npm run build
 
 Variables du serveur de développement : `VITE_BACKEND_URL`, `VITE_MEDIA_URL` (WebRTC MediaMTX), `VITE_HLS_URL`.
 
+## Pont Matter
+
+```bash
+cd matter-bridge
+npm ci
+npm run typecheck
+npm test
+npm run build
+# Contre un backend local lancé avec le même MATTER_BRIDGE_TOKEN :
+MATTER_BRIDGE_TOKEN=... BACKEND_URL=http://localhost:8080 MATTER_STORAGE_PATH=.matter npm start
+```
+
+- `src/model.ts` : traduction des équipements exposés en appareils Matter (fonctions pures, testées) ; `src/bridge.ts` : nœud matter.js (agrégateur, comportements qui relaient les commandes) ; `src/backend.ts` : client des routes `/api/bridge/*` et du canal temps réel.
+- Sous Windows ou macOS, le pont démarre et s'appaire depuis la machine de développement elle-même ; en Docker, seul Linux relie le réseau hôte au réseau local.
+- `MATTER_LOG_LEVEL=debug` détaille les échanges Matter. Supprimer `.matter/` revient à un pont jamais associé.
+
 ## Organisation du code
 
 | Dossier | Rôle |
@@ -64,6 +80,8 @@ Variables du serveur de développement : `VITE_BACKEND_URL`, `VITE_MEDIA_URL` (W
 | `backend/src/alerts.rs`, `automation.rs`, `weather.rs`, `energy.rs`, `house.rs`, `floor_plans.rs` | Modules fonctionnels (dont mode de la maison et plans) |
 | `backend/src/auth.rs`, `totp.rs` | Comptes, sessions, double authentification |
 | `backend/src/api` | Routes HTTP et WebSocket |
+| `backend/src/matter.rs` | Pont Matter : jeton, équipements exposés, compte rendu d'état |
+| `matter-bridge/src` | Service du pont Matter (Node.js, matter.js) |
 | `frontend/src/pages` | Une page par rubrique de navigation |
 | `frontend/src/features` | Composants métier (lecteur vidéo, graphiques, formulaires) |
 | `frontend/src/hooks` | Authentification, thème, temps réel, notifications |

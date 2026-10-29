@@ -3,7 +3,7 @@ import { api, keys } from '@/api/endpoints';
 import { ErrorState, LoadingState } from '@/components/states';
 import { StatusBadge, TimeAgo, commandStatus } from '@/components/status';
 import { Dialog } from '@/components/ui/dialog';
-import { commandLabels } from './commands';
+import { commandText } from './commands';
 
 /** Historique des commandes d'un équipement (volet, prise). */
 export function CommandHistory({ device, onClose }: { device: { id: string; name: string }; onClose: () => void }) {
@@ -17,7 +17,7 @@ export function CommandHistory({ device, onClose }: { device: { id: string; name
         {history.data?.map((c) => (
           <li key={c.id} className="flex flex-col gap-1 py-2 text-sm">
             <div className="flex flex-wrap items-center gap-2">
-              <strong className="text-ink">{commandLabels[c.command]}</strong>
+              <strong className="text-ink">{commandText(c)}</strong>
               <StatusBadge def={commandStatus(c.status)} />
               <span className="ml-auto text-xs text-muted">
                 <TimeAgo iso={c.requested_at} />

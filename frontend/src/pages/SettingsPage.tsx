@@ -20,6 +20,7 @@ import { ThisDeviceCard } from '@/features/notifications/ThisDeviceCard';
 import { MqttSettings } from '@/features/settings/MqttSettings';
 import { SectionCard } from '@/features/settings/SectionCard';
 import { useSection } from '@/features/settings/useSection';
+import { VoiceSettings } from '@/features/settings/VoiceSettings';
 import { useAuth } from '@/hooks/useAuth';
 import { themeStyles, useTheme } from '@/hooks/useTheme';
 import { useToast } from '@/hooks/useToast';
@@ -36,6 +37,7 @@ const adminTabs = [
   ['energy', 'Énergie'],
   ['retention', 'Rétention'],
   ['notifications', 'Notifications'],
+  ['voice', 'Commande vocale'],
   ['security', 'Sécurité'],
   ['users', 'Utilisateurs'],
   ['account', 'Mon compte'],
@@ -106,6 +108,9 @@ export function SettingsPage() {
         </TabsContent>
         <TabsContent value="notifications">
           <NotificationSettings />
+        </TabsContent>
+        <TabsContent value="voice">
+          <VoiceSettings />
         </TabsContent>
         <TabsContent value="security">
           <SecuritySettings />

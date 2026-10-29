@@ -3,13 +3,15 @@
 //! Conventions : toutes les routes métier sont sous `/api`, les réponses sont
 //! en JSON, les erreurs suivent le format décrit dans [`crate::error`].
 //! Lecture : rôle `viewer` (ou invité en mode kiosque) ; modification et
-//! commandes : rôle `admin`.
+//! commandes : rôle `admin`. Les routes `/api/bridge/*` sont réservées au pont
+//! Matter (jeton `MATTER_BRIDGE_TOKEN`, voir [`crate::matter`]).
 
 mod allergy_routes;
 mod auth_routes;
 mod config_routes;
 mod data_routes;
 mod discovery_routes;
+mod matter_routes;
 mod network_routes;
 mod plan_routes;
 mod web_push_routes;
@@ -93,6 +95,7 @@ pub fn router(state: AppState) -> Router {
         .route("/energy/summary", get(data_routes::energy_summary))
         .route("/energy/history", get(data_routes::energy_history))
         .route("/shutters", get(data_routes::shutters))
+        .route("/shutters/commands", post(data_routes::send_shutter_group_command))
         .route("/switches", get(data_routes::switches))
         .route(
             "/devices/{id}/commands",
@@ -200,6 +203,13 @@ pub fn router(state: AppState) -> Router {
             put(config_routes::update_automation).delete(config_routes::delete_automation),
         )
         .route("/automations/{id}/enabled", put(config_routes::set_automation_enabled))
+        // Pont Matter (jeton du pont) et son état (administrateurs)
+        .route("/matter", get(matter_routes::status))
+        .route("/bridge/snapshot", get(matter_routes::snapshot))
+        .route("/bridge/devices/{id}/commands", post(matter_routes::send_command))
+        .route("/bridge/house", put(matter_routes::set_house_mode))
+        .route("/bridge/status", put(matter_routes::report))
+        .route("/bridge/events", get(matter_routes::events))
         .route("/floor-plans", get(plan_routes::list).post(plan_routes::create))
         .route(
             "/floor-plans/{id}",

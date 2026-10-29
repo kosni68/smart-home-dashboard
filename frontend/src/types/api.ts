@@ -456,6 +456,14 @@ export interface ShutterView {
   pending_command: Uuid | null;
 }
 
+/** Issue d'une commande groupée pour un volet (`record` absent : refusée avant l'envoi). */
+export interface ShutterGroupResult {
+  device_id: Uuid;
+  name: string;
+  record: CommandRecord | null;
+  error: string | null;
+}
+
 // --- Prises et interrupteurs -----------------------------------------------
 
 export interface SwitchConfig {
@@ -1218,6 +1226,7 @@ export interface Settings {
   automation: AutomationSettings;
   energy: EnergySettings;
   comfort: ComfortSettings;
+  matter: MatterSettings;
 }
 
 export interface SettingsResponse extends Partial<Settings> {
@@ -1316,4 +1325,30 @@ export interface SystemHealth {
   recent_errors: EventRecord[];
   websocket_clients: number;
   subscriptions: string[];
+}
+
+/** Équipements présentés aux assistants vocaux par le pont Matter. */
+export interface MatterSettings {
+  /** Interrupteurs « Mode présent », « Mode absent », « Mode vacances ». */
+  expose_house_modes: boolean;
+  devices: Uuid[];
+}
+
+export interface MatterBridgeReport {
+  version: string;
+  commissioned: boolean;
+  /** Présents tant que le pont accepte un nouvel appairage. */
+  pairing: { qr: string; manual: string } | null;
+  fabrics: { vendor_id: number; label: string }[];
+  endpoints: number;
+}
+
+export interface MatterStatus {
+  /** Jeton du pont défini côté serveur (MATTER_BRIDGE_TOKEN). */
+  configured: boolean;
+  online: boolean;
+  last_seen: string | null;
+  report: MatterBridgeReport | null;
+  ecosystems: string[];
+  qr_svg: string | null;
 }

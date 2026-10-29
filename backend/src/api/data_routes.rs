@@ -22,7 +22,7 @@ use crate::{
     comfort::{self, ComfortReport, insights::ComfortInsights},
     devices::{
         self, CommandRecord, DeviceCommand, DeviceStateView,
-        shutter::{ShutterCapabilities, ShutterConfig},
+        shutter::{ShutterCapabilities, ShutterCommand, ShutterConfig},
         switch::{self, SwitchConfig},
     },
     energy,
@@ -535,6 +535,34 @@ pub async fn send_command(
         )
         .await?;
     Ok((StatusCode::ACCEPTED, Json(record)))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ShutterGroupInput {
+    pub command: ShutterCommand,
+    #[serde(default)]
+    pub value: Option<f64>,
+    /// Volets visés (absent : tous les volets activés).
+    #[serde(default)]
+    pub device_ids: Option<Vec<Uuid>>,
+}
+
+pub async fn send_shutter_group_command(
+    State(state): State<AppState>,
+    Admin(user): Admin,
+    ApiJson(input): ApiJson<ShutterGroupInput>,
+) -> AppResult<(StatusCode, Json<Value>)> {
+    let results = state
+        .devices
+        .send_shutter_group(
+            &state,
+            input.command,
+            input.value,
+            input.device_ids.as_deref(),
+            &format!("user:{}", user.username),
+        )
+        .await?;
+    Ok((StatusCode::ACCEPTED, Json(json!({ "results": results }))))
 }
 
 pub async fn house_mode(State(state): State<AppState>, Viewer(_): Viewer) -> Json<HouseState> {

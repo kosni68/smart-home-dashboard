@@ -22,6 +22,7 @@ export const houseModeOrder: HouseMode[] = ['home', 'away', 'vacation'];
 export function describeChange(changedBy: string): string {
   if (changedBy.startsWith('user:')) return `par ${changedBy.slice(5)}`;
   if (changedBy.startsWith('automation')) return 'par un scénario';
+  if (changedBy === 'matter') return 'par commande vocale';
   return 'au démarrage';
 }
 

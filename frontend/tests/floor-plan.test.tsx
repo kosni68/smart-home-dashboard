@@ -16,6 +16,7 @@ const data: PlanData = {
   cameras: [{ id: 'cam', name: 'Entrée', enabled: true, status: { state: 'online', activity: { person: true, motion: true } } } as unknown as CameraView],
   comfort: { temperature_min: 22, temperature_max: 24, humidity_min: 35, humidity_max: 60, night_start: '20:00', night_end: '07:00' },
   unit: 'celsius',
+  commandsEnabled: true,
 };
 
 const plan: FloorPlan = {

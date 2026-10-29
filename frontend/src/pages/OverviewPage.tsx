@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { BellRing, Check, CloudSun, Cpu, Flower2, LayoutGrid, ListChecks, Map as MapIcon, MonitorPlay, Moon, Plug, RefreshCw, RotateCcw, Thermometer, Video, Wind, Zap } from 'lucide-react';
+import { BellRing, Blinds, Check, CloudSun, Cpu, Flower2, LayoutGrid, ListChecks, Map as MapIcon, MonitorPlay, Moon, Plug, RefreshCw, RotateCcw, Thermometer, Video, Wind, Zap } from 'lucide-react';
 import { Link } from 'react-router';
 import { api, keys } from '@/api/endpoints';
 import { PageHeader } from '@/components/PageHeader';
@@ -12,11 +12,13 @@ import { CameraPlayer } from '@/features/cameras/CameraPlayer';
 import { PollenNow } from '@/features/allergies/Pollen';
 import { ComfortInsightsPanel } from '@/features/comfort/ComfortInsights';
 import { VentilationAdvice } from '@/features/comfort/VentilationAdvice';
+import { ShutterGroupControls, ShutterRow } from '@/features/devices/ShutterControls';
 import { SwitchRow } from '@/features/devices/SwitchControls';
 import { OverviewGrid } from '@/features/overview/OverviewGrid';
 import { defaultOverviewLayout, loadOverviewLayout, saveOverviewLayout, type OverviewLayout, type WidgetId } from '@/features/overview/layout';
 import { PlanCanvas, usePlanData } from '@/features/plan/FloorPlan';
 import { SensorCard } from '@/features/sensors/SensorCard';
+import { useAuth } from '@/hooks/useAuth';
 import { useNow } from '@/hooks/useNow';
 import { cn } from '@/lib/cn';
 import { formatAgo, formatDateTime, formatNumber, formatTemperature, freshnessOf, liveHealth } from '@/lib/format';
@@ -122,7 +124,9 @@ function OverviewContent({
   onLayoutChange: (layout: OverviewLayout) => void;
 }) {
   const now = useNow();
+  const { isAdmin } = useAuth();
   const extremes = useQuery({ queryKey: keys.extremes('temperature'), queryFn: () => api.extremes('temperature'), staleTime: 60_000, refetchInterval: 300_000 });
+  const shutters = useQuery({ queryKey: keys.shutters, queryFn: api.shutters, staleTime: 30_000 });
   const switches = useQuery({ queryKey: keys.switches, queryFn: api.switches, staleTime: 30_000 });
   const plans = useQuery({ queryKey: keys.floorPlans, queryFn: api.floorPlans, staleTime: 300_000 });
   const plan = plans.data?.find((p) => p.image_type);
@@ -386,6 +390,32 @@ function OverviewContent({
         </CardBody>
       </Card>
     ),
+
+    shutters:
+      shutters.data && shutters.data.length > 0 ? (
+        <Card>
+          <CardHeader
+            title="Volets roulants"
+            icon={<Blinds className="size-4" aria-hidden />}
+            actions={<Link to="/shutters" className="text-sm text-accent hover:underline">Détails →</Link>}
+          />
+          <CardBody>
+            <ul className="flex flex-col divide-y divide-line">
+              {isAdmin && shutters.data.length > 1 && (
+                <li className="flex items-center gap-3 py-2">
+                  <span className="text-sm font-medium text-ink">Tous les volets</span>
+                  <div className="ml-auto">
+                    <ShutterGroupControls shutters={shutters.data} scope="tous les volets" commandsEnabled={commandsEnabled} compact />
+                  </div>
+                </li>
+              )}
+              {shutters.data.map((s) => (
+                <ShutterRow key={s.id} shutter={s} commandsEnabled={commandsEnabled} />
+              ))}
+            </ul>
+          </CardBody>
+        </Card>
+      ) : null,
 
     switches:
       switches.data && switches.data.length > 0 ? (
