@@ -2002,12 +2002,55 @@ async fn smoke_alarms(app: &TestApp) -> Vec<alerts::Candidate> {
         gateway: app.state.cameras.gateway(),
         new_mqtt_drops: 0,
         active_keys: Default::default(),
+        windows: Default::default(),
     };
     let rules = alerts::list_rules(&app.state.db).await.unwrap();
     alerts::evaluate(&rules, &snapshot)
         .into_iter()
         .filter(|c| c.kind == "smoke_alarm")
         .collect()
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn window_open_rule_is_installed_and_validated(pool: PgPool) {
+    let app = setup(pool).await;
+    let admin = app.admin().await;
+    // Règle installée par la migration, active d'office, avec rappel.
+    let (_, rules, _) = app.call(Method::GET, "/api/alert-rules", Some(&admin), None).await;
+    let rule = rules
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["kind"] == "window_open")
+        .expect("règle de fenêtre ouverte par défaut");
+    assert_eq!(rule["enabled"], true);
+    assert_eq!(rule["threshold"], 1.0);
+    assert_eq!(rule["renotify_after_seconds"], 600);
+
+    let input = |threshold: f64| json!({"name": "Chambre aérée", "kind": "window_open", "threshold": threshold, "renotify_after_seconds": 900});
+    let (s, body, _) = app
+        .call(Method::POST, "/api/alert-rules", Some(&admin), Some(input(0.6)))
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{body}");
+    let (s, body, _) = app
+        .call(Method::POST, "/api/alert-rules", Some(&admin), Some(input(10.0)))
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["error"]["fields"][0]["field"], "threshold");
+
+    // Utilisable comme déclencheur de scénario.
+    let (_, valid, _) = app
+        .call(
+            Method::POST,
+            "/api/automations/validate",
+            Some(&admin),
+            Some(json!({"name": "Fenêtre", "definition": {
+                "trigger": {"type": "alert", "kind": "window_open"},
+                "actions": [{"type": "log_event", "message": "Fenêtre ouverte"}]
+            }})),
+        )
+        .await;
+    assert_eq!(valid["valid"], true, "{valid}");
 }
 
 #[sqlx::test(migrations = "./migrations")]

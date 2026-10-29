@@ -1,3 +1,4 @@
+import { alertKindLabels } from '@/features/alerts/kinds';
 import { cameraEventLabels } from '@/features/cameras/Detection';
 import { houseModes } from '@/features/house/HouseMode';
 import { kindLabel } from '@/lib/format';
@@ -48,7 +49,7 @@ export function describeTrigger(t: Trigger, devices: Device[], cameras: CameraVi
     case 'sun':
       return `${describeSun(t.event, t.offset_minutes)}${t.days.length ? ` (${t.days.map((d) => dayNames[d - 1]).join(', ')})` : ''}`;
     case 'alert':
-      return `Nouvelle alerte${t.kind ? ` (${t.kind})` : ''}`;
+      return `Nouvelle alerte${t.kind ? ` « ${alertKindLabels[t.kind]} »` : ''}`;
     case 'house_mode':
       return t.mode ? `Passage en mode « ${houseModes[t.mode].label} »` : 'Changement de mode de la maison';
   }
