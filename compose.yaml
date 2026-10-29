@@ -1,11 +1,14 @@
 # Smart Home Dashboard — déploiement Docker Compose.
 # Le broker MQTT et les caméras restent EXTERNES (réseau local) : aucun broker
-# supplémentaire n'est installé et le mode réseau hôte n'est pas utilisé.
+# supplémentaire n'est installé. Seul le pont Matter (optionnel) utilise le
+# réseau hôte, indispensable à la découverte des assistants vocaux.
 #
 # Ports publiés sur l'hôte :
 #   - HTTP_PORT (8080/tcp)   interface web + API + flux vidéo relayés
 #   - WEBRTC_PORT (8189/udp et 8189/tcp)  transport média WebRTC
 #   - HTTPS_PORT (443/tcp)   interface en HTTPS (profil « https », optionnel)
+#   - MATTER_PORT (5540/udp) et mDNS (5353/udp)  pont Matter (profil « matter »,
+#     optionnel, réseau hôte)
 
 name: smart-home-dashboard
 
@@ -57,6 +60,8 @@ services:
       SESSION_TTL_HOURS: ${SESSION_TTL_HOURS:-720}
       LOG_FORMAT: ${LOG_FORMAT:-json}
       RUST_LOG: ${RUST_LOG:-info,sqlx=warn,rumqttc=warn}
+      # Jeton du pont Matter (profil « matter ») : vide = routes du pont désactivées.
+      MATTER_BRIDGE_TOKEN: ${MATTER_BRIDGE_TOKEN:-}
       TZ: ${TZ:-Europe/Paris}
     # « internal » : base de données ; « lan » : accès sortant au broker MQTT
     # du réseau local et au fournisseur météo.
@@ -131,6 +136,33 @@ services:
     # « lan » : port publié et accès à nginx (port interne 8081).
     networks: [lan]
 
+  # Commande vocale optionnelle : activée par COMPOSE_PROFILES=matter dans .env.
+  # Présente les équipements choisis dans Configuration › Commande vocale aux
+  # assistants du réseau local (Alexa, Google Home, Apple Maison) via Matter.
+  # Réseau hôte obligatoire (Linux) : découverte mDNS et port Matter sur le
+  # réseau local. Le pont joint le tableau de bord par son port HTTP publié et
+  # s'authentifie avec MATTER_BRIDGE_TOKEN (routes /api/bridge/* uniquement).
+  matter-bridge:
+    <<: *restart
+    build: ./matter-bridge
+    image: smart-home-dashboard/matter-bridge:${APP_VERSION:-latest}
+    profiles: [matter]
+    depends_on:
+      frontend:
+        condition: service_healthy
+    network_mode: host
+    environment:
+      MATTER_BRIDGE_TOKEN: ${MATTER_BRIDGE_TOKEN:-}
+      BACKEND_URL: ${MATTER_BACKEND_URL:-http://127.0.0.1:${HTTP_PORT:-8080}}
+      MATTER_PORT: ${MATTER_PORT:-5540}
+      MATTER_BRIDGE_NAME: ${MATTER_BRIDGE_NAME:-Smart Home Dashboard}
+      TZ: ${TZ:-Europe/Paris}
+    volumes:
+      # Associations aux assistants : les perdre impose de tout réassocier.
+      - matter-data:/data
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
 networks:
   # Réseau sans accès extérieur : PostgreSQL n'est joignable que des conteneurs.
   internal:
@@ -143,3 +175,4 @@ volumes:
   recordings:
   caddy-data:
   caddy-config:
+  matter-data:

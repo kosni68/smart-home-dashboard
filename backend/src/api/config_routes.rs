@@ -23,6 +23,7 @@ use crate::{
     energy,
     error::{ApiJson, ApiPath, ApiQuery, AppError, AppResult},
     events::{Category, NewEvent, Severity},
+    matter,
     mqtt::{self, MqttStatus, PASSWORD_SECRET_KEY, PasswordSource, diagnostics::DiagnosticsSnapshot},
     netguard::parse_stream_url,
     push,
@@ -498,6 +499,11 @@ pub async fn put_settings(
                     .map_err(|e| AppError::BadRequest(format!("paramètres push invalides : {e}")))?;
                 check_push_server(&state, &p).await?;
             }
+        }
+        Section::Matter => {
+            let parsed: matter::MatterSettings = serde_json::from_value(value.clone())
+                .map_err(|e| AppError::BadRequest(format!("paramètres Matter invalides : {e}")))?;
+            matter::check_devices(&state, &parsed).await?;
         }
         _ => {}
     }

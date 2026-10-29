@@ -20,6 +20,8 @@ backend/target/
 node_modules/
 frontend/dist/
 frontend/coverage/
+matter-bridge/dist/
+matter-bridge/.matter/
 *.tsbuildinfo
 
 # --- Divers ---
