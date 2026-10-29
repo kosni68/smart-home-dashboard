@@ -26,6 +26,7 @@ docker run --rm --network shd-test-net \
 - `cargo test --lib` exécute uniquement les tests unitaires (aucune base requise).
 - Les requêtes SQL sont vérifiées à l'exécution (pas de macros `query!`) : aucune base n'est nécessaire pour compiler.
 - Nouvelle migration : ajouter `backend/migrations/AAAAMMJJHHMMSS_description.sql`. Ne jamais modifier une migration déjà appliquée.
+- Nouvelle donnée de configuration (colonne d'une caméra, d'un équipement, nouvelle table de réglages…) : la reporter dans l'export et l'import (`backend/src/config_transfer.rs` : structure `…Entry`, export, `INSERT … ON CONFLICT`), sans quoi elle serait perdue lors d'un import. Les sections de `settings` sont prises en compte automatiquement.
 
 Lancer le backend hors Docker (avec la base du compose exposée temporairement, ou une base locale) :
 
@@ -36,6 +37,8 @@ DATABASE_URL=postgres://... APP_SECRET_KEY=$(openssl rand -hex 32) BIND_ADDR=127
 ```
 
 Sous-commandes du binaire : `healthcheck` (utilisé par Docker) et `migrate`.
+
+Détection de mouvement par analyse de l'image : le backend lance `ffmpeg` (FFmpeg minimal compilé dans l'image Docker). Hors Docker, il doit être dans le `PATH` ou désigné par `FFMPEG_PATH`, et le serveur RTSP interne de MediaMTX joignable à `MEDIAMTX_RTSP_URL` (défaut `rtsp://mediamtx:8554`).
 
 ## Frontend
 
@@ -84,6 +87,7 @@ MATTER_BRIDGE_TOKEN=... BACKEND_URL=http://localhost:8080 npm start
 | `backend/src/auth.rs`, `totp.rs` | Comptes, sessions, double authentification |
 | `backend/src/api` | Routes HTTP et WebSocket |
 | `backend/src/matter.rs` | Pont Matter : jeton, équipements exposés, compte rendu d'état |
+| `backend/src/config_transfer.rs` | Export et import de la configuration (fichier JSON, secrets chiffrés par phrase de passe) |
 | `matter-bridge/src` | Service du pont Matter (Node.js, matter.js) |
 | `frontend/src/pages` | Une page par rubrique de navigation |
 | `frontend/src/features` | Composants métier (lecteur vidéo, graphiques, formulaires) |

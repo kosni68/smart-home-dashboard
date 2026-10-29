@@ -555,7 +555,7 @@ export interface CameraStatus {
   message: string | null;
   /** Fin prévue de l'enregistrement en cours. */
   recording_until?: IsoDate | null;
-  /** Détection ONVIF (absente si désactivée). */
+  /** Détection ONVIF ou par analyse de l'image (absente si désactivée). */
   activity?: CameraActivity | null;
 }
 
@@ -587,6 +587,10 @@ export interface CameraView {
   sub_path_name: string | null;
   onvif_enabled: boolean;
   onvif_port: number;
+  /** Détection de mouvement par analyse de l'image (caméras sans ONVIF). */
+  motion_detection: boolean;
+  /** Sensibilité de 1 à 100. */
+  motion_sensitivity: number;
   stream_url?: string;
   substream_url?: string | null;
   has_credentials?: boolean;
@@ -607,6 +611,8 @@ export interface CameraInput {
   always_on: boolean;
   onvif_enabled: boolean;
   onvif_port: number;
+  motion_detection: boolean;
+  motion_sensitivity: number;
   username?: string | null;
   password?: string | null;
   clear_credentials?: boolean;
@@ -1402,4 +1408,48 @@ export interface MatterStatus {
   report: MatterBridgeReport | null;
   ecosystems: string[];
   qr_svg: string | null;
+}
+
+/** Fichier de configuration exporté (format `smart-home-dashboard/config`). */
+export interface ConfigFile {
+  format: string;
+  version: number;
+  exported_at?: string;
+  app_version?: string;
+  secrets?: unknown;
+  [section: string]: unknown;
+}
+
+export type ConfigSection = 'settings' | 'rooms' | 'devices' | 'cameras' | 'alert_rules' | 'automations' | 'floor_plans' | 'discovery_ignored';
+
+/** replace : les éléments absents du fichier sont supprimés ; merge : ajout et mise à jour seulement. */
+export type ImportMode = 'replace' | 'merge';
+
+export interface ConfigImportRequest {
+  file: ConfigFile;
+  mode: ImportMode;
+  sections?: ConfigSection[];
+  passphrase?: string;
+  dry_run: boolean;
+}
+
+export interface ConfigSectionReport {
+  created: number;
+  updated: number;
+  deleted: number;
+  deleted_names: string[];
+}
+
+export interface ConfigImportReport {
+  dry_run: boolean;
+  mode: ImportMode;
+  exported_at: string | null;
+  app_version: string | null;
+  /** Sections présentes dans le fichier. */
+  available: ConfigSection[];
+  sections: Partial<Record<ConfigSection, ConfigSectionReport>>;
+  settings_sections: string[];
+  /** none : aucun secret ; locked : phrase de passe non fournie ; unlocked : déchiffrés. */
+  secrets: 'none' | 'locked' | 'unlocked';
+  warnings: string[];
 }
