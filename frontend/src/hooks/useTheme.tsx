@@ -3,7 +3,21 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState, t
 export type ThemePreference = 'system' | 'light' | 'dark';
 const STORAGE_KEY = 'shd-theme';
 
-export type ThemeStyle = 'classic' | 'geek' | 'futuristic' | 'military' | 'space' | 'cyberpunk' | 'steampunk';
+export type ThemeStyle =
+  | 'classic'
+  | 'geek'
+  | 'futuristic'
+  | 'military'
+  | 'space'
+  | 'cyberpunk'
+  | 'steampunk'
+  | 'brutal'
+  | 'glass'
+  | 'synthwave'
+  | 'pixel'
+  | 'nature'
+  | 'sketch'
+  | 'contrast';
 const STYLE_KEY = 'shd-style';
 
 /** Styles d'affichage, définis dans styles/index.css. `scheme` : mode imposé par le style. */
@@ -15,6 +29,13 @@ export const themeStyles: readonly { id: ThemeStyle; label: string; description:
   { id: 'space', label: 'Spatial', description: 'Ciel étoilé et halo de nébuleuse.', scheme: 'dark' },
   { id: 'cyberpunk', label: 'Cyberpunk', description: 'Jaune électrique, glitch et coins biseautés.', scheme: 'dark' },
   { id: 'steampunk', label: 'Steampunk', description: 'Laiton, parchemin et cadres gravés.' },
+  { id: 'brutal', label: 'Néo-brutal', description: 'Aplats vifs, bordures épaisses et ombres franches.' },
+  { id: 'glass', label: 'Verre', description: 'Aurore boréale derrière des panneaux dépolis.', scheme: 'dark' },
+  { id: 'synthwave', label: 'Synthwave', description: 'Soleil couchant néon, magenta et violet.', scheme: 'dark' },
+  { id: 'pixel', label: 'Pixel', description: 'Police 8 bits, cadres crénelés et étoiles carrées.', scheme: 'dark' },
+  { id: 'nature', label: 'Nature', description: 'Sauge, lin et cartes en forme de feuille.' },
+  { id: 'sketch', label: 'Croquis', description: 'Cahier quadrillé ou ardoise, trait à main levée.' },
+  { id: 'contrast', label: 'Contraste élevé', description: 'Noir et blanc francs, police très lisible.' },
 ];
 
 function readPreference(): ThemePreference {

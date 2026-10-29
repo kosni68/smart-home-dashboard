@@ -120,9 +120,10 @@
 }
 
 /* Les autres styles suivent. Ceux qui n'existent qu'en sombre (Geek, Futuriste,
-   Spatial, Cyberpunk) reçoivent toujours data-theme='dark' : statuts et séries
-   des graphiques viennent alors du bloc sombre ci-dessus. Contrastes vérifiés :
-   au moins 4,5:1 pour les textes, les liens et le texte des boutons. */
+   Spatial, Cyberpunk, Verre, Synthwave, Pixel) reçoivent toujours
+   data-theme='dark' : statuts et séries des graphiques viennent alors du bloc
+   sombre ci-dessus. Contrastes vérifiés : au moins 4,5:1 pour les textes, les
+   liens et le texte des boutons. */
 
 /* Geek : terminal à phosphore vert, chasse fixe, lignes de balayage. */
 [data-style='geek'] {
@@ -383,6 +384,348 @@
     radial-gradient(ellipse at center, transparent 40%, rgba(0, 0, 0, 0.45) 100%);
 }
 
+/* Néo-brutal : aplats vifs, bordures épaisses et ombres décalées sans flou.
+   Clair « affiche » ou sombre « nuit ». */
+[data-style='brutal'] {
+  --page: #f5efe0;
+  --surface: #ffffff;
+  --surface-2: #fff2b8;
+  --ink: #111111;
+  --ink-2: #2f2f2f;
+  --muted: #555555;
+  --line: #111111;
+  --line-strong: #111111;
+  --accent: #2f4bff;
+  --accent-ink: #1a2fc0;
+  --accent-soft: #ffe066;
+  --on-accent: #ffffff;
+  --grid: #e3dccb;
+  --body-font: 'Space Grotesk', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --display-font: var(--body-font);
+  --font-mono: 'JetBrains Mono', ui-monospace, Consolas, monospace;
+  --display-case: none;
+  --display-tracking: -0.01em;
+  --title-tracking: -0.03em;
+  --display-shadow: none;
+  --radius-md: 0.25rem;
+  --radius-lg: 0.375rem;
+  --radius-xl: 0.5rem;
+  --radius-2xl: 0.625rem;
+  --card-shadow: 0 0 0 1px var(--ink), 5px 5px 0 var(--ink);
+  --card-decor: none;
+  --card-clip: none;
+  --accent-glow: 2px 2px 0 var(--ink);
+  --backdrop: radial-gradient(color-mix(in srgb, var(--ink) 16%, transparent) 1px, transparent 1.6px) 0 0 / 22px 22px;
+}
+[data-style='brutal'][data-theme='dark'] {
+  --page: #121212;
+  --surface: #1d1d1d;
+  --surface-2: #2b2a1d;
+  --ink: #f6f3ea;
+  --ink-2: #d8d4c8;
+  --muted: #aaa69a;
+  --line: #f6f3ea;
+  --line-strong: #f6f3ea;
+  --accent: #8c9bff;
+  --accent-ink: #bcc5ff;
+  --accent-soft: #3b3410;
+  --on-accent: #0d0d1a;
+  --grid: #2e2e2e;
+  --card-shadow: 0 0 0 1px var(--ink), 5px 5px 0 var(--accent);
+}
+
+/* Verre : aurore boréale derrière des panneaux de verre dépoli (flou plus bas). */
+[data-style='glass'] {
+  --page: #060a18;
+  --surface: rgba(24, 32, 62, 0.78);
+  --surface-2: rgba(255, 255, 255, 0.08);
+  --ink: #f1f4ff;
+  --ink-2: #c4cbe8;
+  --muted: #98a1c8;
+  --line: rgba(255, 255, 255, 0.12);
+  --line-strong: rgba(255, 255, 255, 0.24);
+  --accent: #6ff0c4;
+  --accent-ink: #b0f7de;
+  --accent-soft: rgba(111, 240, 196, 0.14);
+  --on-accent: #032219;
+  --grid: rgba(255, 255, 255, 0.08);
+  --body-font: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', sans-serif;
+  --display-font: var(--body-font);
+  --font-mono: 'JetBrains Mono', ui-monospace, Consolas, monospace;
+  --display-case: none;
+  --display-tracking: 0.01em;
+  --title-tracking: -0.01em;
+  --display-shadow: 0 0 24px rgba(111, 240, 196, 0.25);
+  --radius-md: 0.625rem;
+  --radius-lg: 0.875rem;
+  --radius-xl: 1.125rem;
+  --radius-2xl: 1.5rem;
+  --card-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 16px 40px -20px rgba(0, 0, 0, 0.8);
+  --card-decor: linear-gradient(135deg, rgba(255, 255, 255, 0.07), transparent 45%);
+  --card-clip: none;
+  --accent-glow: 0 0 18px -4px rgba(111, 240, 196, 0.6);
+  --backdrop:
+    radial-gradient(ellipse 60% 40% at 10% 0%, rgba(64, 224, 170, 0.26), transparent 70%),
+    radial-gradient(ellipse 55% 45% at 90% 5%, rgba(140, 90, 255, 0.28), transparent 70%),
+    radial-gradient(ellipse 70% 40% at 50% 100%, rgba(40, 120, 255, 0.18), transparent 70%);
+}
+
+/* Synthwave : soleil couchant rayé posé sur l'horizon d'une grille néon, en bas
+   de page. Le soleil est découpé en disque par un calque couleur de page percé
+   d'un cercle ; le sol, au-dessus, en masque le bas. */
+[data-style='synthwave'] {
+  --page: #13061f;
+  --surface: #1d0b31;
+  --surface-2: #2a1146;
+  --ink: #fdeeff;
+  --ink-2: #dcbcef;
+  --muted: #b391cc;
+  --line: #3a1a5c;
+  --line-strong: #582b84;
+  --accent: #ff52d9;
+  --accent-ink: #ff9fea;
+  --accent-soft: #3e0f43;
+  --on-accent: #1a0018;
+  --grid: #2f1549;
+  --body-font: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', sans-serif;
+  --display-font: 'Audiowide', var(--body-font);
+  --font-mono: 'JetBrains Mono', ui-monospace, Consolas, monospace;
+  --display-case: uppercase;
+  --display-tracking: 0.05em;
+  --title-tracking: 0.08em;
+  --display-shadow: 0 0 12px rgba(255, 82, 217, 0.55);
+  --radius-md: 3px;
+  --radius-lg: 4px;
+  --radius-xl: 6px;
+  --radius-2xl: 8px;
+  --card-shadow: 0 20px 40px -24px rgba(255, 82, 217, 0.5);
+  --card-decor: linear-gradient(90deg, #ffd166, #ff52d9 50%, #4fd5ff) top / 100% 2px no-repeat;
+  --card-clip: none;
+  --accent-glow: 0 0 16px -2px rgba(255, 82, 217, 0.65);
+  --backdrop:
+    linear-gradient(to bottom, rgba(110, 30, 170, 0.28), transparent 420px),
+    radial-gradient(closest-side, rgba(255, 82, 217, 0.22), transparent) right -20px bottom 40px / 560px 560px no-repeat,
+    linear-gradient(var(--page), transparent) left bottom / 100% 280px no-repeat,
+    repeating-linear-gradient(to bottom, rgba(255, 82, 217, 0.22) 0 1px, transparent 1px 36px) left bottom / 100% 280px no-repeat,
+    repeating-linear-gradient(90deg, rgba(255, 82, 217, 0.22) 0 1px, transparent 1px 64px) left bottom / 100% 280px no-repeat,
+    linear-gradient(var(--page), var(--page)) left bottom / 100% 280px no-repeat,
+    repeating-linear-gradient(to bottom, transparent 0 14px, var(--page) 14px 19px) right 140px bottom 280px / 240px 110px no-repeat,
+    radial-gradient(closest-side, transparent calc(100% - 1px), var(--page) 100%) right 140px bottom 200px / 240px 240px no-repeat,
+    linear-gradient(#ffd166, #ff8a5c 45%, #ff52d9) right 140px bottom 200px / 240px 240px no-repeat;
+}
+
+/* Pixel : police 8 bits, cadres crénelés (ombres pleines décalées sur les quatre
+   côtés, qui laissent les coins vides) et étoiles carrées. */
+[data-style='pixel'] {
+  --page: #14152b;
+  --surface: #1f2142;
+  --surface-2: #2a2d57;
+  --ink: #f4f4f4;
+  --ink-2: #c9cbec;
+  --muted: #a0a3d0;
+  --line: #34386e;
+  --line-strong: #4c5296;
+  --accent: #ffcd75;
+  --accent-ink: #ffe2ad;
+  --accent-soft: #3d3423;
+  --on-accent: #1a1c2c;
+  --grid: #2c2f5c;
+  --body-font: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', sans-serif;
+  --display-font: 'Silkscreen', var(--body-font);
+  --font-mono: 'JetBrains Mono', ui-monospace, Consolas, monospace;
+  --display-case: none;
+  --display-tracking: 0.02em;
+  --title-tracking: 0.04em;
+  --display-shadow: 2px 2px 0 rgba(0, 0, 0, 0.55);
+  --radius-md: 0;
+  --radius-lg: 0;
+  --radius-xl: 0;
+  --radius-2xl: 0;
+  --card-shadow:
+    0 -3px 0 var(--line-strong), 0 3px 0 var(--line-strong), -3px 0 0 var(--line-strong), 3px 0 0 var(--line-strong),
+    7px 7px 0 rgba(0, 0, 0, 0.45);
+  --card-decor: none;
+  --card-clip: none;
+  --accent-glow: 0 -2px 0 var(--accent), 0 2px 0 var(--accent), -2px 0 0 var(--accent), 2px 0 0 var(--accent);
+  --backdrop:
+    conic-gradient(at 2px 2px, transparent 75%, rgba(255, 255, 255, 0.75) 0) 13px 29px / 140px 140px,
+    conic-gradient(at 2px 2px, transparent 75%, rgba(255, 205, 117, 0.6) 0) 91px 7px / 190px 190px,
+    conic-gradient(at 4px 4px, transparent 75%, rgba(255, 255, 255, 0.45) 0) 47px 113px / 260px 260px,
+    linear-gradient(to bottom, #1d1f40, transparent 400px);
+}
+
+/* Nature : sauge, lin et cartes en forme de feuille, titres à empattements doux.
+   Clair « lin » ou sombre « sous-bois ». */
+[data-style='nature'] {
+  --page: #edf0e5;
+  --surface: #fbfbf5;
+  --surface-2: #e8ecdd;
+  --ink: #1c2a20;
+  --ink-2: #435247;
+  --muted: #5d6b60;
+  --line: #d6dbc9;
+  --line-strong: #b5bea6;
+  --accent: #2f6b4f;
+  --accent-ink: #22523c;
+  --accent-soft: #dcebe1;
+  --on-accent: #ffffff;
+  --grid: #d6dbc9;
+  --body-font: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', sans-serif;
+  --display-font: 'Fraunces', Georgia, serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --display-case: none;
+  --display-tracking: normal;
+  --title-tracking: -0.015em;
+  --display-shadow: none;
+  --radius-md: 0.625rem;
+  --radius-lg: 0.875rem;
+  --radius-xl: 1.25rem;
+  --radius-2xl: 1.75rem 0.75rem;
+  --card-shadow: 0 1px 2px rgba(40, 60, 30, 0.05), 0 10px 28px -16px rgba(40, 60, 30, 0.22);
+  --card-decor: none;
+  --card-clip: none;
+  --accent-glow: none;
+  --backdrop:
+    radial-gradient(ellipse 55% 35% at 0% 0%, rgba(110, 150, 100, 0.2), transparent 70%),
+    radial-gradient(ellipse 45% 35% at 100% 100%, rgba(196, 120, 80, 0.12), transparent 70%);
+}
+[data-style='nature'][data-theme='dark'] {
+  --page: #0f1511;
+  --surface: #171f19;
+  --surface-2: #202a22;
+  --ink: #e5ede5;
+  --ink-2: #bacab9;
+  --muted: #8ea08f;
+  --line: #253128;
+  --line-strong: #344437;
+  --accent: #7cc39b;
+  --accent-ink: #b0dfc3;
+  --accent-soft: #1b3326;
+  --on-accent: #0b1a12;
+  --grid: #222e25;
+  --card-shadow: 0 10px 28px -16px rgba(0, 0, 0, 0.6);
+  --backdrop:
+    radial-gradient(ellipse 55% 35% at 0% 0%, rgba(90, 150, 100, 0.12), transparent 70%),
+    radial-gradient(ellipse 45% 35% at 100% 100%, rgba(196, 120, 80, 0.07), transparent 70%);
+}
+
+/* Croquis : écriture manuscrite, cadres irréguliers (rayons elliptiques inégaux)
+   et trait doublé. Clair « cahier » quadrillé ou sombre « ardoise ». */
+[data-style='sketch'] {
+  --page: #fbfaf3;
+  --surface: #fffef9;
+  --surface-2: #f3f0e3;
+  --ink: #23262f;
+  --ink-2: #43475a;
+  --muted: #5b5f6e;
+  --line: #7a7e8a;
+  --line-strong: #3d404b;
+  --accent: #1f5fbf;
+  --accent-ink: #174a96;
+  --accent-soft: #e1eafa;
+  --on-accent: #ffffff;
+  --grid: #dde2ea;
+  --body-font: 'Kalam', 'Segoe Print', 'Comic Sans MS', cursive;
+  --display-font: var(--body-font);
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --display-case: none;
+  --display-tracking: 0.01em;
+  --title-tracking: 0.02em;
+  --display-shadow: none;
+  --radius-md: 12px 3px 10px 3px / 3px 10px 3px 12px;
+  --radius-lg: 18px 4px 15px 4px / 4px 15px 4px 18px;
+  --radius-xl: 120px 10px 110px 10px / 10px 110px 10px 120px;
+  --radius-2xl: 255px 15px 225px 15px / 15px 225px 15px 255px;
+  --card-shadow: 2px 3px 0 -1px var(--line-strong);
+  --card-decor: linear-gradient(rgba(255, 214, 102, 0.6), rgba(255, 214, 102, 0.6)) top center / 72px 12px no-repeat;
+  --card-clip: none;
+  --accent-glow: 1px 2px 0 var(--accent-ink);
+  --backdrop:
+    linear-gradient(rgba(70, 120, 200, 0.13) 1px, transparent 1px) 0 0 / 24px 24px,
+    linear-gradient(90deg, rgba(70, 120, 200, 0.13) 1px, transparent 1px) 0 0 / 24px 24px;
+}
+[data-style='sketch'][data-theme='dark'] {
+  --page: #1e2925;
+  --surface: #25322d;
+  --surface-2: #2d3c36;
+  --ink: #f2f2e9;
+  --ink-2: #d2d5ca;
+  --muted: #a9aea0;
+  --line: #78807a;
+  --line-strong: #c6cbc0;
+  --accent: #ffd96b;
+  --accent-ink: #ffe9a8;
+  --accent-soft: #3b3d2b;
+  --on-accent: #1e2925;
+  --grid: #33433c;
+  --display-shadow: 0 0 1px rgba(242, 242, 233, 0.5);
+  --card-shadow: 2px 3px 0 -1px rgba(242, 242, 233, 0.35);
+  --card-decor: none;
+  --accent-glow: none;
+  --backdrop:
+    radial-gradient(ellipse 60% 40% at 25% 10%, rgba(255, 255, 255, 0.05), transparent 70%),
+    radial-gradient(ellipse 50% 35% at 80% 60%, rgba(255, 255, 255, 0.035), transparent 70%);
+}
+
+/* Contraste élevé : noir et blanc francs, bordures marquées, statuts assombris
+   (ou éclaircis en sombre) et police conçue pour la basse vision. */
+[data-style='contrast'] {
+  --page: #ffffff;
+  --surface: #ffffff;
+  --surface-2: #ebebeb;
+  --ink: #000000;
+  --ink-2: #1a1a1a;
+  --muted: #3d3d3d;
+  --line: #000000;
+  --line-strong: #000000;
+  --accent: #0037a8;
+  --accent-ink: #00256f;
+  --accent-soft: #dce6ff;
+  --on-accent: #ffffff;
+  --good: #006e00;
+  --warning: #8f5f00;
+  --serious: #b23c00;
+  --critical: #b3001b;
+  --grid: #b3b3b3;
+  --axis: #000000;
+  --body-font: 'Atkinson Hyperlegible', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --display-font: var(--body-font);
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --display-case: none;
+  --display-tracking: normal;
+  --title-tracking: -0.01em;
+  --display-shadow: none;
+  --radius-md: 0.25rem;
+  --radius-lg: 0.375rem;
+  --radius-xl: 0.5rem;
+  --radius-2xl: 0.5rem;
+  --card-shadow: 0 0 0 1px var(--ink);
+  --card-decor: none;
+  --card-clip: none;
+  --accent-glow: none;
+  --backdrop: none;
+}
+[data-style='contrast'][data-theme='dark'] {
+  --page: #000000;
+  --surface: #000000;
+  --surface-2: #1f1f1f;
+  --ink: #ffffff;
+  --ink-2: #f2f2f2;
+  --muted: #cccccc;
+  --line: #ffffff;
+  --line-strong: #ffffff;
+  --accent: #ffd60a;
+  --accent-ink: #ffe866;
+  --accent-soft: #332b00;
+  --on-accent: #000000;
+  --good: #3fd13f;
+  --warning: #ffc21a;
+  --serious: #ff8f5c;
+  --critical: #ff5c5c;
+  --grid: #555555;
+  --axis: #ffffff;
+}
+
 html,
 body,
 #root {
@@ -528,6 +871,25 @@ body::after {
   background-size: 100% 3px;
   background-position: bottom;
   background-repeat: no-repeat;
+}
+[data-style='glass'] .card {
+  backdrop-filter: blur(18px) saturate(150%);
+}
+[data-style='synthwave'] h1 {
+  background: linear-gradient(90deg, #ffd166, #ff52d9 55%, #4fd5ff);
+  background-clip: text;
+  color: transparent;
+  text-shadow: none;
+  filter: drop-shadow(0 0 10px rgba(255, 82, 217, 0.45));
+}
+[data-style='sketch'] h1 {
+  text-decoration: underline wavy var(--accent);
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 0.12em;
+}
+[data-style='contrast'] :focus-visible {
+  outline-width: 3px;
+  outline-offset: 3px;
 }
 
 /* Animations discrètes, désactivées si l'utilisateur le demande. */
