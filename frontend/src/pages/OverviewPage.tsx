@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { BellRing, Blinds, Check, CloudSun, Cpu, Flower2, LayoutGrid, ListChecks, Map as MapIcon, MonitorPlay, Moon, Plug, RefreshCw, RotateCcw, Thermometer, Video, Wind, Zap } from 'lucide-react';
+import { BellRing, Blinds, Check, CloudSun, Cpu, Flower2, LayoutGrid, ListChecks, Map as MapIcon, MonitorPlay, Moon, Plug, RefreshCw, RotateCcw, Thermometer, Video, Warehouse, Wind, Zap } from 'lucide-react';
 import { Link } from 'react-router';
 import { api, keys } from '@/api/endpoints';
 import { PageHeader } from '@/components/PageHeader';
@@ -13,6 +13,7 @@ import { PollenNow } from '@/features/allergies/Pollen';
 import { ComfortInsightsPanel } from '@/features/comfort/ComfortInsights';
 import { VentilationAdvice } from '@/features/comfort/VentilationAdvice';
 import { ShutterGroupControls, ShutterRow } from '@/features/devices/ShutterControls';
+import { GateRow } from '@/features/devices/GateControls';
 import { SwitchRow } from '@/features/devices/SwitchControls';
 import { OverviewGrid } from '@/features/overview/OverviewGrid';
 import { defaultOverviewLayout, loadOverviewLayout, saveOverviewLayout, type OverviewLayout, type WidgetId } from '@/features/overview/layout';
@@ -128,6 +129,7 @@ function OverviewContent({
   const extremes = useQuery({ queryKey: keys.extremes('temperature'), queryFn: () => api.extremes('temperature'), staleTime: 60_000, refetchInterval: 300_000 });
   const shutters = useQuery({ queryKey: keys.shutters, queryFn: api.shutters, staleTime: 30_000 });
   const switches = useQuery({ queryKey: keys.switches, queryFn: api.switches, staleTime: 30_000 });
+  const gates = useQuery({ queryKey: keys.gates, queryFn: api.gates, staleTime: 30_000 });
   const plans = useQuery({ queryKey: keys.floorPlans, queryFn: api.floorPlans, staleTime: 300_000 });
   const plan = plans.data?.find((p) => p.image_type);
   const healthOf = (s: Overview['sensors'][number]) =>
@@ -432,6 +434,24 @@ function OverviewContent({
             <ul className="flex flex-col divide-y divide-line">
               {switches.data.map((sw) => (
                 <SwitchRow key={sw.id} sw={sw} commandsEnabled={commandsEnabled} />
+              ))}
+            </ul>
+          </CardBody>
+        </Card>
+      ) : null,
+
+    gates:
+      gates.data && gates.data.length > 0 ? (
+        <Card>
+          <CardHeader
+            title="Garage et portail"
+            icon={<Warehouse className="size-4" aria-hidden />}
+            actions={<Link to="/gates" className="text-sm text-accent hover:underline">Détails →</Link>}
+          />
+          <CardBody>
+            <ul className="flex flex-col divide-y divide-line">
+              {gates.data.map((g) => (
+                <GateRow key={g.id} gate={g} commandsEnabled={commandsEnabled} />
               ))}
             </ul>
           </CardBody>

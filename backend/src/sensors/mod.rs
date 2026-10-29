@@ -460,7 +460,8 @@ impl SensorRegistry {
             .devices
             .iter()
             .filter(|d| {
-                d.kind != "shutter" && (d.kind == "sensor" || inner.bindings.iter().any(|b| b.device_id == d.id))
+                !matches!(d.kind.as_str(), "shutter" | "garage_door" | "gate")
+                    && (d.kind == "sensor" || inner.bindings.iter().any(|b| b.device_id == d.id))
             })
             .map(|d| build_view(&inner, d, now, self.started_at))
             .collect()

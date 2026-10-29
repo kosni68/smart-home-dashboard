@@ -17,6 +17,7 @@ export const widgetTitles = {
   energy: 'Énergie',
   shutters: 'Volets roulants',
   switches: 'Prises et interrupteurs',
+  gates: 'Garage et portail',
   events: 'Derniers événements',
 } as const;
 
@@ -59,6 +60,7 @@ export const defaultOverviewLayout: OverviewLayout = [
   { id: 'energy', size: 'third', hidden: false },
   { id: 'shutters', size: 'third', hidden: false },
   { id: 'switches', size: 'third', hidden: false },
+  { id: 'gates', size: 'third', hidden: false },
   { id: 'events', size: 'full', hidden: false },
 ];
 

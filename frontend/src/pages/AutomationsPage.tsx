@@ -239,7 +239,7 @@ function RuleDialog({ rule, devices, onClose }: { rule: AutomationRule | null; d
   });
   const def = form.definition;
   const setDef = (patch: Partial<typeof def>) => setForm({ ...form, definition: { ...def, ...patch } });
-  const sensors = devices.filter((d) => d.kind !== 'shutter');
+  const sensors = devices.filter((d) => !['shutter', 'garage_door', 'gate'].includes(d.kind));
   const commandables = devices.filter((d) => scenarioCommands[d.kind]);
   const cameras = useQuery({ queryKey: keys.cameras, queryFn: api.cameras }).data ?? [];
   const error = save.error instanceof ApiError ? save.error : null;

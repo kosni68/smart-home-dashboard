@@ -354,7 +354,7 @@ export interface Room {
   updated_at: IsoDate;
 }
 
-export type DeviceKind = 'sensor' | 'shutter' | 'switch' | 'energy_meter' | 'other';
+export type DeviceKind = 'sensor' | 'shutter' | 'switch' | 'garage_door' | 'gate' | 'energy_meter' | 'other';
 
 export interface Device {
   id: Uuid;
@@ -395,7 +395,9 @@ export interface BindingInput {
 export type ShutterCommand = 'open' | 'close' | 'stop' | 'set_position';
 /** `toggle` est résolu par le serveur en `on` ou `off` d'après l'état rapporté. */
 export type SwitchCommand = 'on' | 'off' | 'toggle';
-export type DeviceCommand = ShutterCommand | SwitchCommand;
+/** `pulse` : impulsion sur le contact sec de la motorisation ; `pedestrian` : ouverture piéton d'un portail. */
+export type GateCommand = 'open' | 'close' | 'stop' | 'pulse' | 'pedestrian';
+export type DeviceCommand = ShutterCommand | SwitchCommand | GateCommand;
 export type PhysicalState = 'open' | 'closed' | 'opening' | 'closing' | 'stopped';
 
 export interface ShutterCapabilities {
@@ -486,6 +488,47 @@ export interface SwitchView {
   name: string;
   room_id: Uuid | null;
   enabled: boolean;
+  configured: boolean;
+  has_feedback: boolean;
+  missing: string[];
+  state: DeviceStateView | null;
+  last_command: CommandRecord | null;
+  pending_command: Uuid | null;
+}
+
+// --- Portes de garage et portails ------------------------------------------
+
+export type GateKind = 'garage_door' | 'gate';
+/** `pulse` : contact sec (bouton « pas à pas ») ; `separate` : ouvrir, fermer et arrêter distincts. */
+export type GateControl = 'pulse' | 'separate';
+
+export interface GateConfig {
+  control: GateControl;
+  command_topic: string | null;
+  payloads: { pulse: string | null; open: string | null; close: string | null; stop: string | null; pedestrian: string | null };
+  /** Topic de l'ouverture piéton (à défaut : topic de commande). */
+  pedestrian_topic: string | null;
+  state_topic: string | null;
+  state_format: 'text' | 'json';
+  state_path: string | null;
+  state_values: Record<PhysicalState, string[]>;
+  confirmation_timeout_seconds: number;
+  min_command_interval_ms: number;
+  qos: number;
+  retain: boolean;
+}
+
+export interface GateView {
+  id: Uuid;
+  name: string;
+  kind: GateKind;
+  room_id: Uuid | null;
+  enabled: boolean;
+  control: GateControl;
+  /** Arrêt disponible (commandes séparées avec payload d'arrêt). */
+  can_stop: boolean;
+  /** Ouverture piéton configurée. */
+  pedestrian: boolean;
   configured: boolean;
   has_feedback: boolean;
   missing: string[];

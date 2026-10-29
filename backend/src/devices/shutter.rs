@@ -228,7 +228,7 @@ pub fn command_payload(
     Ok((topic, payload))
 }
 
-fn map_state(values: &StateValues, raw: &str) -> Option<PhysicalState> {
+pub(super) fn map_state(values: &StateValues, raw: &str) -> Option<PhysicalState> {
     let raw = raw.trim();
     let check = |list: &Vec<String>| list.iter().any(|v| v.eq_ignore_ascii_case(raw));
     if check(&values.open) {

@@ -1,4 +1,4 @@
-//! Équipements génériques (capteurs, volets, prises, compteurs...) et liaisons MQTT.
+//! Équipements génériques (capteurs, volets, portails, prises, compteurs...) et liaisons MQTT.
 //!
 //! Un équipement déclare des capacités et une configuration propres à son
 //! type. Les équipements commandables passent par [`DeviceService`], qui
@@ -6,6 +6,7 @@
 //! double, délai de confirmation) et ne considère une commande exécutée
 //! qu'après un retour d'état cohérent.
 
+pub mod gate;
 pub mod shutter;
 pub mod switch;
 
@@ -23,6 +24,7 @@ use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
 
 use self::{
+    gate::{ControlMode, GateCommand, GateConfig},
     shutter::{PhysicalState, ShutterCapabilities, ShutterCommand, ShutterConfig, ShutterReport},
     switch::{SwitchCommand, SwitchConfig},
 };
@@ -38,7 +40,15 @@ use crate::{
     state::AppState,
 };
 
-pub const DEVICE_KINDS: [&str; 5] = ["sensor", "shutter", "switch", "energy_meter", "other"];
+pub const DEVICE_KINDS: [&str; 7] = [
+    "sensor",
+    "shutter",
+    "switch",
+    "garage_door",
+    "gate",
+    "energy_meter",
+    "other",
+];
 
 #[derive(Debug, Clone, Serialize, FromRow)]
 pub struct DeviceRow {
@@ -146,6 +156,16 @@ pub fn validate_device(input: &DeviceInput) -> AppResult<()> {
             }
             Err(e) => {
                 v.add("config", format!("configuration de prise invalide : {e}"));
+            }
+        }
+    }
+    if gate::is_gate_kind(&input.kind) {
+        match serde_json::from_value::<GateConfig>(object_or_empty(input.config.clone())) {
+            Ok(cfg) => {
+                v.extend(gate::validate(&cfg));
+            }
+            Err(e) => {
+                v.add("config", format!("configuration d'ouvrant invalide : {e}"));
             }
         }
     }
@@ -400,13 +420,17 @@ pub struct CommandRecord {
     pub confirmed_at: Option<DateTime<Utc>>,
 }
 
-/// Commande d'un équipement : volet ou prise/interrupteur. Sérialisée par
-/// son seul nom (`open`, `close`, `stop`, `set_position`, `on`, `off`, `toggle`).
+/// Commande d'un équipement : volet, prise/interrupteur, porte de garage ou
+/// portail. Sérialisée par son seul nom (`open`, `close`, `stop`,
+/// `set_position`, `on`, `off`, `toggle`, `pulse`, `pedestrian`) : `open`,
+/// `close` et `stop` se lisent comme des commandes de volet et valent aussi
+/// pour les portails.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(untagged)]
 pub enum DeviceCommand {
     Shutter(ShutterCommand),
     Switch(SwitchCommand),
+    Gate(GateCommand),
 }
 
 impl DeviceCommand {
@@ -414,6 +438,7 @@ impl DeviceCommand {
         match self {
             Self::Shutter(c) => c.as_str(),
             Self::Switch(c) => c.as_str(),
+            Self::Gate(c) => c.as_str(),
         }
     }
 
@@ -421,6 +446,18 @@ impl DeviceCommand {
         match self {
             Self::Shutter(c) => c.label(),
             Self::Switch(c) => c.label(),
+            Self::Gate(c) => c.label(),
+        }
+    }
+
+    /// La commande vue par une porte de garage ou un portail.
+    pub fn as_gate(self) -> Option<GateCommand> {
+        match self {
+            Self::Gate(c) => Some(c),
+            Self::Shutter(ShutterCommand::Open) => Some(GateCommand::Open),
+            Self::Shutter(ShutterCommand::Close) => Some(GateCommand::Close),
+            Self::Shutter(ShutterCommand::Stop) => Some(GateCommand::Stop),
+            _ => None,
         }
     }
 }
@@ -434,6 +471,12 @@ impl From<ShutterCommand> for DeviceCommand {
 impl From<SwitchCommand> for DeviceCommand {
     fn from(c: SwitchCommand) -> Self {
         Self::Switch(c)
+    }
+}
+
+impl From<GateCommand> for DeviceCommand {
+    fn from(c: GateCommand) -> Self {
+        Self::Gate(c)
     }
 }
 
@@ -451,7 +494,7 @@ pub struct GroupCommandResult {
 #[derive(Debug, Clone, Serialize)]
 pub struct DeviceStateView {
     pub device_id: Uuid,
-    /// État d'un volet.
+    /// État d'un volet, d'une porte de garage ou d'un portail.
     pub state: Option<PhysicalState>,
     pub position: Option<f64>,
     /// État d'une prise ou d'un interrupteur (`true` : allumé).
@@ -467,6 +510,11 @@ enum Controller {
         config: ShutterConfig,
     },
     Switch(SwitchConfig),
+    Gate {
+        /// `garage_door` ou `gate`.
+        kind: String,
+        config: GateConfig,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -482,6 +530,7 @@ impl DeviceRuntime {
         match &self.controller {
             Controller::Shutter { config, .. } => config.state_topic.as_deref(),
             Controller::Switch(config) => config.state_topic.as_deref(),
+            Controller::Gate { config, .. } => config.state_topic.as_deref(),
         }
         .filter(|t| !t.is_empty())
     }
@@ -490,8 +539,17 @@ impl DeviceRuntime {
         match &self.controller {
             Controller::Shutter { config, .. } => config.command_topic.as_deref(),
             Controller::Switch(config) => config.command_topic.as_deref(),
+            Controller::Gate { config, .. } => config.command_topic.as_deref(),
         }
         .filter(|t| !t.is_empty())
+    }
+
+    /// Topic de l'ouverture piéton d'un portail, s'il diffère du topic de commande.
+    fn pedestrian_topic(&self) -> Option<&str> {
+        match &self.controller {
+            Controller::Gate { config, .. } => config.pedestrian_topic.as_deref().filter(|t| !t.is_empty()),
+            _ => None,
+        }
     }
 
     /// QoS, retain, délai de confirmation (s) et intervalle minimal (ms).
@@ -509,6 +567,12 @@ impl DeviceRuntime {
                 c.confirmation_timeout_seconds,
                 c.min_command_interval_ms,
             ),
+            Controller::Gate { config: c, .. } => (
+                c.qos,
+                c.retain,
+                c.confirmation_timeout_seconds,
+                c.min_command_interval_ms,
+            ),
         }
     }
 }
@@ -518,6 +582,7 @@ impl DeviceRuntime {
 enum Report {
     Shutter(ShutterReport),
     Switch(bool),
+    Gate(PhysicalState),
 }
 
 #[derive(Debug, Clone)]
@@ -525,13 +590,15 @@ struct PendingCommand {
     id: Uuid,
     command: DeviceCommand,
     target: Option<f64>,
+    /// État rapporté à l'envoi (confirmation d'une impulsion).
+    baseline: Option<PhysicalState>,
     deadline: DateTime<Utc>,
 }
 
 type StateRow = (Uuid, Option<String>, Option<f64>, DateTime<Utc>);
 
 /// Types d'équipements pilotés par [`DeviceService`].
-const COMMANDABLE_KINDS: [&str; 2] = ["shutter", "switch"];
+const COMMANDABLE_KINDS: [&str; 4] = ["shutter", "switch", "garage_door", "gate"];
 
 pub struct DeviceService {
     publisher: Arc<dyn CommandPublisher>,
@@ -563,13 +630,16 @@ impl DeviceService {
                 id: d.id,
                 name: d.name,
                 enabled: d.enabled,
-                controller: if d.kind == "switch" {
-                    Controller::Switch(serde_json::from_value(d.config).unwrap_or_default())
-                } else {
-                    Controller::Shutter {
+                controller: match d.kind.as_str() {
+                    "switch" => Controller::Switch(serde_json::from_value(d.config).unwrap_or_default()),
+                    "shutter" => Controller::Shutter {
                         caps: serde_json::from_value(d.capabilities).unwrap_or_default(),
                         config: serde_json::from_value(d.config).unwrap_or_default(),
-                    }
+                    },
+                    _ => Controller::Gate {
+                        config: serde_json::from_value(d.config).unwrap_or_default(),
+                        kind: d.kind,
+                    },
                 },
             })
             .collect();
@@ -612,15 +682,33 @@ impl DeviceService {
     /// Un équipement commandable, même désactivé, utilise-t-il ce topic
     /// (commande, ou retour d'état correspondant) ?
     pub fn uses_topic(&self, topic: &str) -> bool {
-        self.devices
-            .read()
-            .expect("verrou équipements")
-            .iter()
-            .any(|d| d.command_topic() == Some(topic) || d.state_topic().is_some_and(|t| topic_matches(t, topic)))
+        self.devices.read().expect("verrou équipements").iter().any(|d| {
+            d.command_topic() == Some(topic)
+                || d.pedestrian_topic() == Some(topic)
+                || d.state_topic().is_some_and(|t| topic_matches(t, topic))
+        })
     }
 
     pub fn state_of(&self, device_id: Uuid) -> Option<DeviceStateView> {
         self.states.read().expect("verrou états").get(&device_id).cloned()
+    }
+
+    /// Une porte de garage ou un portail est-il déjà dans l'état visé par
+    /// `cmd` (ouvert pour « ouvrir », fermé pour « fermer ») d'après le
+    /// dernier état rapporté ?
+    pub fn gate_target_reached(&self, device_id: Uuid, cmd: DeviceCommand) -> bool {
+        let target = match cmd.as_gate() {
+            Some(GateCommand::Open) => PhysicalState::Open,
+            Some(GateCommand::Close) => PhysicalState::Closed,
+            _ => return false,
+        };
+        let is_gate = self
+            .devices
+            .read()
+            .expect("verrou équipements")
+            .iter()
+            .any(|d| d.id == device_id && matches!(d.controller, Controller::Gate { .. }));
+        is_gate && self.state_of(device_id).and_then(|s| s.state) == Some(target)
     }
 
     pub fn pending_command(&self, device_id: Uuid) -> Option<Uuid> {
@@ -668,11 +756,16 @@ impl DeviceService {
             },
             other => other,
         };
+        let current = self.state_of(device_id).and_then(|s| s.state);
         let (topic, payload) = match (&device.controller, cmd) {
             (Controller::Shutter { caps, config }, DeviceCommand::Shutter(c)) => {
                 shutter::command_payload(config, caps, c, value)
             }
             (Controller::Switch(config), DeviceCommand::Switch(c)) => switch::command_payload(config, c),
+            (Controller::Gate { config, .. }, c) => match c.as_gate() {
+                Some(c) => gate::command_payload(config, c, current),
+                None => Err("commande incompatible avec ce type d'équipement".to_string()),
+            },
             _ => Err("commande incompatible avec ce type d'équipement".to_string()),
         }
         .map_err(AppError::Conflict)?;
@@ -684,10 +777,23 @@ impl DeviceService {
 
         {
             let pending = self.pending.lock().expect("verrou commandes");
-            if let Some(p) = pending.get(&device_id) {
-                if p.command == cmd && p.deadline > Utc::now() {
+            // Une impulsion peut être répétée : c'est ainsi qu'on arrête une
+            // motorisation en mouvement.
+            let repeatable = cmd == DeviceCommand::Gate(GateCommand::Pulse);
+            // En impulsion, « ouvrir » ou « fermer » pendant une course non
+            // confirmée arrêterait la motorisation (un contact sur la seule
+            // position « fermé » rapporte « ouvert » pendant la fermeture).
+            let directional_pulse = matches!(&device.controller, Controller::Gate { config, .. } if config.control == ControlMode::Pulse)
+                && matches!(cmd.as_gate(), Some(GateCommand::Open | GateCommand::Close));
+            if let Some(p) = pending.get(&device_id).filter(|p| p.deadline > Utc::now()) {
+                if p.command == cmd && !repeatable {
                     return Err(AppError::TooManyRequests(
                         "une commande identique attend déjà sa confirmation".into(),
+                    ));
+                }
+                if directional_pulse {
+                    return Err(AppError::Conflict(
+                        "mouvement possiblement en cours (commande non confirmée) : utilisez « Actionner »".into(),
                     ));
                 }
             }
@@ -736,6 +842,7 @@ impl DeviceService {
                     id,
                     command: cmd,
                     target: value,
+                    baseline: current,
                     deadline,
                 },
             );
@@ -864,6 +971,10 @@ impl DeviceService {
                     let text = format!("état : {}", if on { "allumé" } else { "éteint" });
                     (Report::Switch(on), text)
                 }),
+                Controller::Gate { config, kind } => gate::parse_state(config, &msg.payload).map(|state| {
+                    let text = format!("état : {}", gate::state_text(kind, state));
+                    (Report::Gate(state), text)
+                }),
             };
             let (status, message) = match parsed {
                 Ok((report, text)) => {
@@ -904,6 +1015,13 @@ impl DeviceService {
                     on: Some(*on),
                     reported_at: at,
                 },
+                Report::Gate(state) => DeviceStateView {
+                    device_id: d.id,
+                    state: Some(*state),
+                    position: None,
+                    on: None,
+                    reported_at: at,
+                },
             };
             states.insert(d.id, view.clone());
             (view, previous)
@@ -931,6 +1049,23 @@ impl DeviceService {
         }
         app.hub.publish("device_state", &view);
 
+        // Ouverture ou fermeture d'une porte de garage ou d'un portail, quelle
+        // qu'en soit l'origine (tableau de bord, télécommande, bouton).
+        if let (Controller::Gate { kind, .. }, Report::Gate(state)) = (&d.controller, report) {
+            let was = previous.as_ref().and_then(|p| p.state);
+            if matches!(state, PhysicalState::Open | PhysicalState::Closed) && was.is_some_and(|w| w != *state) {
+                app.events.emit(
+                    NewEvent::new(
+                        Category::Device,
+                        Severity::Info,
+                        "device",
+                        format!("« {} » {}", d.name, gate::state_text(kind, *state)),
+                    )
+                    .device(d.id),
+                );
+            }
+        }
+
         // Changement d'état d'une prise (commande ou bouton du module).
         if let (Some(on), Some(was)) = (view.on, previous.and_then(|p| p.on)) {
             if on != was {
@@ -951,6 +1086,7 @@ impl DeviceService {
             let confirmed = match (p.command, report) {
                 (DeviceCommand::Shutter(c), Report::Shutter(r)) => shutter::confirms(c, p.target, r),
                 (DeviceCommand::Switch(c), Report::Switch(on)) => switch::confirms(c, *on),
+                (c, Report::Gate(state)) => c.as_gate().is_some_and(|c| gate::confirms(c, p.baseline, *state)),
                 _ => false,
             };
             if confirmed {
@@ -1077,6 +1213,9 @@ mod tests {
             ))
             .is_ok()
         );
+        assert!(validate_device(&device("garage_door", Some(json!({"command_topic": "garage/rpc"})))).is_ok());
+        assert!(validate_device(&device("gate", Some(json!({"pedestrian_topic": "portail/+"})))).is_err());
+        assert!(validate_device(&device("gate", Some(json!({"control": "toggle"})))).is_err());
     }
 
     #[test]
@@ -1087,7 +1226,11 @@ mod tests {
             DeviceCommand::Shutter(ShutterCommand::Close)
         );
         assert_eq!(parse(json!("on")).unwrap(), DeviceCommand::Switch(SwitchCommand::On));
+        assert_eq!(parse(json!("pulse")).unwrap(), DeviceCommand::Gate(GateCommand::Pulse));
         assert!(parse(json!("explode")).is_err());
+        assert_eq!(parse(json!("open")).unwrap().as_gate(), Some(GateCommand::Open));
+        assert_eq!(parse(json!("set_position")).unwrap().as_gate(), None);
+        assert_eq!(parse(json!("on")).unwrap().as_gate(), None);
         assert_eq!(
             serde_json::to_value(DeviceCommand::Switch(SwitchCommand::Toggle)).unwrap(),
             json!("toggle")

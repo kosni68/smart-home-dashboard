@@ -2250,6 +2250,217 @@ async fn switches_are_commanded_and_confirmed(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn garage_doors_and_gates_never_move_the_wrong_way(pool: PgPool) {
+    let mut app = setup(pool).await;
+    let token = app.spawn_persister();
+    let admin = app.admin().await;
+    app.call(
+        Method::PUT,
+        "/api/settings/security",
+        Some(&admin),
+        Some(json!({"device_commands_enabled": true})),
+    )
+    .await;
+
+    // Porte de garage : relais en impulsion, contact de fin de course « fermé ».
+    let (s, garage, _) = app
+        .call(
+            Method::POST,
+            "/api/devices",
+            Some(&admin),
+            Some(json!({
+                "name": "Porte du garage", "kind": "garage_door",
+                "config": {
+                    "command_topic": "garage/rpc", "payloads": {"pulse": "PULSE"},
+                    "state_topic": "garage/status/input:0", "state_path": "state",
+                    "state_values": {"closed": ["true"], "open": ["false"]},
+                    "min_command_interval_ms": 500
+                }
+            })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{garage}");
+    let id = garage["id"].as_str().unwrap().to_string();
+    let uri = format!("/api/devices/{id}/commands");
+    let (_, list, _) = app.call(Method::GET, "/api/gates", Some(&admin), None).await;
+    assert_eq!(list[0]["kind"], "garage_door");
+    assert_eq!(list[0]["control"], "pulse");
+    assert_eq!(list[0]["configured"], true);
+    assert!(list[0]["state"].is_null());
+
+    // État inconnu : sens incertain, seule l'impulsion est envoyée.
+    let (s, body, _) = app
+        .call(Method::POST, &uri, Some(&admin), Some(json!({"command": "open"})))
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{body}");
+    let (s, cmd, _) = app
+        .call(Method::POST, &uri, Some(&admin), Some(json!({"command": "pulse"})))
+        .await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{cmd}");
+    processor::process_message(
+        &app.state,
+        inbound("garage/status/input:0", r#"{"id":0,"state":false}"#, false),
+    )
+    .await;
+    let (_, history, _) = app.call(Method::GET, &uri, Some(&admin), None).await;
+    assert_eq!(history[0]["command"], "pulse");
+    assert_eq!(history[0]["status"], "confirmed");
+    let (_, list, _) = app.call(Method::GET, "/api/gates", Some(&admin), None).await;
+    assert_eq!(list[0]["state"]["state"], "open");
+
+    // Ouverte : « ouvrir » refusé, « fermer » envoie l'impulsion.
+    tokio::time::sleep(Duration::from_millis(550)).await;
+    let (s, body, _) = app
+        .call(Method::POST, &uri, Some(&admin), Some(json!({"command": "open"})))
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{body}");
+    let (s, cmd, _) = app
+        .call(Method::POST, &uri, Some(&admin), Some(json!({"command": "close"})))
+        .await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{cmd}");
+    processor::process_message(
+        &app.state,
+        inbound("garage/status/input:0", r#"{"id":0,"state":true}"#, false),
+    )
+    .await;
+    let (_, history, _) = app.call(Method::GET, &uri, Some(&admin), None).await;
+    assert_eq!(history[0]["command"], "close");
+    assert_eq!(history[0]["status"], "confirmed");
+    assert_eq!(
+        app.publisher.published.lock().unwrap().as_slice(),
+        &[
+            ("garage/rpc".to_string(), "PULSE".to_string()),
+            ("garage/rpc".to_string(), "PULSE".to_string())
+        ]
+    );
+
+    // Impulsion non confirmée : le sens est incertain, « ouvrir » est refusé ;
+    // une nouvelle impulsion (pour arrêter) reste possible.
+    tokio::time::sleep(Duration::from_millis(550)).await;
+    let (s, cmd, _) = app
+        .call(Method::POST, &uri, Some(&admin), Some(json!({"command": "pulse"})))
+        .await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{cmd}");
+    tokio::time::sleep(Duration::from_millis(550)).await;
+    let (s, body, _) = app
+        .call(Method::POST, &uri, Some(&admin), Some(json!({"command": "open"})))
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{body}");
+    let (s, cmd, _) = app
+        .call(Method::POST, &uri, Some(&admin), Some(json!({"command": "pulse"})))
+        .await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{cmd}");
+    assert_eq!(app.publisher.published.lock().unwrap().len(), 4);
+
+    // Journal : la fermeture est consignée (l'ouverture partait d'un état inconnu).
+    let db = app.state.db.clone();
+    let mut logged = 0;
+    for _ in 0..50 {
+        logged = sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM events WHERE device_id = $1 AND message = '« Porte du garage » fermée'",
+        )
+        .bind(Uuid::parse_str(&id).unwrap())
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        if logged > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(logged, 1);
+
+    // Portail : commandes séparées, ouverture piéton sur un autre module.
+    let (s, gate, _) = app
+        .call(
+            Method::POST,
+            "/api/devices",
+            Some(&admin),
+            Some(json!({
+                "name": "Portail", "kind": "gate",
+                "config": {
+                    "control": "separate", "command_topic": "portail/command/cover:0",
+                    "payloads": {"open": "open", "close": "close", "pedestrian": "on"},
+                    "pedestrian_topic": "pieton/command/switch:0"
+                }
+            })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{gate}");
+    let gate_uri = format!("/api/devices/{}/commands", gate["id"].as_str().unwrap());
+    let (s, cmd, _) = app
+        .call(
+            Method::POST,
+            &gate_uri,
+            Some(&admin),
+            Some(json!({"command": "pedestrian"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{cmd}");
+    assert_eq!(cmd["status"], "unconfirmable");
+    assert_eq!(
+        app.publisher.published.lock().unwrap().last().unwrap(),
+        &("pieton/command/switch:0".to_string(), "on".to_string())
+    );
+    let (_, list, _) = app.call(Method::GET, "/api/gates", Some(&admin), None).await;
+    assert_eq!(list[1]["kind"], "gate");
+    assert_eq!(list[1]["pedestrian"], true);
+    assert_eq!(list[1]["can_stop"], false);
+    assert_eq!(list[1]["has_feedback"], false);
+
+    // Scénarios : « fermer » oui, l'impulsion non.
+    let definition = |command: &str| {
+        json!({
+            "trigger": {"type": "schedule", "at": "22:00"},
+            "actions": [{"type": "device_command", "device_id": id, "command": command}]
+        })
+    };
+    let (s, body, _) = app
+        .call(
+            Method::POST,
+            "/api/automations",
+            Some(&admin),
+            Some(json!({"name": "Actionner le garage", "definition": definition("pulse")})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let (s, rule, _) = app
+        .call(
+            Method::POST,
+            "/api/automations",
+            Some(&admin),
+            Some(json!({"name": "Fermer le garage", "definition": definition("close")})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{rule}");
+
+    // Déjà fermée : le scénario réussit sans rien envoyer.
+    let rule_id: Uuid = rule["id"].as_str().unwrap().parse().unwrap();
+    let sent = app.publisher.published.lock().unwrap().len();
+    let def: smart_home::automation::Definition = serde_json::from_value(definition("close")).unwrap();
+    smart_home::automation::execute(&app.state, rule_id, "Fermer le garage", &def, json!({"type": "test"})).await;
+    let status: String = sqlx::query_scalar("SELECT status FROM automation_runs WHERE rule_id = $1")
+        .bind(rule_id)
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(status, "success");
+    assert_eq!(app.publisher.published.lock().unwrap().len(), sent);
+
+    // Jamais exposés à la commande vocale.
+    let (s, body, _) = app
+        .call(
+            Method::PUT,
+            "/api/settings/matter",
+            Some(&admin),
+            Some(json!({"devices": [id]})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    token.cancel();
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn comfort_insights_summarize_the_night_and_the_week(pool: PgPool) {
     let app = setup(pool).await;
     let admin = app.admin().await;

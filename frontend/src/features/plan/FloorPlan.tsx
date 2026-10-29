@@ -6,12 +6,13 @@ import { api, keys } from '@/api/endpoints';
 import { cameraStatus } from '@/components/status';
 import { Dialog } from '@/components/ui/dialog';
 import { CameraPlayer } from '@/features/cameras/CameraPlayer';
+import { GatePanel, gateKindIcons, gateStateLabel } from '@/features/devices/GateControls';
 import { ShutterPanel } from '@/features/devices/ShutterControls';
 import { useAuth } from '@/hooks/useAuth';
 import { useToast } from '@/hooks/useToast';
 import { cn } from '@/lib/cn';
 import { formatNumber, formatTemperature, kindLabel } from '@/lib/format';
-import type { CameraView, ComfortSettings, Device, FloorPlan, PhysicalState, PlanItem, SensorView, ShutterView, SwitchView } from '@/types/api';
+import type { CameraView, ComfortSettings, Device, FloorPlan, GateView, PhysicalState, PlanItem, SensorView, ShutterView, SwitchView } from '@/types/api';
 
 type Unit = 'celsius' | 'fahrenheit';
 type Tone = 'neutral' | 'cold' | 'ok' | 'hot' | 'on' | 'alert';
@@ -22,6 +23,7 @@ export interface PlanData {
   sensors: SensorView[];
   shutters: ShutterView[];
   switches: SwitchView[];
+  gates: GateView[];
   cameras: CameraView[];
   comfort: ComfortSettings | undefined;
   unit: Unit;
@@ -34,6 +36,7 @@ export function usePlanData(): PlanData {
   const sensors = useQuery({ queryKey: keys.sensors, queryFn: api.sensors, refetchInterval: 60_000 });
   const shutters = useQuery({ queryKey: keys.shutters, queryFn: api.shutters });
   const switches = useQuery({ queryKey: keys.switches, queryFn: api.switches });
+  const gates = useQuery({ queryKey: keys.gates, queryFn: api.gates });
   const cameras = useQuery({ queryKey: keys.cameras, queryFn: api.cameras, refetchInterval: 30_000 });
   const settings = useQuery({ queryKey: keys.settings, queryFn: api.settings, staleTime: 60_000 });
   return {
@@ -41,6 +44,7 @@ export function usePlanData(): PlanData {
     sensors: sensors.data ?? [],
     shutters: shutters.data ?? [],
     switches: switches.data ?? [],
+    gates: gates.data ?? [],
     cameras: cameras.data ?? [],
     comfort: settings.data?.comfort,
     unit: settings.data?.general?.temperature_unit ?? 'celsius',
@@ -55,10 +59,11 @@ export interface MarkerInfo {
   tone: Tone;
   icon: LucideIcon;
   stale: boolean;
-  /** Élément interactif (caméra : lecteur, prise : bascule, volet : commandes). */
+  /** Élément interactif (caméra : lecteur, prise : bascule, volet, porte de garage ou portail : commandes). */
   camera?: CameraView;
   sw?: SwitchView;
   shutter?: ShutterView;
+  gate?: GateView;
 }
 
 const shutterStates: Record<PhysicalState, string> = { open: 'Ouvert', closed: 'Fermé', opening: 'Ouverture…', closing: 'Fermeture…', stopped: 'Arrêté' };
@@ -92,6 +97,18 @@ export function describeItem(item: PlanItem, data: PlanData): MarkerInfo | null 
       icon: Blinds,
       stale: !state,
       shutter: s,
+    };
+  }
+  if (device.kind === 'garage_door' || device.kind === 'gate') {
+    const g = data.gates.find((x) => x.id === device.id);
+    const state = g?.state?.state;
+    return {
+      name: device.name,
+      value: g ? gateStateLabel(g) : 'État inconnu',
+      tone: state === 'open' || state === 'stopped' ? 'hot' : state === 'closed' ? 'ok' : 'neutral',
+      icon: gateKindIcons[device.kind],
+      stale: !state,
+      gate: g,
     };
   }
   const sensor = data.sensors.find((x) => x.device_id === device.id);
@@ -173,6 +190,8 @@ export function PlanCanvas({
   // Identifiant seul : la fenêtre suit l'état en direct du volet.
   const [shutterId, setShutterId] = useState<string | null>(null);
   const shutter = data.shutters.find((s) => s.id === shutterId);
+  const [gateId, setGateId] = useState<string | null>(null);
+  const gate = data.gates.find((g) => g.id === gateId);
   const qc = useQueryClient();
   const { isAdmin } = useAuth();
   const { push } = useToast();
@@ -291,6 +310,22 @@ export function PlanCanvas({
             </button>
           );
         }
+        if (info.gate && isAdmin) {
+          const id = info.gate.id;
+          return (
+            <button
+              key={`${item.kind}-${item.id}`}
+              type="button"
+              className={cn(base, 'hover:brightness-95')}
+              style={style}
+              title={info.name}
+              aria-label={`${label} (commander)`}
+              onClick={() => setGateId(id)}
+            >
+              <MarkerBody info={info} />
+            </button>
+          );
+        }
         return (
           <div key={`${item.kind}-${item.id}`} className={base} style={style} title={info.name} role="img" aria-label={label}>
             <MarkerBody info={info} />
@@ -305,6 +340,11 @@ export function PlanCanvas({
       {shutter && (
         <Dialog open onOpenChange={(o) => !o && setShutterId(null)} title={shutter.name}>
           <ShutterPanel shutter={shutter} commandsEnabled={data.commandsEnabled} />
+        </Dialog>
+      )}
+      {gate && (
+        <Dialog open onOpenChange={(o) => !o && setGateId(null)} title={gate.name}>
+          <GatePanel gate={gate} commandsEnabled={data.commandsEnabled} />
         </Dialog>
       )}
     </div>

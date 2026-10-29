@@ -97,6 +97,7 @@ pub fn router(state: AppState) -> Router {
         .route("/shutters", get(data_routes::shutters))
         .route("/shutters/commands", post(data_routes::send_shutter_group_command))
         .route("/switches", get(data_routes::switches))
+        .route("/gates", get(data_routes::gates))
         .route(
             "/devices/{id}/commands",
             get(data_routes::device_commands).post(data_routes::send_command),
