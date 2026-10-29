@@ -33,6 +33,7 @@ use crate::{
     },
     devices::{
         DeviceCommand,
+        gate::{self, GateCommand},
         shutter::{ShutterCapabilities, ShutterCommand},
     },
     error::{AppError, AppResult, FieldError, Validator},
@@ -472,13 +473,27 @@ pub fn validate_definition(def: &Definition, ctx: &ValidationContext) -> Vec<Fie
                     }
                 }
                 (Some((kind, _)), DeviceCommand::Switch(_)) if kind == "switch" => {}
+                // L'effet d'une impulsion dépend de l'état de la motorisation :
+                // seuls « ouvrir », « fermer » et « arrêter » sont sûrs sans
+                // personne pour regarder.
+                (Some((kind, _)), command) if gate::is_gate_kind(kind) => match command.as_gate() {
+                    Some(GateCommand::Open | GateCommand::Close | GateCommand::Stop) => {}
+                    Some(GateCommand::Pulse | GateCommand::Pedestrian) => err(
+                        format!("{p}.command"),
+                        "commande réservée à l'interface : effet selon l'état de la motorisation",
+                    ),
+                    None => err(
+                        format!("{p}.command"),
+                        "commande incompatible avec ce type d'équipement",
+                    ),
+                },
                 (Some((kind, _)), _) if kind == "shutter" || kind == "switch" => err(
                     format!("{p}.command"),
                     "commande incompatible avec ce type d'équipement",
                 ),
                 (Some(_), _) => err(
                     format!("{p}.device_id"),
-                    "seuls les volets, prises et interrupteurs sont commandables",
+                    "seuls les volets, portes de garage, portails, prises et interrupteurs sont commandables",
                 ),
             },
             Action::Delay { seconds } => {
@@ -1143,6 +1158,13 @@ pub async fn execute(app: &AppState, rule_id: Uuid, name: &str, def: &Definition
                     );
                     continue;
                 }
+                // « Fermer le garage à 22 h » alors qu'il est déjà fermé : rien
+                // à envoyer, ce n'est pas un échec.
+                if app.devices.gate_target_reached(*device_id, *command) {
+                    ok += 1;
+                    results.push(json!({"action": "device_command", "status": "unchanged", "reason": "état déjà atteint d'après le dernier état rapporté"}));
+                    continue;
+                }
                 match app
                     .devices
                     .send_command(app, *device_id, *command, *value, &source)
@@ -1439,6 +1461,19 @@ mod tests {
         assert_eq!(mismatch[0].field, "definition.actions.0.command");
         let not_commandable = validate_definition(&mk(sensor, SwitchCommand::On.into(), None), &ctx);
         assert_eq!(not_commandable[0].field, "definition.actions.0.device_id");
+
+        let garage = Uuid::new_v4();
+        let ctx = ctx_with(&[(garage, "garage_door", ShutterCapabilities::default())]);
+        assert!(validate_definition(&mk(garage, ShutterCommand::Close.into(), None), &ctx).is_empty());
+        for refused in [
+            GateCommand::Pulse.into(),
+            GateCommand::Pedestrian.into(),
+            ShutterCommand::SetPosition.into(),
+            SwitchCommand::On.into(),
+        ] {
+            let errors = validate_definition(&mk(garage, refused, None), &ctx);
+            assert_eq!(errors[0].field, "definition.actions.0.command", "{refused:?}");
+        }
     }
 
     #[test]

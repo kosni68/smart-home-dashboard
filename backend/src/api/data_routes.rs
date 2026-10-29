@@ -22,6 +22,7 @@ use crate::{
     comfort::{self, ComfortReport, insights::ComfortInsights},
     devices::{
         self, CommandRecord, DeviceCommand, DeviceStateView,
+        gate::{self, ControlMode, GateConfig},
         shutter::{ShutterCapabilities, ShutterCommand, ShutterConfig},
         switch::{self, SwitchConfig},
     },
@@ -499,6 +500,55 @@ pub async fn switches(State(state): State<AppState>, Viewer(_): Viewer) -> AppRe
             last_command: devices::last_command(&state.db, d.id).await?,
             pending_command: state.devices.pending_command(d.id),
         });
+    }
+    Ok(Json(out))
+}
+
+#[derive(Debug, Serialize)]
+pub struct GateView {
+    pub id: Uuid,
+    pub name: String,
+    /// `garage_door` ou `gate`.
+    pub kind: String,
+    pub room_id: Option<Uuid>,
+    pub enabled: bool,
+    pub control: ControlMode,
+    /// Arrêt disponible (commandes séparées avec payload d'arrêt).
+    pub can_stop: bool,
+    /// Ouverture piéton configurée.
+    pub pedestrian: bool,
+    pub configured: bool,
+    pub has_feedback: bool,
+    pub missing: Vec<String>,
+    pub state: Option<DeviceStateView>,
+    pub last_command: Option<CommandRecord>,
+    pub pending_command: Option<Uuid>,
+}
+
+/// Portes de garage puis portails.
+pub async fn gates(State(state): State<AppState>, Viewer(_): Viewer) -> AppResult<Json<Vec<GateView>>> {
+    let mut out = Vec::new();
+    for kind in gate::KINDS {
+        for d in devices::list_devices(&state.db, None, Some(kind)).await? {
+            let cfg: GateConfig = serde_json::from_value(d.config.clone()).unwrap_or_default();
+            let missing = gate::missing(&cfg);
+            out.push(GateView {
+                id: d.id,
+                name: d.name,
+                kind: d.kind,
+                room_id: d.room_id,
+                enabled: d.enabled,
+                control: cfg.control,
+                can_stop: gate::can_stop(&cfg),
+                pedestrian: gate::has_pedestrian(&cfg),
+                configured: missing.is_empty(),
+                has_feedback: cfg.state_topic.as_deref().is_some_and(|t| !t.is_empty()),
+                missing,
+                state: state.devices.state_of(d.id),
+                last_command: devices::last_command(&state.db, d.id).await?,
+                pending_command: state.devices.pending_command(d.id),
+            });
+        }
     }
     Ok(Json(out))
 }
