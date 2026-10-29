@@ -531,22 +531,8 @@ pub async fn put_settings(
 // Notifications push
 // ---------------------------------------------------------------------------
 
-/// Serveur ntfy/Gotify : adresse publique ou réseau autorisé (SSRF).
 async fn check_push_server(state: &AppState, p: &PushSettings) -> AppResult<()> {
-    let Some(raw) = p.server_url.as_deref().filter(|u| !u.trim().is_empty()) else {
-        return Ok(());
-    };
-    let url = push::validate_server_url(raw).map_err(|e| AppError::field("push.server_url", e))?;
-    let host = url
-        .host_str()
-        .unwrap_or_default()
-        .trim_matches(|c| c == '[' || c == ']');
-    state
-        .network
-        .resolve_outbound(host, url.port_or_known_default().unwrap_or(443))
-        .await
-        .map_err(|e| AppError::field("push.server_url", e))?;
-    Ok(())
+    push::check_server(&state.network, p).await
 }
 
 #[derive(Debug, Deserialize)]

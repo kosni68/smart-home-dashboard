@@ -528,17 +528,28 @@ pub fn validate_definition(def: &Definition, ctx: &ValidationContext) -> Vec<Fie
 pub async fn validate_input(db: &PgPool, input: &RuleInput) -> AppResult<()> {
     let ctx = load_context(db).await?;
     let mut v = Validator::new();
-    v.name("name", &input.name, 120);
-    if let Some(d) = &input.description {
+    v.extend(validate_fields(
+        &input.name,
+        input.description.as_deref(),
+        input.min_interval_seconds,
+    ));
+    v.extend(validate_definition(&input.definition, &ctx));
+    v.finish()
+}
+
+/// Nom, description et intervalle minimal d'un scénario (hors définition).
+pub fn validate_fields(name: &str, description: Option<&str>, min_interval_seconds: i32) -> Vec<FieldError> {
+    let mut v = Validator::new();
+    v.name("name", name, 120);
+    if let Some(d) = description {
         v.check(d.chars().count() <= 1000, "description", "1000 caractères maximum");
     }
     v.check(
-        (10..=86_400).contains(&input.min_interval_seconds),
+        (10..=86_400).contains(&min_interval_seconds),
         "min_interval_seconds",
         "entre 10 secondes et 24 heures",
     );
-    v.extend(validate_definition(&input.definition, &ctx));
-    v.finish()
+    v.into_errors()
 }
 
 const SELECT_RULE: &str = "SELECT id, name, description, enabled, definition, min_interval_seconds, last_run_at, created_at, updated_at FROM automation_rules";
