@@ -29,7 +29,7 @@ use uuid::Uuid;
 
 use crate::{
     alerts::{self, AlertRuleInput},
-    automation::{self, Definition, ValidationContext},
+    automation::{self, CameraFeatures, Definition, ValidationContext},
     cameras::{self, CameraInput, Credentials},
     crypto::{self, Sealed},
     devices::{self, BindingInput, DeviceInput, gate::is_gate_kind},
@@ -154,6 +154,10 @@ pub struct CameraEntry {
     pub onvif_enabled: bool,
     #[serde(default = "default_onvif_port")]
     pub onvif_port: i32,
+    #[serde(default)]
+    pub motion_detection: bool,
+    #[serde(default = "default_motion_sensitivity")]
+    pub motion_sensitivity: i32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -240,6 +244,9 @@ fn default_transcode() -> String {
 fn default_onvif_port() -> i32 {
     i32::from(cameras::onvif::DEFAULT_PORT)
 }
+fn default_motion_sensitivity() -> i32 {
+    cameras::motion::DEFAULT_SENSITIVITY
+}
 fn default_severity() -> String {
     "warning".into()
 }
@@ -313,6 +320,8 @@ pub async fn export(state: &AppState, passphrase: Option<&str>) -> AppResult<Con
             sort_order: c.sort_order,
             onvif_enabled: c.onvif_enabled,
             onvif_port: c.onvif_port,
+            motion_detection: c.motion_detection,
+            motion_sensitivity: c.motion_sensitivity,
         })
         .collect();
 
@@ -493,7 +502,7 @@ struct Current {
     /// Type et capacités de chaque équipement.
     device_meta: HashMap<Uuid, (String, Value)>,
     cameras: HashMap<Uuid, String>,
-    camera_onvif: HashMap<Uuid, bool>,
+    camera_features: HashMap<Uuid, CameraFeatures>,
     alert_rules: HashMap<Uuid, String>,
     automations: HashMap<Uuid, String>,
     floor_plans: HashMap<Uuid, String>,
@@ -509,9 +518,10 @@ async fn load_current(db: &PgPool) -> Result<Current, sqlx::Error> {
         sqlx::query_as("SELECT id, name, kind, capabilities FROM devices")
             .fetch_all(db)
             .await?;
-    let cams: Vec<(Uuid, String, bool)> = sqlx::query_as("SELECT id, name, onvif_enabled FROM cameras")
-        .fetch_all(db)
-        .await?;
+    let cams: Vec<(Uuid, String, bool, bool)> =
+        sqlx::query_as("SELECT id, name, onvif_enabled, motion_detection FROM cameras")
+            .fetch_all(db)
+            .await?;
     let ignored: Vec<String> = sqlx::query_scalar("SELECT key FROM discovery_ignored")
         .fetch_all(db)
         .await?;
@@ -522,8 +532,11 @@ async fn load_current(db: &PgPool) -> Result<Current, sqlx::Error> {
             .into_iter()
             .map(|(id, _, kind, caps)| (id, (kind, caps)))
             .collect(),
-        cameras: cams.iter().map(|(id, name, _)| (*id, name.clone())).collect(),
-        camera_onvif: cams.into_iter().map(|(id, _, onvif)| (id, onvif)).collect(),
+        cameras: cams.iter().map(|(id, name, ..)| (*id, name.clone())).collect(),
+        camera_features: cams
+            .into_iter()
+            .map(|(id, _, onvif, motion)| (id, CameraFeatures { onvif, motion }))
+            .collect(),
         alert_rules: pairs("SELECT id, name FROM alert_rules").await?,
         automations: pairs("SELECT id, name FROM automation_rules").await?,
         floor_plans: pairs("SELECT id, name FROM floor_plans").await?,
@@ -906,9 +919,15 @@ fn context(
     for d in plan.devices.iter().flatten() {
         devices.insert(d.id, (d.kind.clone(), d.capabilities.clone()));
     }
-    let mut cams = current.camera_onvif.clone();
+    let mut cams = current.camera_features.clone();
     for c in plan.cameras.iter().flatten() {
-        cams.insert(c.id, c.onvif_enabled);
+        cams.insert(
+            c.id,
+            CameraFeatures {
+                onvif: c.onvif_enabled,
+                motion: c.motion_detection,
+            },
+        );
     }
     ValidationContext {
         location: None,
@@ -1172,6 +1191,8 @@ async fn check_cameras(
             sort_order: Some(c.sort_order),
             onvif_enabled: c.onvif_enabled,
             onvif_port: c.onvif_port,
+            motion_detection: c.motion_detection,
+            motion_sensitivity: c.motion_sensitivity,
             username: None,
             password: None,
             clear_credentials: false,
@@ -1496,12 +1517,13 @@ async fn apply(state: &AppState, plan: &Plan, mode: ImportMode) -> AppResult<Vec
     for c in plan.cameras.iter().flatten() {
         sqlx::query(
             "INSERT INTO cameras (id, name, location, room_id, stream_url, substream_url, enabled, protocol, transcode,
-                always_on, sort_order, path_name, onvif_enabled, onvif_port)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+                always_on, sort_order, path_name, onvif_enabled, onvif_port, motion_detection, motion_sensitivity)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
              ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, location = EXCLUDED.location, room_id = EXCLUDED.room_id,
                 stream_url = EXCLUDED.stream_url, substream_url = EXCLUDED.substream_url, enabled = EXCLUDED.enabled,
                 protocol = EXCLUDED.protocol, transcode = EXCLUDED.transcode, always_on = EXCLUDED.always_on,
                 sort_order = EXCLUDED.sort_order, onvif_enabled = EXCLUDED.onvif_enabled, onvif_port = EXCLUDED.onvif_port,
+                motion_detection = EXCLUDED.motion_detection, motion_sensitivity = EXCLUDED.motion_sensitivity,
                 updated_at = now()",
         )
         .bind(c.id)
@@ -1518,6 +1540,8 @@ async fn apply(state: &AppState, plan: &Plan, mode: ImportMode) -> AppResult<Vec
         .bind(cameras::path_name_for(c.id))
         .bind(c.onvif_enabled)
         .bind(c.onvif_port)
+        .bind(c.motion_detection)
+        .bind(c.motion_sensitivity)
         .execute(&mut *tx)
         .await?;
     }

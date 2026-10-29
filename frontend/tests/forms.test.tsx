@@ -19,6 +19,8 @@ const baseCamera: CameraInput = {
   always_on: false,
   onvif_enabled: false,
   onvif_port: 80,
+  motion_detection: false,
+  motion_sensitivity: 50,
 };
 
 describe('validation des caméras', () => {

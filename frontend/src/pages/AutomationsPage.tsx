@@ -15,7 +15,7 @@ import { Field, FormError, Input, Select } from '@/components/ui/form';
 import { Switch } from '@/components/ui/switch';
 import { describeTrigger, parsePhoto, photoValue, shiftTime, sunEventLabels } from '@/features/automations/scenario';
 import { commandLabels, scenarioCommands, scenarioCommandsFor } from '@/features/devices/commands';
-import { cameraEventLabels, detectionLabels, needsDetection } from '@/features/cameras/Detection';
+import { cameraDetects, cameraEventLabels, cameraHasPhoto, detectionLabels, needsDetection } from '@/features/cameras/Detection';
 import { houseModeOrder, houseModes } from '@/features/house/HouseMode';
 import { useAuth } from '@/hooks/useAuth';
 import { useToast } from '@/hooks/useToast';
@@ -244,7 +244,7 @@ function RuleDialog({ rule, devices, onClose }: { rule: AutomationRule | null; d
   const cameras = useQuery({ queryKey: keys.cameras, queryFn: api.cameras }).data ?? [];
   const error = save.error instanceof ApiError ? save.error : null;
 
-  const detecting = cameras.filter((c) => c.onvif_enabled);
+  const detecting = cameras.filter((c) => cameraDetects(c, 'motion'));
   const setTriggerType = (type: Trigger['type']) => {
     const first = sensors[0]?.id ?? '';
     const t: Trigger =
@@ -271,7 +271,7 @@ function RuleDialog({ rule, devices, onClose }: { rule: AutomationRule | null; d
     cameras.map((c) => (
       <option key={c.id} value={c.id}>
         {c.name}
-        {needsDetection(event) && !c.onvif_enabled ? ' (détection ONVIF désactivée)' : ''}
+        {cameraDetects(c, event) ? '' : event === 'person' ? ' (détection ONVIF désactivée)' : ' (détection désactivée)'}
       </option>
     ));
 
@@ -362,8 +362,10 @@ function RuleDialog({ rule, devices, onClose }: { rule: AutomationRule | null; d
               </div>
               {needsDetection(def.trigger.event) && (
                 <p className="text-xs text-ink-2">
-                  Détection réglée dans l'application de la caméra (zones, sensibilité), transmise par ONVIF. Déclenché au début de chaque détection ; l'intervalle minimal évite les rafales.
-                  {detecting.length === 0 && ' Aucune caméra n’a encore la détection ONVIF activée (Configuration › Caméras).'}
+                  Détection réglée dans l'application de la caméra (zones, sensibilité) et transmise par ONVIF, ou, pour le mouvement, analyse de l'image par le serveur. Déclenché au début de chaque détection ; l'intervalle minimal évite les rafales.
+                  {def.trigger.event === 'person'
+                    ? !cameras.some((c) => c.onvif_enabled) && ' Aucune caméra n’a encore la détection ONVIF activée (Configuration › Caméras).'
+                    : detecting.length === 0 && ' Aucune caméra ne détecte encore les mouvements : activez ONVIF ou l’analyse de l’image (Configuration › Caméras).'}
                 </p>
               )}
             </div>
@@ -517,8 +519,8 @@ function RuleDialog({ rule, devices, onClose }: { rule: AutomationRule | null; d
                           <option value="">Sans photo</option>
                           {def.trigger.type === 'camera' && <option value="trigger">Photo de la caméra du déclencheur</option>}
                           {cameras.map((c) => (
-                            <option key={c.id} value={c.id} disabled={!c.onvif_enabled}>
-                              Photo de « {c.name} »{c.onvif_enabled ? '' : ' (ONVIF désactivé)'}
+                            <option key={c.id} value={c.id} disabled={!cameraHasPhoto(c)}>
+                              Photo de « {c.name} »{cameraHasPhoto(c) ? '' : ' (détection désactivée)'}
                             </option>
                           ))}
                         </Select>

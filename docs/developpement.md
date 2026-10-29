@@ -38,6 +38,8 @@ DATABASE_URL=postgres://... APP_SECRET_KEY=$(openssl rand -hex 32) BIND_ADDR=127
 
 Sous-commandes du binaire : `healthcheck` (utilisé par Docker) et `migrate`.
 
+Détection de mouvement par analyse de l'image : le backend lance `ffmpeg` (FFmpeg minimal compilé dans l'image Docker). Hors Docker, il doit être dans le `PATH` ou désigné par `FFMPEG_PATH`, et le serveur RTSP interne de MediaMTX joignable à `MEDIAMTX_RTSP_URL` (défaut `rtsp://mediamtx:8554`).
+
 ## Frontend
 
 ```bash

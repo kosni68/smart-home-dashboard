@@ -555,7 +555,7 @@ export interface CameraStatus {
   message: string | null;
   /** Fin prévue de l'enregistrement en cours. */
   recording_until?: IsoDate | null;
-  /** Détection ONVIF (absente si désactivée). */
+  /** Détection ONVIF ou par analyse de l'image (absente si désactivée). */
   activity?: CameraActivity | null;
 }
 
@@ -587,6 +587,10 @@ export interface CameraView {
   sub_path_name: string | null;
   onvif_enabled: boolean;
   onvif_port: number;
+  /** Détection de mouvement par analyse de l'image (caméras sans ONVIF). */
+  motion_detection: boolean;
+  /** Sensibilité de 1 à 100. */
+  motion_sensitivity: number;
   stream_url?: string;
   substream_url?: string | null;
   has_credentials?: boolean;
@@ -607,6 +611,8 @@ export interface CameraInput {
   always_on: boolean;
   onvif_enabled: boolean;
   onvif_port: number;
+  motion_detection: boolean;
+  motion_sensitivity: number;
   username?: string | null;
   password?: string | null;
   clear_credentials?: boolean;

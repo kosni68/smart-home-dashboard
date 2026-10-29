@@ -53,6 +53,8 @@ pub struct MediaMtxConfig {
     pub api_url: String,
     /// Serveur de relecture des enregistrements (réseau Docker interne).
     pub playback_url: String,
+    /// Serveur RTSP interne : lecture des flux pour la détection de mouvement.
+    pub rtsp_url: String,
     pub api_user: Option<String>,
     pub api_password: Option<Secret>,
 }
@@ -79,6 +81,8 @@ pub struct AppConfig {
     pub geocoding_api_base: String,
     /// Jeton partagé avec le pont Matter (routes `/api/bridge/*`).
     pub matter_bridge_token: Option<Secret>,
+    /// Exécutable FFmpeg (détection de mouvement par analyse de l'image).
+    pub ffmpeg_path: String,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -182,6 +186,7 @@ impl AppConfig {
                 enabled: parse_bool(&get, "MEDIAMTX_ENABLED", true)?,
                 api_url: get("MEDIAMTX_API_URL").unwrap_or_else(|| "http://mediamtx:9997".into()),
                 playback_url: get("MEDIAMTX_PLAYBACK_URL").unwrap_or_else(|| "http://mediamtx:9996".into()),
+                rtsp_url: get("MEDIAMTX_RTSP_URL").unwrap_or_else(|| "rtsp://mediamtx:8554".into()),
                 api_user: get("MEDIAMTX_API_USER"),
                 api_password: get("MEDIAMTX_API_PASSWORD").map(Secret::new),
             },
@@ -207,6 +212,7 @@ impl AppConfig {
             geocoding_api_base: get("GEOCODING_API_BASE")
                 .unwrap_or_else(|| "https://geocoding-api.open-meteo.com".into()),
             matter_bridge_token,
+            ffmpeg_path: get("FFMPEG_PATH").unwrap_or_else(|| "ffmpeg".into()),
         })
     }
 }

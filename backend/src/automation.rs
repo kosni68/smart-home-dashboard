@@ -274,8 +274,27 @@ pub struct ValidationContext {
     /// Position de la maison, requise par le déclencheur et la condition soleil.
     pub location: Option<sun::Location>,
     pub devices: HashMap<Uuid, (String, ShutterCapabilities)>,
-    /// Caméras, avec l'activation de leurs événements ONVIF.
-    pub cameras: HashMap<Uuid, bool>,
+    /// Caméras, avec leurs moyens de détection.
+    pub cameras: HashMap<Uuid, CameraFeatures>,
+}
+
+/// Moyens de détection d'une caméra.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CameraFeatures {
+    /// Événements ONVIF : mouvement, personne et photo.
+    pub onvif: bool,
+    /// Analyse de l'image : mouvement et photo.
+    pub motion: bool,
+}
+
+impl CameraFeatures {
+    pub fn detects(self, detection: Detection) -> bool {
+        self.onvif || (self.motion && detection == Detection::Motion)
+    }
+
+    pub fn photo(self) -> bool {
+        self.onvif || self.motion
+    }
 }
 
 pub async fn load_context(db: &PgPool) -> Result<ValidationContext, sqlx::Error> {
@@ -288,7 +307,7 @@ pub async fn load_context(db: &PgPool) -> Result<ValidationContext, sqlx::Error>
     let rows: Vec<(Uuid, String, Value)> = sqlx::query_as("SELECT id, kind, capabilities FROM devices")
         .fetch_all(db)
         .await?;
-    let cameras: Vec<(Uuid, bool)> = sqlx::query_as("SELECT id, onvif_enabled FROM cameras")
+    let cameras: Vec<(Uuid, bool, bool)> = sqlx::query_as("SELECT id, onvif_enabled, motion_detection FROM cameras")
         .fetch_all(db)
         .await?;
     Ok(ValidationContext {
@@ -297,7 +316,10 @@ pub async fn load_context(db: &PgPool) -> Result<ValidationContext, sqlx::Error>
             .into_iter()
             .map(|(id, kind, caps)| (id, (kind, serde_json::from_value(caps).unwrap_or_default())))
             .collect(),
-        cameras: cameras.into_iter().collect(),
+        cameras: cameras
+            .into_iter()
+            .map(|(id, onvif, motion)| (id, CameraFeatures { onvif, motion }))
+            .collect(),
     })
 }
 
@@ -314,11 +336,21 @@ pub fn validate_definition(def: &Definition, ctx: &ValidationContext) -> Vec<Fie
     let mut errors = Vec::new();
     let mut err = |field: String, msg: &str| errors.push(FieldError::new(field, msg));
     let device_exists = |id: &Uuid| ctx.devices.contains_key(id);
-    // Caméra dont les événements ONVIF sont requis (détection, photo).
-    let onvif_camera = |id: &Uuid| match ctx.cameras.get(id) {
+    const ENABLE_ONVIF: &str = "activez la détection ONVIF de cette caméra (Configuration › Caméras)";
+    const ENABLE_DETECTION: &str =
+        "activez la détection ONVIF ou l'analyse de l'image de cette caméra (Configuration › Caméras)";
+    // Caméra devant détecter le mouvement ou les personnes.
+    let detecting_camera = |id: &Uuid, detection: Detection| match ctx.cameras.get(id) {
         None => Some("caméra introuvable"),
-        Some(false) => Some("activez la détection ONVIF de cette caméra (Configuration › Caméras)"),
-        Some(true) => None,
+        Some(f) if f.detects(detection) => None,
+        Some(_) if detection == Detection::Person => Some(ENABLE_ONVIF),
+        Some(_) => Some(ENABLE_DETECTION),
+    };
+    // Caméra devant fournir une photo.
+    let photo_camera = |id: &Uuid| match ctx.cameras.get(id) {
+        None => Some("caméra introuvable"),
+        Some(f) if f.photo() => None,
+        Some(_) => Some(ENABLE_DETECTION),
     };
 
     match &def.trigger {
@@ -370,8 +402,8 @@ pub fn validate_definition(def: &Definition, ctx: &ValidationContext) -> Vec<Fie
             }
         }
         Trigger::Camera { camera_id, event } => match (camera_id, event.detection()) {
-            (Some(id), Some(_)) => {
-                if let Some(msg) = onvif_camera(id) {
+            (Some(id), Some(detection)) => {
+                if let Some(msg) = detecting_camera(id, detection) {
                     err("definition.trigger.camera_id".into(), msg);
                 }
             }
@@ -380,11 +412,16 @@ pub fn validate_definition(def: &Definition, ctx: &ValidationContext) -> Vec<Fie
                     err("definition.trigger.camera_id".into(), "caméra introuvable");
                 }
             }
-            (None, Some(_)) => {
-                if !ctx.cameras.values().any(|onvif| *onvif) {
+            (None, Some(detection)) => {
+                if !ctx.cameras.values().any(|f| f.detects(detection)) {
                     err(
                         "definition.trigger.event".into(),
-                        "aucune caméra n'a la détection ONVIF activée",
+                        match detection {
+                            Detection::Person => "aucune caméra n'a la détection ONVIF activée",
+                            Detection::Motion => {
+                                "aucune caméra ne détecte les mouvements (ONVIF ou analyse de l'image)"
+                            }
+                        },
                     );
                 }
             }
@@ -437,10 +474,11 @@ pub fn validate_definition(def: &Definition, ctx: &ValidationContext) -> Vec<Fie
             }
             Condition::CameraActivity {
                 camera_id,
+                detection,
                 within_minutes,
                 ..
             } => {
-                if let Some(msg) = onvif_camera(camera_id) {
+                if let Some(msg) = detecting_camera(camera_id, *detection) {
                     err(format!("{p}.camera_id"), msg);
                 }
                 if !(1..=1440).contains(within_minutes) {
@@ -475,7 +513,7 @@ pub fn validate_definition(def: &Definition, ctx: &ValidationContext) -> Vec<Fie
                 }
                 match (photo, &def.trigger) {
                     (Some(PhotoSource::Camera { camera_id }), _) => {
-                        if let Some(msg) = onvif_camera(camera_id) {
+                        if let Some(msg) = photo_camera(camera_id) {
                             err(format!("{p}.photo.camera_id"), msg);
                         }
                     }
@@ -1371,7 +1409,7 @@ mod tests {
     fn camera_recording_action_is_validated() {
         let camera = Uuid::new_v4();
         let mut ctx = ValidationContext::default();
-        ctx.cameras.insert(camera, false);
+        ctx.cameras.insert(camera, CameraFeatures::default());
         let mk = |camera_id, seconds| Definition {
             trigger: Trigger::Alert { kind: None },
             conditions: vec![],
@@ -1404,8 +1442,14 @@ mod tests {
     fn camera_triggers_require_onvif_detection() {
         let (onvif, plain) = (Uuid::new_v4(), Uuid::new_v4());
         let mut ctx = ValidationContext::default();
-        ctx.cameras.insert(onvif, true);
-        ctx.cameras.insert(plain, false);
+        ctx.cameras.insert(
+            onvif,
+            CameraFeatures {
+                onvif: true,
+                motion: false,
+            },
+        );
+        ctx.cameras.insert(plain, CameraFeatures::default());
         let mk = |camera_id, event| Definition {
             trigger: Trigger::Camera { camera_id, event },
             conditions: vec![],
@@ -1433,9 +1477,39 @@ mod tests {
         def.actions = vec![notify(Some(PhotoSource::Camera { camera_id: onvif }))];
         assert!(validate_definition(&def, &ctx).is_empty());
 
-        ctx.cameras.insert(onvif, false);
+        ctx.cameras.insert(onvif, CameraFeatures::default());
         let errors = validate_definition(&mk(None, CameraEvent::Motion), &ctx);
         assert_eq!(errors[0].field, "definition.trigger.event");
+
+        // Analyse de l'image : mouvement et photo, mais pas de détection de personne.
+        let analysed = Uuid::new_v4();
+        ctx.cameras.insert(
+            analysed,
+            CameraFeatures {
+                onvif: false,
+                motion: true,
+            },
+        );
+        assert!(validate_definition(&mk(Some(analysed), CameraEvent::Motion), &ctx).is_empty());
+        assert!(validate_definition(&mk(None, CameraEvent::Motion), &ctx).is_empty());
+        let person = validate_definition(&mk(Some(analysed), CameraEvent::Person), &ctx);
+        assert_eq!(person[0].field, "definition.trigger.camera_id");
+        assert!(person[0].message.contains("ONVIF"));
+        assert_eq!(
+            validate_definition(&mk(None, CameraEvent::Person), &ctx)[0].field,
+            "definition.trigger.event"
+        );
+        let mut def = mk(Some(analysed), CameraEvent::Offline);
+        def.actions = vec![notify(Some(PhotoSource::Camera { camera_id: analysed }))];
+        def.conditions = vec![Condition::CameraActivity {
+            camera_id: analysed,
+            detection: Detection::Person,
+            within_minutes: 5,
+            detected: true,
+        }];
+        let errors = validate_definition(&def, &ctx);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(errors[0].field, "definition.conditions.0.camera_id");
 
         let parsed: Definition = serde_json::from_value(json!({
             "trigger": {"type": "camera", "event": "motion"},

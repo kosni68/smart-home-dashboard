@@ -1571,6 +1571,89 @@ async fn camera_detection_scenarios(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn camera_motion_analysis(pool: PgPool) {
+    let app = setup(pool).await;
+    let admin = app.admin().await;
+    let camera = |extra: Value| {
+        let mut body = json!({"name": "Jardin", "stream_url": "rtsp://192.168.1.196:554/stream1"});
+        body.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        body
+    };
+    let (s, body, _) = app
+        .call(
+            Method::POST,
+            "/api/cameras",
+            Some(&admin),
+            Some(camera(json!({"motion_detection": true, "onvif_enabled": true}))),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(body["error"]["fields"][0]["field"], "motion_detection");
+    let (s, body, _) = app
+        .call(
+            Method::POST,
+            "/api/cameras",
+            Some(&admin),
+            Some(camera(json!({"motion_detection": true, "motion_sensitivity": 101}))),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(body["error"]["fields"][0]["field"], "motion_sensitivity");
+
+    let (s, cam, _) = app
+        .call(
+            Method::POST,
+            "/api/cameras",
+            Some(&admin),
+            Some(camera(json!({"motion_detection": true, "motion_sensitivity": 70}))),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{cam}");
+    assert_eq!(cam["motion_detection"], true);
+    assert_eq!(cam["motion_sensitivity"], 70);
+    let id = cam["id"].as_str().unwrap().to_string();
+    let (_, plain, _) = app
+        .call(Method::POST, "/api/cameras", Some(&admin), Some(camera(json!({}))))
+        .await;
+    assert_eq!(plain["motion_detection"], false);
+    assert_eq!(plain["motion_sensitivity"], 50);
+
+    // Mouvement et photo : possibles par l'analyse de l'image ; personne : ONVIF requis.
+    let validate = |event: &str| {
+        json!({"name": "Jardin", "enabled": true, "min_interval_seconds": 60, "definition": {
+            "trigger": {"type": "camera", "camera_id": id, "event": event},
+            "actions": [{"type": "notify", "message": "{camera}", "photo": {"from": "camera", "camera_id": id}}]
+        }})
+    };
+    let (_, valid, _) = app
+        .call(
+            Method::POST,
+            "/api/automations/validate",
+            Some(&admin),
+            Some(validate("motion")),
+        )
+        .await;
+    assert_eq!(valid["valid"], true, "{valid}");
+    let (_, invalid, _) = app
+        .call(
+            Method::POST,
+            "/api/automations/validate",
+            Some(&admin),
+            Some(validate("person")),
+        )
+        .await;
+    assert_eq!(invalid["valid"], false);
+    assert_eq!(invalid["errors"][0]["field"], "definition.trigger.camera_id");
+
+    // Sans image analysée récente, la photo est refusée proprement.
+    let id: Uuid = id.parse().unwrap();
+    let err = smart_home::cameras::detection::snapshot(&app.state, id)
+        .await
+        .unwrap_err();
+    assert!(err.contains("aucune image récente"), "{err}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn comfort_and_energy_cost_reports(pool: PgPool) {
     let app = setup(pool).await;
     let admin = app.admin().await;
@@ -3457,7 +3540,8 @@ async fn configuration_is_exported_and_imported(pool: PgPool) {
     .unwrap();
     let (s, cam, _) = post(
         "/api/cameras",
-        json!({"name": "Entrée", "stream_url": "rtsp://admin:SuperSecret42@192.168.1.196:554/stream1"}),
+        json!({"name": "Entrée", "stream_url": "rtsp://admin:SuperSecret42@192.168.1.196:554/stream1",
+            "motion_detection": true, "motion_sensitivity": 70}),
     )
     .await;
     assert_eq!(s, StatusCode::CREATED, "{cam}");
@@ -3551,6 +3635,7 @@ async fn configuration_is_exported_and_imported(pool: PgPool) {
     assert_eq!(file["settings"]["comfort"]["temperature_min"], 18.5);
     assert_eq!(file["devices"][0]["bindings"][0]["topic"], "maison/salon");
     assert_eq!(file["cameras"][0]["stream_url"], "rtsp://192.168.1.196:554/stream1");
+    assert_eq!(file["cameras"][0]["motion_detection"], true);
     assert_eq!(file["floor_plans"][0]["image"]["content_type"], "image/png");
     let (s, body, _) = post("/api/config/export", json!({"passphrase": "court"})).await;
     assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
@@ -3642,6 +3727,8 @@ async fn configuration_is_exported_and_imported(pool: PgPool) {
     let (_, cams, _) = app.call(Method::GET, "/api/cameras", Some(&admin), None).await;
     assert_eq!(cams[0]["id"], cam_id.as_str());
     assert_eq!(cams[0]["has_credentials"], true);
+    assert_eq!(cams[0]["motion_detection"], true);
+    assert_eq!(cams[0]["motion_sensitivity"], 70);
     let (_, settings, _) = app.call(Method::GET, "/api/settings", Some(&admin), None).await;
     assert_eq!(settings["meta"]["mqtt_password_source"], "interface");
     assert_eq!(settings["comfort"]["temperature_min"], 18.5);
