@@ -403,6 +403,9 @@ function OverviewContent({
             <ul className="flex flex-col divide-y divide-line">
               {isAdmin && shutters.data.length > 1 && (
                 <li className="flex items-center gap-3 py-2">
+                  <span className="grid h-8 w-7 shrink-0 place-items-center text-ink-2">
+                    <Blinds className="size-4" aria-hidden />
+                  </span>
                   <span className="text-sm font-medium text-ink">Tous les volets</span>
                   <div className="ml-auto">
                     <ShutterGroupControls shutters={shutters.data} scope="tous les volets" commandsEnabled={commandsEnabled} compact />

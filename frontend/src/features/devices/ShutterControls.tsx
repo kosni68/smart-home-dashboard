@@ -1,16 +1,15 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { ArrowDown, ArrowUp, Blinds, History, Square, type LucideIcon } from 'lucide-react';
-import { useId, useState } from 'react';
+import { ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpToLine, History, Info, Loader2, Pause, Square, type LucideIcon } from 'lucide-react';
+import { useId, useState, type ButtonHTMLAttributes, type CSSProperties, type ReactNode } from 'react';
 import { errorMessage } from '@/api/client';
 import { api, keys } from '@/api/endpoints';
-import { StatusBadge, TimeAgo, commandStatus } from '@/components/status';
+import { TimeAgo, commandStatus } from '@/components/status';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Card } from '@/components/ui/card';
 import { useAuth } from '@/hooks/useAuth';
 import { useToast, type ToastTone } from '@/hooks/useToast';
 import { cn } from '@/lib/cn';
-import type { Room, ShutterCommand, ShutterGroupResult, ShutterView } from '@/types/api';
+import type { PhysicalState, Room, ShutterCommand, ShutterGroupResult, ShutterView } from '@/types/api';
 import { CommandHistory } from './CommandHistory';
 import { commandLabels, commandText } from './commands';
 import { shutterStateLabels } from './ShutterConfigForm';
@@ -27,12 +26,32 @@ const moves: { cmd: Move; icon: LucideIcon }[] = [
 /** Positions proposées en un geste (100 % = ouvert). */
 const presets = [25, 50, 75];
 
+const stateIcons: Record<PhysicalState, LucideIcon> = {
+  open: ArrowUpToLine,
+  closed: ArrowDownToLine,
+  opening: ArrowUp,
+  closing: ArrowDown,
+  stopped: Pause,
+};
+
+const isMoving = (s: ShutterView) => s.state?.state === 'opening' || s.state?.state === 'closing';
+
 /** État rapporté, position comprise si le volet la gère. */
 export function shutterStateText(s: ShutterView): string {
   const state = s.state;
   if (!state) return 'État inconnu';
   const label = state.state ? shutterStateLabels[state.state] : 'État inconnu';
   return s.capabilities.position && state.position !== null ? `${label} · ${Math.round(state.position)} %` : label;
+}
+
+/** Part fermée du volet (0 : ouvert, 1 : fermé), `null` si l'état rapporté ne permet pas de la connaître. */
+export function closedFraction(s: ShutterView): number | null {
+  const state = s.state;
+  if (!state) return null;
+  if (state.position !== null) return 1 - Math.min(100, Math.max(0, state.position)) / 100;
+  if (state.state === 'open') return 0;
+  if (state.state === 'closed') return 1;
+  return null;
 }
 
 export interface ShutterGroup {
@@ -58,6 +77,91 @@ export function shutterDisabledReason(s: ShutterView, isAdmin: boolean, commands
   return null;
 }
 
+/** Volet illustré : le tablier descend selon la position rapportée (décoratif, l'état est aussi écrit). */
+export function ShutterVisual({ shutter, size = 'md' }: { shutter: ShutterView; size?: 'sm' | 'md' }) {
+  const closed = closedFraction(shutter);
+  const md = size === 'md';
+  return (
+    <div
+      aria-hidden
+      className={cn(
+        'relative shrink-0 overflow-hidden rounded-md border-line-strong',
+        md ? 'h-24 w-16 border-2' : 'h-8 w-7 border',
+        closed === null ? 'border-dashed bg-surface-2' : 'shutter-window',
+      )}
+    >
+      {md && <span className="absolute inset-y-0 left-1/2 w-0.5 -translate-x-1/2 bg-line-strong/60" />}
+      {closed !== null && (
+        <span className="shutter-apron absolute inset-x-0 top-0 transition-[height] duration-700 ease-out motion-reduce:transition-none" style={{ height: `${closed * 100}%` }}>
+          <span className={cn('absolute inset-x-0 bottom-0 bg-ink-2', md ? 'h-1' : 'h-0.5', isMoving(shutter) && 'animate-pulse-dot')} />
+        </span>
+      )}
+      {md && <span className="absolute inset-x-0 top-0 h-1.5 bg-line-strong" />}
+      {closed === null && <span className={cn('absolute inset-0 grid place-items-center font-semibold text-muted', md ? 'text-lg' : 'text-xs')}>?</span>}
+    </div>
+  );
+}
+
+/** Boutons accolés (contrôle segmenté). */
+function Segmented({ label, vertical = false, children }: { label: string; vertical?: boolean; children: ReactNode }) {
+  return (
+    <div role="group" aria-label={label} className={cn('inline-flex shrink-0 overflow-hidden rounded-lg border border-line bg-surface', vertical ? 'flex-col divide-y divide-line' : 'divide-x divide-line')}>
+      {children}
+    </div>
+  );
+}
+
+function Segment({ className, ...props }: ButtonHTMLAttributes<HTMLButtonElement>) {
+  return (
+    <button
+      type="button"
+      className={cn(
+        'inline-flex h-8 items-center justify-center gap-1.5 px-2.5 text-sm font-medium whitespace-nowrap text-ink transition-colors hover:bg-surface-2 focus-visible:-outline-offset-2 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent',
+        className,
+      )}
+      {...props}
+    />
+  );
+}
+
+/** Ouvrir, arrêter, fermer : `pending` (commande en cours d'envoi) affiche un indicateur sur son bouton. */
+function MoveButtons({
+  label,
+  supported,
+  disabled,
+  title,
+  pending,
+  onMove,
+  ariaLabel,
+  vertical = false,
+  showLabels = false,
+}: {
+  label: string;
+  supported: (cmd: Move) => boolean;
+  disabled: boolean;
+  title: (cmd: Move, supported: boolean) => string | undefined;
+  pending: ShutterCommand | null;
+  onMove: (cmd: Move) => void;
+  ariaLabel: (cmd: Move) => string;
+  vertical?: boolean;
+  showLabels?: boolean;
+}) {
+  return (
+    <Segmented label={label} vertical={vertical}>
+      {moves.map(({ cmd, icon: Icon }) => {
+        const ok = supported(cmd);
+        const Shown = pending === cmd ? Loader2 : Icon;
+        return (
+          <Segment key={cmd} className={cn(vertical && 'h-9 w-11')} disabled={!ok || disabled} title={title(cmd, ok)} aria-label={ariaLabel(cmd)} onClick={() => onMove(cmd)}>
+            <Shown className={cn('size-4', pending === cmd && 'animate-spin')} aria-hidden />
+            {showLabels && commandLabels[cmd]}
+          </Segment>
+        );
+      })}
+    </Segmented>
+  );
+}
+
 function useShutterCommand(s: ShutterView) {
   const qc = useQueryClient();
   const { push } = useToast();
@@ -75,35 +179,19 @@ function useShutterCommand(s: ShutterView) {
   });
 }
 
-/** Ouvrir, arrêter, fermer et, si le volet le gère, positionnement précis (pas en version compacte). */
-export function ShutterControls({ shutter, reason, compact = false }: { shutter: ShutterView; reason: string | null; compact?: boolean }) {
-  const send = useShutterCommand(shutter);
-  const disabled = reason !== null || send.isPending;
+/** Commandes de mouvement d'un volet (`compact` : en ligne, sinon empilées comme un interrupteur mural). */
+function ShutterMoves({ shutter, reason, send, compact = false }: { shutter: ShutterView; reason: string | null; send: ReturnType<typeof useShutterCommand>; compact?: boolean }) {
   return (
-    <div className="flex flex-col gap-3">
-      <div className={cn('flex', compact ? 'gap-1' : 'gap-2')}>
-        {moves.map(({ cmd, icon: Icon }) => {
-          const supported = shutter.capabilities[cmd];
-          return (
-            <Button
-              key={cmd}
-              size={compact ? 'sm' : 'md'}
-              className={cn(compact ? 'px-2' : 'flex-1 justify-center')}
-              disabled={!supported || disabled}
-              title={!supported ? 'Capacité non déclarée' : (reason ?? (compact ? commandLabels[cmd] : undefined))}
-              aria-label={`${commandLabels[cmd]} « ${shutter.name} »`}
-              onClick={() => send.mutate({ command: cmd })}
-            >
-              <Icon className="size-4" aria-hidden />
-              {!compact && commandLabels[cmd]}
-            </Button>
-          );
-        })}
-      </div>
-      {!compact && shutter.capabilities.position && (
-        <PositionControl shutter={shutter} disabled={disabled} onSend={(value) => send.mutate({ command: 'set_position', value })} />
-      )}
-    </div>
+    <MoveButtons
+      label={`Commandes de « ${shutter.name} »`}
+      vertical={!compact}
+      supported={(cmd) => shutter.capabilities[cmd]}
+      disabled={reason !== null || send.isPending}
+      title={(cmd, ok) => (!ok ? 'Capacité non déclarée' : (reason ?? commandLabels[cmd]))}
+      pending={send.isPending ? (send.variables?.command ?? null) : null}
+      ariaLabel={(cmd) => `${commandLabels[cmd]} « ${shutter.name} »`}
+      onMove={(cmd) => send.mutate({ command: cmd })}
+    />
   );
 }
 
@@ -112,12 +200,14 @@ function PositionControl({ shutter, disabled, onSend }: { shutter: ShutterView; 
   const current = shutter.state?.position;
   const [target, setTarget] = useState(() => (current !== null && current !== undefined ? Math.round(current / 5) * 5 : 50));
   return (
-    <div className="flex flex-col gap-2 rounded-lg border border-line p-3">
+    <div className="flex flex-col gap-1.5">
       <div className="flex items-center justify-between gap-2 text-xs">
-        <label htmlFor={id} className="text-ink-2">
-          Position cible (100 % = ouvert)
+        <label htmlFor={id} className="font-medium text-ink-2">
+          Position cible
         </label>
-        <span className="font-medium text-ink tabular">{target} %</span>
+        <span className="text-ink-2">
+          <span className="font-semibold text-ink tabular">{target} %</span> ouvert
+        </span>
       </div>
       <input
         id={id}
@@ -128,27 +218,28 @@ function PositionControl({ shutter, disabled, onSend }: { shutter: ShutterView; 
         value={target}
         disabled={disabled}
         aria-valuetext={`${target} % ouvert`}
-        className="w-full accent-accent disabled:cursor-not-allowed disabled:opacity-50"
+        className="range"
+        style={{ '--fill': `${target}%` } as CSSProperties}
         onChange={(e) => setTarget(Number(e.target.value))}
       />
-      <div className="flex flex-wrap items-center gap-1.5">
-        {presets.map((p) => (
-          <Button
-            key={p}
-            size="sm"
-            variant="ghost"
-            className="tabular"
-            disabled={disabled}
-            aria-label={`Positionner « ${shutter.name} » à ${p} %`}
-            onClick={() => {
-              setTarget(p);
-              onSend(p);
-            }}
-          >
-            {p} %
-          </Button>
-        ))}
-        <Button size="sm" className="ml-auto" disabled={disabled} aria-label={`Positionner « ${shutter.name} » à ${target} %`} onClick={() => onSend(target)}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Segmented label="Positions prédéfinies">
+          {presets.map((p) => (
+            <Segment
+              key={p}
+              className="tabular"
+              disabled={disabled}
+              aria-label={`Positionner « ${shutter.name} » à ${p} %`}
+              onClick={() => {
+                setTarget(p);
+                onSend(p);
+              }}
+            >
+              {p} %
+            </Segment>
+          ))}
+        </Segmented>
+        <Button size="sm" disabled={disabled} aria-label={`Positionner « ${shutter.name} » à ${target} %`} onClick={() => onSend(target)}>
           Positionner
         </Button>
       </div>
@@ -156,85 +247,140 @@ function PositionControl({ shutter, disabled, onSend }: { shutter: ShutterView; 
   );
 }
 
-/** État rapporté par l'équipement (jamais la dernière commande envoyée). */
-function ShutterState({ shutter }: { shutter: ShutterView }) {
+/** Grande valeur (position, à défaut état) et ligne d'état rapporté. */
+function ShutterReading({ shutter }: { shutter: ShutterView }) {
   const state = shutter.state;
+  if (!state) {
+    return (
+      <>
+        <p className="text-base font-semibold text-muted">État inconnu</p>
+        <p className="mt-0.5 text-xs text-muted">{shutter.has_feedback ? 'Aucun retour d’état reçu pour le moment' : 'Aucun topic de retour d’état configuré'}</p>
+      </>
+    );
+  }
+  const label = state.state ? shutterStateLabels[state.state] : 'État inconnu';
+  const Icon = state.state ? stateIcons[state.state] : Info;
+  const position = shutter.capabilities.position ? state.position : null;
   return (
-    <div className="rounded-lg bg-surface-2 p-3 text-sm">
-      <p className="text-xs text-ink-2">État rapporté par l'équipement</p>
-      {state ? (
-        <>
-          <p className="mt-1 font-medium text-ink">{shutterStateText(shutter)}</p>
-          {shutter.capabilities.position && state.position !== null && (
-            <div className="mt-2 h-2 overflow-hidden rounded-full bg-line" role="meter" aria-valuemin={0} aria-valuemax={100} aria-valuenow={state.position} aria-label="Position (100 % = ouvert)">
-              <div className="h-full rounded-full bg-accent" style={{ width: `${state.position}%` }} />
-            </div>
-          )}
-          <p className="mt-1 text-xs text-muted">
-            Rapporté <TimeAgo iso={state.reported_at} />
-          </p>
-        </>
+    <>
+      {position !== null ? (
+        <p className="flex items-baseline gap-1.5">
+          <span className="text-3xl font-semibold tracking-tight text-ink tabular">{Math.round(position)} %</span>
+          <span className="text-sm text-ink-2">ouvert</span>
+        </p>
       ) : (
-        <p className="mt-1 text-ink-2">{shutter.has_feedback ? 'Aucun retour d’état reçu pour le moment' : 'Aucun topic de retour d’état configuré'}</p>
+        <p className="text-xl font-semibold tracking-tight text-ink">{label}</p>
       )}
+      {position !== null && (
+        <p className={cn('mt-0.5 flex items-center gap-1 text-xs text-ink-2', isMoving(shutter) && 'font-medium text-accent-ink')}>
+          <Icon className={cn('size-3.5', isMoving(shutter) && 'animate-pulse-dot')} aria-hidden />
+          {label}
+        </p>
+      )}
+      <p className="mt-0.5 text-xs text-muted">
+        Rapporté <TimeAgo iso={state.reported_at} />
+      </p>
+    </>
+  );
+}
+
+const toneText = { good: 'text-good', critical: 'text-critical', warning: 'text-warning', serious: 'text-serious', accent: 'text-accent', neutral: 'text-muted' } as const;
+
+/** Dernière commande et accès à l'historique. */
+function LastCommand({ shutter }: { shutter: ShutterView }) {
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const last = shutter.last_command;
+  const status = last ? commandStatus(last.status) : null;
+  const StatusIcon = status?.icon;
+  return (
+    <div className="flex items-center justify-between gap-2 border-t border-line pt-2 text-xs text-ink-2">
+      {last && status && StatusIcon ? (
+        <span className="inline-flex min-w-0 items-center gap-1.5" title={status.label}>
+          <StatusIcon className={cn('size-3.5 shrink-0', toneText[status.tone])} aria-hidden />
+          <span className="truncate">
+            {commandText(last)} · {status.label.toLowerCase()}
+          </span>
+        </span>
+      ) : (
+        <span className="text-muted">Aucune commande envoyée</span>
+      )}
+      <Button size="sm" variant="ghost" className="-mr-2 shrink-0" aria-label={`Historique des commandes de « ${shutter.name} »`} title="Historique des commandes" onClick={() => setHistoryOpen(true)}>
+        <History className="size-4" aria-hidden />
+      </Button>
+      {historyOpen && <CommandHistory device={shutter} onClose={() => setHistoryOpen(false)} />}
     </div>
   );
 }
 
-/** État et commandes d'un volet (carte, fenêtre du plan). */
-export function ShutterPanel({ shutter, commandsEnabled }: { shutter: ShutterView; commandsEnabled: boolean }) {
+/**
+ * État et commandes d'un volet (page des volets, fenêtre du plan).
+ * `generalNotice` : affiche aussi les raisons communes à tous les volets
+ * (lecteur, commandes désactivées), que la page signale une seule fois.
+ */
+export function ShutterPanel({
+  shutter,
+  commandsEnabled,
+  showName = false,
+  history = false,
+  generalNotice = true,
+}: {
+  shutter: ShutterView;
+  commandsEnabled: boolean;
+  showName?: boolean;
+  history?: boolean;
+  generalNotice?: boolean;
+}) {
   const { isAdmin } = useAuth();
+  const send = useShutterCommand(shutter);
   const reason = shutterDisabledReason(shutter, isAdmin, commandsEnabled);
+  const notice = generalNotice || (isAdmin && commandsEnabled) ? reason : null;
+  const disabled = reason !== null || send.isPending;
   return (
     <div className="flex flex-col gap-3">
-      <ShutterState shutter={shutter} />
-      <ShutterControls shutter={shutter} reason={reason} />
-      {reason && <p className="text-xs text-muted">{reason}</p>}
-    </div>
-  );
-}
-
-export function ShutterCard({ shutter, roomName, commandsEnabled }: { shutter: ShutterView; roomName?: string; commandsEnabled: boolean }) {
-  const [historyOpen, setHistoryOpen] = useState(false);
-  return (
-    <Card className="flex flex-col gap-3 p-4">
-      <div className="flex items-start justify-between gap-2">
-        <div>
-          <h3 className="text-sm font-semibold text-ink">{shutter.name}</h3>
-          <p className="text-xs text-muted">{roomName ?? 'Sans pièce'}</p>
+      <div className="flex items-center gap-4">
+        <ShutterVisual shutter={shutter} />
+        <div className="min-w-0 flex-1">
+          {showName && (
+            <div className="mb-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+              <h3 className="truncate text-sm font-semibold text-ink">{shutter.name}</h3>
+              {!shutter.configured && <Badge tone="warning">À configurer</Badge>}
+              {!shutter.enabled && <Badge>Désactivé</Badge>}
+            </div>
+          )}
+          <ShutterReading shutter={shutter} />
+          {shutter.pending_command && (
+            <p className="mt-1 inline-flex items-center gap-1 text-xs text-accent-ink">
+              <Loader2 className="size-3 animate-spin" aria-hidden /> En attente de confirmation
+            </p>
+          )}
         </div>
-        {shutter.configured ? <Badge tone="good">Configuré</Badge> : <Badge tone="warning">À configurer</Badge>}
+        <ShutterMoves shutter={shutter} reason={reason} send={send} />
       </div>
-      <ShutterPanel shutter={shutter} commandsEnabled={commandsEnabled} />
-      <div className="flex items-center justify-between gap-2 border-t border-line pt-3 text-xs text-ink-2">
-        {shutter.last_command ? (
-          <span className="flex flex-wrap items-center gap-1.5">
-            Dernière commande : {commandText(shutter.last_command)} <StatusBadge def={commandStatus(shutter.last_command.status)} />
-          </span>
-        ) : (
-          <span>Aucune commande envoyée</span>
-        )}
-        <Button size="sm" variant="ghost" onClick={() => setHistoryOpen(true)}>
-          <History className="size-4" aria-hidden /> Historique
-        </Button>
-      </div>
-      {historyOpen && <CommandHistory device={shutter} onClose={() => setHistoryOpen(false)} />}
-    </Card>
+      {shutter.capabilities.position && <PositionControl shutter={shutter} disabled={disabled} onSend={(value) => send.mutate({ command: 'set_position', value })} />}
+      {notice && (
+        <p className="flex items-start gap-1.5 text-xs text-muted">
+          <Info className="mt-px size-3.5 shrink-0" aria-hidden />
+          {notice}
+        </p>
+      )}
+      {history && <LastCommand shutter={shutter} />}
+    </div>
   );
 }
 
 /** Ligne compacte (vue d'ensemble). */
 export function ShutterRow({ shutter, commandsEnabled }: { shutter: ShutterView; commandsEnabled: boolean }) {
   const { isAdmin } = useAuth();
+  const send = useShutterCommand(shutter);
   const reason = shutterDisabledReason(shutter, isAdmin, commandsEnabled);
   return (
     <li className="flex items-center gap-3 py-2">
-      <Blinds className="size-4 shrink-0 text-muted" aria-hidden />
+      <ShutterVisual shutter={shutter} size="sm" />
       <div className="flex min-w-0 flex-col">
         <span className="truncate text-sm text-ink">{shutter.name}</span>
-        <span className="text-xs text-muted">{shutterStateText(shutter)}</span>
+        <span className={cn('text-xs', isMoving(shutter) ? 'text-accent-ink' : 'text-muted')}>{shutterStateText(shutter)}</span>
       </div>
-      <div className="ml-auto">{isAdmin ? <ShutterControls shutter={shutter} reason={reason} compact /> : null}</div>
+      <div className="ml-auto">{isAdmin ? <ShutterMoves shutter={shutter} reason={reason} send={send} compact /> : null}</div>
     </li>
   );
 }
@@ -274,24 +420,15 @@ export function ShutterGroupControls({ shutters, scope, commandsEnabled, compact
   });
   const reason = !commandsEnabled ? 'Commandes désactivées' : targets.length === 0 ? 'Aucun volet activé' : null;
   return (
-    <div className={cn('flex', compact ? 'gap-1' : 'gap-2')} role="group" aria-label={`Commandes groupées : ${scope}`}>
-      {moves.map(({ cmd, icon: Icon }) => {
-        const supported = targets.some((s) => s.capabilities[cmd]);
-        return (
-          <Button
-            key={cmd}
-            size="sm"
-            className={cn(compact && 'px-2')}
-            disabled={!supported || reason !== null || send.isPending}
-            title={reason ?? (supported ? `${commandLabels[cmd]} ${scope}` : 'Aucun volet ne déclare cette capacité')}
-            aria-label={`${commandLabels[cmd]} ${scope}`}
-            onClick={() => send.mutate(cmd)}
-          >
-            <Icon className="size-4" aria-hidden />
-            {!compact && commandLabels[cmd]}
-          </Button>
-        );
-      })}
-    </div>
+    <MoveButtons
+      label={`Commandes groupées : ${scope}`}
+      showLabels={!compact}
+      supported={(cmd) => targets.some((s) => s.capabilities[cmd])}
+      disabled={reason !== null || send.isPending}
+      title={(cmd, ok) => reason ?? (ok ? `${commandLabels[cmd]} ${scope}` : 'Aucun volet ne déclare cette capacité')}
+      pending={send.isPending ? (send.variables ?? null) : null}
+      ariaLabel={(cmd) => `${commandLabels[cmd]} ${scope}`}
+      onMove={(cmd) => send.mutate(cmd)}
+    />
   );
 }

@@ -1,8 +1,11 @@
 import { useQuery } from '@tanstack/react-query';
+import { Info } from 'lucide-react';
+import { useId } from 'react';
 import { api, keys } from '@/api/endpoints';
 import { PageHeader } from '@/components/PageHeader';
 import { ErrorState, LoadingState, NotConfigured } from '@/components/states';
-import { ShutterCard, ShutterGroupControls, groupShuttersByRoom } from '@/features/devices/ShutterControls';
+import { Card } from '@/components/ui/card';
+import { ShutterGroupControls, ShutterPanel, groupShuttersByRoom, type ShutterGroup } from '@/features/devices/ShutterControls';
 import { useAuth } from '@/hooks/useAuth';
 
 export function ShuttersPage() {
@@ -19,7 +22,14 @@ export function ShuttersPage() {
       <PageHeader
         title="Volets roulants"
         description="État rapporté par les équipements et commandes confirmées par retour d'état"
-        actions={isAdmin && all.length > 1 ? <ShutterGroupControls shutters={all} scope="tous les volets" commandsEnabled={commandsEnabled} /> : undefined}
+        actions={
+          isAdmin && all.length > 1 ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-sm text-ink-2">Tous les volets</span>
+              <ShutterGroupControls shutters={all} scope="tous les volets" commandsEnabled={commandsEnabled} />
+            </div>
+          ) : undefined
+        }
       />
       {shutters.isLoading && <LoadingState />}
       {shutters.isError && <ErrorState error={shutters.error} onRetry={() => void shutters.refetch()} />}
@@ -35,28 +45,56 @@ export function ShuttersPage() {
           link={{ to: '/rooms', label: 'Pièces et équipements' }}
         />
       )}
-      {all.length > 0 && !commandsEnabled && (
-        <p className="mb-4 rounded-lg border border-line bg-surface-2 px-3 py-2 text-sm text-ink-2">
-          L'envoi de commandes est désactivé (Configuration › Sécurité). Les états restent consultables.
+      {all.length > 0 && (!isAdmin || !commandsEnabled) && (
+        <p className="mb-4 flex items-start gap-2 rounded-lg border border-line bg-surface-2 px-3 py-2 text-sm text-ink-2">
+          <Info className="mt-0.5 size-4 shrink-0" aria-hidden />
+          {!isAdmin ? (
+            <span>
+              <strong className="font-medium text-ink">Réservé aux administrateurs</strong> : les volets restent consultables, les commandes ne sont pas disponibles.
+            </span>
+          ) : (
+            <span>L'envoi de commandes est désactivé (Configuration › Sécurité). Les états restent consultables.</span>
+          )}
         </p>
       )}
-      <div className="flex flex-col gap-6">
+      <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-2 2xl:grid-cols-3">
         {groups.map((g) => (
-          <section key={g.key} aria-label={groups.length > 1 ? g.name : undefined}>
-            {groups.length > 1 && (
-              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                <h2 className="text-base font-semibold text-ink">{g.name}</h2>
-                {isAdmin && g.shutters.length > 1 && <ShutterGroupControls shutters={g.shutters} scope={`les volets « ${g.name} »`} commandsEnabled={commandsEnabled} compact />}
-              </div>
-            )}
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-              {g.shutters.map((s) => (
-                <ShutterCard key={s.id} shutter={s} roomName={rooms.data?.find((r) => r.id === s.room_id)?.name} commandsEnabled={commandsEnabled} />
-              ))}
-            </div>
-          </section>
+          <RoomShutters key={g.key} group={g} titled={groups.length > 1} commandsEnabled={commandsEnabled} />
         ))}
       </div>
     </>
+  );
+}
+
+/** Volets d'une pièce, avec les commandes de la pièce dès qu'elle en compte plusieurs. */
+function RoomShutters({ group, titled, commandsEnabled }: { group: ShutterGroup; titled: boolean; commandsEnabled: boolean }) {
+  const { isAdmin } = useAuth();
+  const titleId = useId();
+  const count = group.shutters.length;
+  return (
+    <Card>
+      <section aria-labelledby={titled ? titleId : undefined}>
+        {titled && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-3">
+            <div className="min-w-0">
+              <h2 id={titleId} className="truncate text-base font-semibold text-ink">
+                {group.name}
+              </h2>
+              <p className="text-xs text-muted">
+                {count} volet{count > 1 ? 's' : ''}
+              </p>
+            </div>
+            {isAdmin && count > 1 && <ShutterGroupControls shutters={group.shutters} scope={`les volets « ${group.name} »`} commandsEnabled={commandsEnabled} compact />}
+          </div>
+        )}
+        <ul className="divide-y divide-line">
+          {group.shutters.map((s) => (
+            <li key={s.id} className="p-4">
+              <ShutterPanel shutter={s} commandsEnabled={commandsEnabled} showName history generalNotice={false} />
+            </li>
+          ))}
+        </ul>
+      </section>
+    </Card>
   );
 }

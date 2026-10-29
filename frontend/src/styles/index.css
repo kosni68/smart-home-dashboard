@@ -445,6 +445,63 @@ body::after {
   .tabular {
     font-variant-numeric: tabular-nums;
   }
+
+  /* Volet illustré : vitre (ciel) et tablier à lames, aux couleurs du style. */
+  .shutter-window {
+    background: linear-gradient(to bottom, color-mix(in oklab, var(--accent) 35%, var(--surface)), var(--accent-soft));
+  }
+  .shutter-apron {
+    background: repeating-linear-gradient(
+      to bottom,
+      color-mix(in oklab, var(--ink-2) 28%, var(--surface)) 0 3px,
+      color-mix(in oklab, var(--ink-2) 55%, var(--surface)) 3px 4px
+    );
+  }
+
+  /* Curseur : piste remplie jusqu'à la valeur (--fill, en %) et poignée aux couleurs du style. */
+  .range {
+    appearance: none;
+    height: 1.5rem;
+    width: 100%;
+    background: transparent;
+    cursor: pointer;
+  }
+  .range::-webkit-slider-runnable-track {
+    height: 6px;
+    border-radius: 999px;
+    background: linear-gradient(to right, var(--accent) var(--fill, 0%), var(--line-strong) var(--fill, 0%));
+  }
+  .range::-webkit-slider-thumb {
+    appearance: none;
+    width: 18px;
+    height: 18px;
+    margin-top: -6px;
+    border: 2px solid var(--accent);
+    border-radius: var(--radius-2xl);
+    background: var(--surface);
+    box-shadow: var(--accent-glow);
+  }
+  .range::-moz-range-track {
+    height: 6px;
+    border-radius: 999px;
+    background: var(--line-strong);
+  }
+  .range::-moz-range-progress {
+    height: 6px;
+    border-radius: 999px;
+    background: var(--accent);
+  }
+  .range::-moz-range-thumb {
+    width: 14px;
+    height: 14px;
+    border: 2px solid var(--accent);
+    border-radius: var(--radius-2xl);
+    background: var(--surface);
+  }
+  .range:disabled {
+    cursor: not-allowed;
+    opacity: 0.5;
+  }
 }
 
 /* Détails propres à un style, hors des aperçus. */
