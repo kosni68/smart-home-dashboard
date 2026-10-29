@@ -6,6 +6,7 @@
 
 pub mod detection;
 pub mod mediamtx;
+pub mod motion;
 pub mod onvif;
 pub mod probe;
 pub mod recording;
@@ -13,7 +14,7 @@ pub mod timeline;
 
 use std::{
     collections::{BTreeMap, HashMap},
-    sync::{Mutex, RwLock},
+    sync::{Arc, Mutex, RwLock},
     time::{Duration, Instant},
 };
 
@@ -28,6 +29,7 @@ use uuid::Uuid;
 use self::{
     detection::{CameraActivity, CameraEvent},
     mediamtx::{MediaMtxClient, PathState, RecordingSpec, Transcode, build_path_specs, conf_matches},
+    motion::Frame,
     recording::ActiveRecording,
 };
 use crate::{
@@ -57,6 +59,8 @@ pub struct CameraRow {
     pub path_name: String,
     pub onvif_enabled: bool,
     pub onvif_port: i32,
+    pub motion_detection: bool,
+    pub motion_sensitivity: i32,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -86,7 +90,7 @@ pub struct CameraStatus {
     pub message: Option<String>,
     /// Fin prévue de l'enregistrement en cours.
     pub recording_until: Option<DateTime<Utc>>,
-    /// Détection ONVIF (absente si désactivée).
+    /// Détection ONVIF ou par analyse de l'image (absente si désactivée).
     pub activity: Option<CameraActivity>,
 }
 
@@ -135,6 +139,8 @@ pub struct CameraView {
     pub sub_path_name: Option<String>,
     pub onvif_enabled: bool,
     pub onvif_port: i32,
+    pub motion_detection: bool,
+    pub motion_sensitivity: i32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stream_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -171,6 +177,11 @@ pub struct CameraInput {
     pub onvif_enabled: bool,
     #[serde(default = "default_onvif_port")]
     pub onvif_port: i32,
+    /// Détection de mouvement par analyse de l'image (caméras sans ONVIF).
+    #[serde(default)]
+    pub motion_detection: bool,
+    #[serde(default = "default_motion_sensitivity")]
+    pub motion_sensitivity: i32,
     /// Identifiants explicites (prioritaires sur ceux contenus dans l'URL).
     #[serde(default)]
     pub username: Option<String>,
@@ -191,6 +202,9 @@ fn default_transcode() -> String {
 }
 fn default_onvif_port() -> i32 {
     i32::from(onvif::DEFAULT_PORT)
+}
+fn default_motion_sensitivity() -> i32 {
+    motion::DEFAULT_SENSITIVITY
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -235,6 +249,16 @@ pub async fn validate_input(input: CameraInput, network: &NetworkPolicy) -> AppR
         (1..=65535).contains(&input.onvif_port),
         "onvif_port",
         "port de 1 à 65535",
+    );
+    v.check(
+        (1..=100).contains(&input.motion_sensitivity),
+        "motion_sensitivity",
+        "sensibilité de 1 à 100",
+    );
+    v.check(
+        !(input.motion_detection && input.onvif_enabled),
+        "motion_detection",
+        "inutile avec la détection ONVIF, qui signale déjà les mouvements",
     );
     if let Some(user) = &input.username {
         v.check(user.chars().count() <= 128, "username", "128 caractères maximum");
@@ -287,7 +311,8 @@ pub async fn validate_input(input: CameraInput, network: &NetworkPolicy) -> AppR
 
 const SELECT_CAMERA: &str =
     "SELECT id, name, location, room_id, stream_url, substream_url, enabled, protocol, transcode,
-    always_on, sort_order, path_name, onvif_enabled, onvif_port, created_at, updated_at FROM cameras";
+    always_on, sort_order, path_name, onvif_enabled, onvif_port, motion_detection, motion_sensitivity,
+    created_at, updated_at FROM cameras";
 
 pub async fn list_cameras(db: &PgPool) -> Result<Vec<CameraRow>, sqlx::Error> {
     sqlx::query_as(&format!("{SELECT_CAMERA} ORDER BY sort_order, name"))
@@ -316,8 +341,8 @@ pub async fn create_camera(app: &AppState, input: CameraInput) -> AppResult<Came
     };
     let mut tx = app.db.begin().await?;
     sqlx::query(
-        "INSERT INTO cameras (id, name, location, room_id, stream_url, substream_url, enabled, protocol, transcode, always_on, sort_order, path_name, onvif_enabled, onvif_port)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
+        "INSERT INTO cameras (id, name, location, room_id, stream_url, substream_url, enabled, protocol, transcode, always_on, sort_order, path_name, onvif_enabled, onvif_port, motion_detection, motion_sensitivity)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)",
     )
     .bind(id)
     .bind(i.name.trim())
@@ -333,6 +358,8 @@ pub async fn create_camera(app: &AppState, input: CameraInput) -> AppResult<Came
     .bind(path_name_for(id))
     .bind(i.onvif_enabled)
     .bind(i.onvif_port)
+    .bind(i.motion_detection)
+    .bind(i.motion_sensitivity)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -361,7 +388,8 @@ pub async fn update_camera(app: &AppState, id: Uuid, input: CameraInput) -> AppR
     sqlx::query(
         "UPDATE cameras SET name = $2, location = $3, room_id = $4, stream_url = $5, substream_url = $6, enabled = $7,
             protocol = $8, transcode = $9, always_on = $10, sort_order = COALESCE($11, sort_order),
-            onvif_enabled = $12, onvif_port = $13, updated_at = now()
+            onvif_enabled = $12, onvif_port = $13, motion_detection = $14, motion_sensitivity = $15,
+            updated_at = now()
          WHERE id = $1",
     )
     .bind(id)
@@ -377,6 +405,8 @@ pub async fn update_camera(app: &AppState, id: Uuid, input: CameraInput) -> AppR
     .bind(i.sort_order)
     .bind(i.onvif_enabled)
     .bind(i.onvif_port)
+    .bind(i.motion_detection)
+    .bind(i.motion_sensitivity)
     .execute(&app.db)
     .await?;
 
@@ -476,6 +506,8 @@ pub fn to_view(cam: &CameraRow, status: CameraStatus, admin: bool, has_credentia
         sub_path_name: cam.substream_url.as_ref().map(|_| format!("{}-sub", cam.path_name)),
         onvif_enabled: cam.onvif_enabled,
         onvif_port: cam.onvif_port,
+        motion_detection: cam.motion_detection,
+        motion_sensitivity: cam.motion_sensitivity,
         stream_url: admin.then(|| cam.stream_url.clone()),
         substream_url: if admin { cam.substream_url.clone() } else { None },
         has_credentials: admin.then_some(has_credentials),
@@ -501,6 +533,8 @@ pub struct CameraService {
     detection_reload: Notify,
     /// Dernière vignette de détection, par caméra (limitation).
     last_snapshot: Mutex<HashMap<Uuid, Instant>>,
+    /// Dernière image analysée, par caméra (détection de mouvement).
+    frames: Mutex<HashMap<Uuid, (Instant, Arc<Frame>)>>,
 }
 
 impl CameraService {
@@ -519,6 +553,7 @@ impl CameraService {
             activity: RwLock::new(HashMap::new()),
             detection_reload: Notify::new(),
             last_snapshot: Mutex::new(HashMap::new()),
+            frames: Mutex::new(HashMap::new()),
         }
     }
 
@@ -538,6 +573,24 @@ impl CameraService {
 
     pub fn clear_activity(&self, id: Uuid) {
         self.activity.write().expect("verrou détection").remove(&id);
+        self.frames.lock().expect("verrou images").remove(&id);
+    }
+
+    pub fn store_frame(&self, id: Uuid, frame: Arc<Frame>) {
+        self.frames
+            .lock()
+            .expect("verrou images")
+            .insert(id, (Instant::now(), frame));
+    }
+
+    /// Dernière image analysée, si elle date de moins de `max_age`.
+    pub fn latest_frame(&self, id: Uuid, max_age: Duration) -> Option<Arc<Frame>> {
+        self.frames
+            .lock()
+            .expect("verrou images")
+            .get(&id)
+            .filter(|(at, _)| at.elapsed() <= max_age)
+            .map(|(_, frame)| frame.clone())
     }
 
     fn recording_until(&self, id: Uuid) -> Option<DateTime<Utc>> {
@@ -859,6 +912,8 @@ mod tests {
             clear_credentials: false,
             onvif_enabled: false,
             onvif_port: 80,
+            motion_detection: false,
+            motion_sensitivity: 50,
         }
     }
 
@@ -906,11 +961,25 @@ mod tests {
         i.protocol = "flash".into();
         i.transcode = "mpeg2".into();
         i.name = "  ".into();
+        i.motion_sensitivity = 0;
         match validate_input(i, &lan()).await {
             Err(AppError::Validation(fields)) => {
                 let names: Vec<&str> = fields.iter().map(|f| f.field.as_str()).collect();
                 assert!(names.contains(&"protocol") && names.contains(&"transcode") && names.contains(&"name"));
+                assert!(names.contains(&"motion_sensitivity"));
             }
+            other => panic!("validation attendue, obtenu {other:?}", other = other.is_ok()),
+        }
+    }
+
+    #[tokio::test]
+    async fn motion_analysis_and_onvif_are_exclusive() {
+        let mut i = input("rtsp://192.168.1.196/stream1");
+        i.motion_detection = true;
+        assert!(validate_input(i.clone(), &lan()).await.is_ok());
+        i.onvif_enabled = true;
+        match validate_input(i, &lan()).await {
+            Err(AppError::Validation(fields)) => assert_eq!(fields[0].field, "motion_detection"),
             other => panic!("validation attendue, obtenu {other:?}", other = other.is_ok()),
         }
     }

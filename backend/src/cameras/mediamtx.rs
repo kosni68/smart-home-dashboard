@@ -29,6 +29,7 @@ pub struct MediaMtxClient {
     http: reqwest::Client,
     base: String,
     playback_base: String,
+    rtsp_base: String,
     user: Option<String>,
     password: Option<Secret>,
 }
@@ -61,6 +62,7 @@ impl MediaMtxClient {
             http,
             base: cfg.api_url.trim_end_matches('/').to_string(),
             playback_base: cfg.playback_url.trim_end_matches('/').to_string(),
+            rtsp_base: cfg.rtsp_url.trim_end_matches('/').to_string(),
             user: cfg.api_user.clone(),
             password: cfg.api_password.clone(),
         }
@@ -84,6 +86,11 @@ impl MediaMtxClient {
             return Ok(Vec::new());
         }
         Self::check(resp).await?.json().await.map_err(|e| e.to_string())
+    }
+
+    /// URL de lecture d'un chemin par le serveur RTSP interne.
+    pub fn rtsp_url(&self, path: &str) -> String {
+        format!("{}/{path}", self.rtsp_base)
     }
 
     fn request(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {

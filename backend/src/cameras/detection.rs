@@ -1,10 +1,12 @@
 //! Détection d'activité par les caméras (mouvement, personne) à partir de
-//! leurs événements ONVIF : état affiché en direct, journal et déclencheurs
-//! des scénarios.
+//! leurs événements ONVIF, ou du mouvement par analyse de l'image pour les
+//! caméras qui en sont dépourvues (voir [`super::motion`]) : état affiché en
+//! direct, journal et déclencheurs des scénarios.
 //!
-//! Une tâche d'écoute par caméra (abonnement « pull-point ») ; en cas
-//! d'échec, nouvel abonnement après un délai croissant (10 s à 5 min).
-//! L'état est conservé en mémoire : il repart de zéro au redémarrage.
+//! Une tâche d'écoute par caméra (abonnement « pull-point » ou lecture du
+//! flux) ; en cas d'échec, nouvelle tentative après un délai croissant
+//! (10 s à 5 min). L'état est conservé en mémoire : il repart de zéro au
+//! redémarrage.
 
 use std::{
     collections::{HashMap, hash_map::Entry},
@@ -17,7 +19,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::{
-    CameraRow, camera_credentials, get_camera, list_cameras,
+    CameraRow, camera_credentials, get_camera, list_cameras, motion,
     onvif::{Detection, OnvifClient, OnvifEvent},
     timeline,
 };
@@ -30,6 +32,8 @@ use crate::{
 /// Un état « actif » sans nouvelle de la caméra depuis ce délai est abandonné
 /// (caméras qui n'envoient pas la fin de l'événement).
 pub const RESET_AFTER_SECONDS: i64 = 600;
+/// Source des événements ONVIF dans le journal.
+const ONVIF_SOURCE: &str = "onvif";
 
 /// État de détection d'une caméra.
 #[derive(Debug, Clone, Default, Serialize)]
@@ -142,11 +146,56 @@ impl From<Detection> for CameraEvent {
     }
 }
 
-fn publish_status(app: &AppState, camera_id: Uuid) {
+pub(super) fn publish_status(app: &AppState, camera_id: Uuid) {
     app.hub.publish(
         "camera_status",
         &serde_json::json!({ "camera_id": camera_id, "status": app.cameras.status(camera_id) }),
     );
+}
+
+/// Écoute établie : état, et journal si elle était en panne.
+pub(super) fn listening_started(app: &AppState, cam: &CameraRow, source: &str) {
+    let recovered = app.cameras.update_activity(cam.id, |a| {
+        let recovered = a.error.is_some();
+        a.listening = true;
+        a.listening_since = Some(Utc::now());
+        a.error = None;
+        recovered
+    });
+    publish_status(app, cam.id);
+    if recovered {
+        app.events.emit(
+            NewEvent::new(
+                Category::Camera,
+                Severity::Info,
+                source,
+                format!("Détection de la caméra « {} » rétablie", cam.name),
+            )
+            .camera(cam.id),
+        );
+    }
+}
+
+/// Début d'une détection : journal, scénarios et chronologie.
+pub(super) fn detection_started(
+    app: &AppState,
+    cam: &CameraRow,
+    detection: Detection,
+    at: DateTime<Utc>,
+    source: &str,
+) {
+    let kind = CameraEvent::from(detection);
+    app.events.emit(
+        NewEvent::new(
+            Category::Camera,
+            Severity::Info,
+            source,
+            format!("{} — « {} »", kind.label(), cam.name),
+        )
+        .camera(cam.id),
+    );
+    app.automation.notify_camera(cam.id, &cam.name, kind);
+    tokio::spawn(timeline::record_start(app.clone(), cam.id, detection, at));
 }
 
 /// Client ONVIF d'une caméra, après contrôle de l'adresse par la politique réseau.
@@ -160,14 +209,18 @@ async fn connect(app: &AppState, cam: &CameraRow) -> Result<OnvifClient, String>
     OnvifClient::connect(&target.host, port, addrs[0], creds).await
 }
 
-/// Photo instantanée d'une caméra (service ONVIF requis).
+/// Photo instantanée d'une caméra : service ONVIF, ou dernière image de
+/// l'analyse du mouvement.
 pub async fn snapshot(app: &AppState, camera_id: Uuid) -> Result<Vec<u8>, String> {
     let cam = get_camera(&app.db, camera_id)
         .await
         .map_err(|e| crate::storage::describe_db_error(&e))?
         .ok_or("caméra introuvable")?;
     if !cam.onvif_enabled {
-        return Err("ONVIF désactivé pour cette caméra".into());
+        if cam.motion_detection {
+            return motion::snapshot(app, camera_id).await;
+        }
+        return Err("ONVIF et détection de mouvement désactivés pour cette caméra".into());
     }
     tokio::time::timeout(Duration::from_secs(20), async {
         connect(app, &cam).await?.snapshot().await
@@ -180,18 +233,19 @@ fn fingerprint(c: &CameraRow) -> String {
     format!("{}|{}|{}", c.stream_url, c.onvif_port, c.updated_at.timestamp_micros())
 }
 
-/// Superviseur : une tâche d'écoute par caméra active dont ONVIF est activé,
-/// relancée quand la caméra est modifiée.
+/// Caméra écoutée : ONVIF prioritaire, sinon analyse de l'image.
+fn detects(c: &CameraRow) -> bool {
+    c.enabled && (c.onvif_enabled || c.motion_detection)
+}
+
+/// Superviseur : une tâche d'écoute par caméra active dont la détection est
+/// activée, relancée quand la caméra est modifiée.
 pub async fn run_detection(app: AppState, shutdown: CancellationToken) {
     let mut listeners: HashMap<Uuid, (String, CancellationToken)> = HashMap::new();
     loop {
         match list_cameras(&app.db).await {
             Ok(cameras) => {
-                let wanted: HashMap<Uuid, CameraRow> = cameras
-                    .into_iter()
-                    .filter(|c| c.enabled && c.onvif_enabled)
-                    .map(|c| (c.id, c))
-                    .collect();
+                let wanted: HashMap<Uuid, CameraRow> = cameras.into_iter().filter(detects).map(|c| (c.id, c)).collect();
                 listeners.retain(|id, (print, token)| {
                     let keep = wanted.get(id).is_some_and(|c| fingerprint(c) == *print);
                     if !keep {
@@ -223,9 +277,19 @@ pub async fn run_detection(app: AppState, shutdown: CancellationToken) {
 }
 
 async fn listen(app: AppState, cam: CameraRow, token: CancellationToken) {
+    let source = if cam.onvif_enabled {
+        ONVIF_SOURCE
+    } else {
+        motion::SOURCE
+    };
     let mut failures: u32 = 0;
     loop {
-        let error = match session(&app, &cam, &token, &mut failures).await {
+        let result = if cam.onvif_enabled {
+            session(&app, &cam, &token, &mut failures).await
+        } else {
+            motion::session(&app, &cam, &token, &mut failures).await
+        };
+        let error = match result {
             Ok(()) => return,
             Err(e) => e,
         };
@@ -250,7 +314,7 @@ async fn listen(app: AppState, cam: CameraRow, token: CancellationToken) {
                 NewEvent::new(
                     Category::Camera,
                     Severity::Warning,
-                    "onvif",
+                    source,
                     format!("Détection de la caméra « {} » indisponible : {error}", cam.name),
                 )
                 .camera(cam.id),
@@ -273,25 +337,7 @@ async fn session(app: &AppState, cam: &CameraRow, token: &CancellationToken, fai
         return Ok(());
     }
     *failures = 0;
-    let recovered = app.cameras.update_activity(cam.id, |a| {
-        let recovered = a.error.is_some();
-        a.listening = true;
-        a.listening_since = Some(Utc::now());
-        a.error = None;
-        recovered
-    });
-    publish_status(app, cam.id);
-    if recovered {
-        app.events.emit(
-            NewEvent::new(
-                Category::Camera,
-                Severity::Info,
-                "onvif",
-                format!("Détection de la caméra « {} » rétablie", cam.name),
-            )
-            .camera(cam.id),
-        );
-    }
+    listening_started(app, cam, ONVIF_SOURCE);
     tracing::info!(camera = %cam.name, "abonné aux événements ONVIF");
 
     let mut renewed = Instant::now();
@@ -311,18 +357,7 @@ async fn session(app: &AppState, cam: &CameraRow, token: &CancellationToken, fai
                 publish_status(app, cam.id);
             }
             if began && !event.initial {
-                let kind = CameraEvent::from(event.detection);
-                app.events.emit(
-                    NewEvent::new(
-                        Category::Camera,
-                        Severity::Info,
-                        "onvif",
-                        format!("{} — « {} »", kind.label(), cam.name),
-                    )
-                    .camera(cam.id),
-                );
-                app.automation.notify_camera(cam.id, &cam.name, kind);
-                tokio::spawn(timeline::record_start(app.clone(), cam.id, event.detection, now));
+                detection_started(app, cam, event.detection, now, ONVIF_SOURCE);
             } else if changed && !event.active {
                 tokio::spawn(timeline::record_end(app.db.clone(), cam.id, Some(event.detection), now));
             }
