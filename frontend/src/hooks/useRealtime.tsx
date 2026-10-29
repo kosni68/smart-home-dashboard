@@ -124,6 +124,9 @@ export function handleRealtimeMessage(
       invalidate(keys.switches);
       invalidate(keys.commandsAll);
       break;
+    case 'matter_status':
+      invalidate(keys.matter);
+      break;
     case 'weather':
       invalidate(keys.weather);
       invalidate(keys.overview);

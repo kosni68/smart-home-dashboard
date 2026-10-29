@@ -18,6 +18,7 @@ use crate::{
     events::{EventSink, NewEvent},
     house::HouseService,
     hub::Hub,
+    matter::MatterService,
     mqtt::{MqttControl, MqttHandle, diagnostics::Diagnostics, discovery::DiscoveryService},
     netguard::NetworkPolicy,
     netscan::NetScanService,
@@ -53,6 +54,7 @@ pub struct AppStateInner {
     pub web_push: Arc<WebPushService>,
     pub notifiers: Vec<Box<dyn Notifier>>,
     pub login_limiter: LoginLimiter,
+    pub matter: MatterService,
     /// Connexions en attente du second facteur.
     pub totp_challenges: Challenges,
     pub started_at: DateTime<Utc>,
@@ -142,6 +144,7 @@ impl AppState {
             house,
             weather: WeatherService::new(weather_provider, http, &config.geocoding_api_base),
             login_limiter: LoginLimiter::default(),
+            matter: MatterService::default(),
             totp_challenges: Challenges::default(),
             started_at: Utc::now(),
             shutdown: CancellationToken::new(),

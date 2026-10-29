@@ -72,15 +72,36 @@ jobs:
       - name: Build de production
         run: npx vite build
 
+  matter-bridge:
+    name: Pont Matter
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: matter-bridge
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: matter-bridge/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - name: Vérification TypeScript
+        run: npm run typecheck
+      - name: Tests
+        run: npm test
+      - name: Build
+        run: npm run build
+
   docker:
     name: Images Docker
-    needs: [backend, frontend]
+    needs: [backend, frontend, matter-bridge]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
       - name: Validation de compose.yaml
-        run: cp .env.example .env && docker compose config --quiet && docker compose --profile https config --quiet
+        run: cp .env.example .env && docker compose config --quiet && docker compose --profile https config --quiet && docker compose --profile matter config --quiet
       - name: Image backend
         uses: docker/build-push-action@v6
         with:
@@ -95,3 +116,10 @@ jobs:
           push: false
           cache-from: type=gha,scope=frontend
           cache-to: type=gha,mode=max,scope=frontend
+      - name: Image du pont Matter
+        uses: docker/build-push-action@v6
+        with:
+          context: matter-bridge
+          push: false
+          cache-from: type=gha,scope=matter-bridge
+          cache-to: type=gha,mode=max,scope=matter-bridge

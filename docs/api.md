@@ -101,7 +101,7 @@ Base : `/api` (servie par le backend, relayée par nginx). Réponses JSON, dates
 | POST | `/cameras/{id}/test` | 🛠 | Test TCP + RTSP DESCRIBE (codecs) et service ONVIF : `onvif: {ok, port, detections, snapshot_bytes, message}` |
 | POST / DELETE | `/cameras/{id}/record` | 🛠 | `{seconds?, reason?}` → 202 : démarre (ou prolonge) l'enregistrement / l'arrête ; 409 si désactivé dans les paramètres caméras |
 | GET | `/settings` | 👁 | Tous les paramètres pour 🛠 (avec `meta`, dont `push_token_set` et `push_status`), sous-ensemble pour les lecteurs |
-| PUT | `/settings/{section}` | 🛠 | `general, weather, retention, cameras, mqtt, security, notifications, automation, energy, comfort` ; `cameras.detection_snapshots` : vignette de chaque détection ; `comfort.night_start` / `night_end` : plage du résumé de nuit |
+| PUT | `/settings/{section}` | 🛠 | `general, weather, retention, cameras, mqtt, security, notifications, automation, energy, comfort, matter` ; `matter` : `{expose_house_modes, devices: [id]}` (équipements présentés au pont Matter, 100 au plus, existants) ; `cameras.detection_snapshots` : vignette de chaque détection ; `comfort.night_start` / `night_end` : plage du résumé de nuit |
 | PUT / DELETE | `/notifications/push-token` | 🛠 | `{token}` : jeton ntfy, Gotify ou bot Telegram (chiffré, jamais renvoyé) / suppression |
 | POST | `/notifications/test` | 🛠 | `{push?}` (brouillon de `notifications.push`, sinon paramètres enregistrés) → `{ok, message}` |
 | GET | `/notifications/web-push` | 🔑 | `{public_key, enabled, subscriptions}` : clé VAPID (base64url, `applicationServerKey`) et appareils abonnés du compte |
@@ -185,5 +185,19 @@ Authentifié par le cookie de session, origine contrôlée, session revérifiée
 | `camera_detection` | `{id, camera_id, detection, started_at, has_snapshot}` : nouvelle détection de la chronologie |
 | `device_state`, `device_command` | état rapporté / commande |
 | `house_mode` | `{mode, since, changed_by}` |
+| `matter_status` | `{commissioned}` : compte rendu du pont Matter modifié |
 | `weather`, `automation_run`, `config_changed` | signaux d'actualisation |
 | `lagged` | `{skipped}` : client trop lent, recharger les données |
+
+## Pont Matter
+
+Le pont de commande vocale ([`matter-bridge/`](../matter-bridge)) s'authentifie par l'en-tête `Authorization: Bearer <MATTER_BRIDGE_TOKEN>`. Sans `MATTER_BRIDGE_TOKEN` côté backend, ces routes répondent 404 ; un jeton absent ou incorrect donne 401 ; une session de l'interface n'y donne pas accès. Le jeton n'ouvre aucune autre route.
+
+| Méthode | Chemin | Accès | Description |
+|---|---|---|---|
+| GET | `/matter` | 🛠 | État pour l'interface : `{configured, online, last_seen, report, ecosystems, qr_svg}` ; `qr_svg` tant qu'un appairage est possible |
+| GET | `/bridge/snapshot` | jeton | Équipements exposés, activés et commandables : `{house_mode, expose_house_modes, devices}` ; chaque équipement `{id, name, kind}` plus `on` (`switch`), `capabilities, position, state` (`shutter`, position 0 = fermé, 100 = ouvert) ou `reachable, temperature, humidity` (`sensor`, mesures déjà reçues) |
+| POST | `/bridge/devices/{id}/commands` | jeton | Comme `POST /devices/{id}/commands`, pour un équipement exposé uniquement (404 sinon) ; journalisée avec l'origine `matter` |
+| PUT | `/bridge/house` | jeton | `{mode}` ; 403 si les modes ne sont pas exposés ; déclenche les scénarios comme depuis l'interface |
+| PUT | `/bridge/status` | jeton | Compte rendu du pont `{version, commissioned, pairing: {qr, manual} \| null, fabrics: [{vendor_id, label}], endpoints}` → 204 ; journalise les associations et dissociations |
+| GET | `/bridge/events` | jeton | WebSocket : `device_state`, `measurement` et `sensor_health` des seuls équipements exposés, `house_mode`, `config_changed`, `lagged` |

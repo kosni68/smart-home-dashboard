@@ -1,0 +1,25 @@
+{
+  "name": "smart-home-dashboard-matter-bridge",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "start": "node dist/main.js"
+  },
+  "dependencies": {
+    "@matter/main": "~0.18.0",
+    "ws": "~8.22.0"
+  },
+  "devDependencies": {
+    "@types/node": "~22.19.0",
+    "@types/ws": "~8.18.2",
+    "typescript": "~5.9.3",
+    "vitest": "~3.2.7"
+  }
+}
