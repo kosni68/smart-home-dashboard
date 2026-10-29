@@ -901,6 +901,44 @@ async fn shutter_group_commands_report_each_shutter(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn sun_scenarios_need_the_house_location(pool: PgPool) {
+    let app = setup(pool).await;
+    let admin = app.admin().await;
+    let rule = json!({"name": "Volets au coucher", "min_interval_seconds": 60, "definition": {
+        "trigger": {"type": "sun", "event": "sunset", "offset_minutes": 15},
+        "conditions": [{"type": "daylight", "daylight": false}],
+        "actions": [{"type": "log_event", "message": "Coucher du soleil"}]
+    }});
+    let (s, body, _) = app
+        .call(Method::POST, "/api/automations", Some(&admin), Some(rule.clone()))
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(
+        body["error"]["fields"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("position de la maison"),
+        "{body}"
+    );
+
+    // Position renseignée, météo désactivée : suffisant pour le soleil.
+    let (s, _, _) = app
+        .call(
+            Method::PUT,
+            "/api/settings/weather",
+            Some(&admin),
+            Some(json!({"latitude": 48.8566, "longitude": 2.3522})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, body, _) = app
+        .call(Method::POST, "/api/automations", Some(&admin), Some(rule))
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{body}");
+    assert_eq!(body["definition"]["trigger"]["offset_minutes"], 15);
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn automations_are_validated_and_emergency_stop_blocks_commands(pool: PgPool) {
     let app = setup(pool).await;
     let admin = app.admin().await;

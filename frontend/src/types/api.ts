@@ -783,10 +783,14 @@ export interface HouseState {
 
 export type CompareOp = '<' | '<=' | '>' | '>=';
 
+export type SunEvent = 'sunrise' | 'sunset';
+
 export type Trigger =
   | { type: 'measurement'; device_id: Uuid; kind: string; op: CompareOp; value: number }
   | { type: 'schedule'; at: string; days: number[] }
   | { type: 'interval'; minutes: number }
+  /** Lever ou coucher du soleil à la position de la maison ; `offset_minutes` de −180 (avant) à 180 (après). */
+  | { type: 'sun'; event: SunEvent; offset_minutes: number; days: number[] }
   | { type: 'alert'; kind?: AlertKind | null }
   /** `camera_id` absent : toutes les caméras. */
   | { type: 'camera'; camera_id?: Uuid | null; event: CameraEvent }
@@ -796,6 +800,8 @@ export type Trigger =
 export type Condition =
   | { type: 'measurement'; device_id: Uuid; kind: string; op: CompareOp; value: number }
   | { type: 'time_between'; start: string; end: string }
+  /** Il fait jour (entre le lever et le coucher du soleil) ou nuit. */
+  | { type: 'daylight'; daylight: boolean }
   | { type: 'weather'; field: string; op: CompareOp; value: number }
   | { type: 'sensor_fresh'; device_id: Uuid }
   /** Activité dans les `within_minutes` dernières minutes (`detected`) ou absence d'activité. */
