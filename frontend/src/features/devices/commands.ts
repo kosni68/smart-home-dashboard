@@ -8,6 +8,8 @@ export const commandLabels: Record<DeviceCommand, string> = {
   on: 'Allumer',
   off: 'Éteindre',
   toggle: 'Basculer',
+  pulse: 'Actionner',
+  pedestrian: 'Ouverture piéton',
 };
 
 /** Libellé d'une commande envoyée, position cible comprise (« Positionner à 40 % »). */
@@ -16,14 +18,29 @@ export function commandText(record: Pick<CommandRecord, 'command' | 'value'>): s
   return record.command === 'set_position' && record.value !== null ? `${label} à ${Math.round(record.value)} %` : label;
 }
 
-/** Commandes proposées dans les scénarios selon le type d'équipement. */
+/**
+ * Commandes proposées dans les scénarios selon le type d'équipement. Portes
+ * de garage et portails : ni impulsion ni ouverture piéton, dont l'effet
+ * dépend de l'état de la motorisation.
+ */
 export const scenarioCommands: Partial<Record<DeviceKind, DeviceCommand[]>> = {
   shutter: ['open', 'close', 'stop', 'set_position'],
   switch: ['on', 'off', 'toggle'],
+  garage_door: ['open', 'close', 'stop'],
+  gate: ['open', 'close', 'stop'],
 };
 
-/** Commandes proposées pour un équipement : le positionnement exige la capacité déclarée. */
-export function scenarioCommandsFor(device: Pick<Device, 'kind' | 'capabilities'> | undefined): DeviceCommand[] {
+/** L'ouvrant accepte-t-il « arrêter » (commandes séparées avec payload d'arrêt) ? */
+function gateCanStop(config: Record<string, unknown> | undefined): boolean {
+  const payloads = config?.payloads as { stop?: string | null } | undefined;
+  return config?.control === 'separate' && Boolean(payloads?.stop);
+}
+
+/** Commandes proposées pour un équipement : le positionnement exige la capacité déclarée, l'arrêt d'un ouvrant un payload d'arrêt. */
+export function scenarioCommandsFor(device: (Pick<Device, 'kind' | 'capabilities'> & Partial<Pick<Device, 'config'>>) | undefined): DeviceCommand[] {
   if (!device) return [];
-  return (scenarioCommands[device.kind] ?? []).filter((c) => c !== 'set_position' || device.capabilities.position === true);
+  const gate = device.kind === 'garage_door' || device.kind === 'gate';
+  return (scenarioCommands[device.kind] ?? []).filter(
+    (c) => (c !== 'set_position' || device.capabilities.position === true) && (c !== 'stop' || !gate || gateCanStop(device.config)),
+  );
 }

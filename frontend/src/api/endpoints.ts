@@ -54,6 +54,7 @@ import type {
   ShutterGroupResult,
   ShutterView,
   SwitchView,
+  GateView,
   TotpSetup,
   TotpStatus,
   SystemHealth,
@@ -100,6 +101,7 @@ export const keys = {
   diagnosticsAll: ['mqtt-diagnostics'] as const,
   shutters: ['shutters'] as const,
   switches: ['switches'] as const,
+  gates: ['gates'] as const,
   commands: (id: string) => ['commands', id] as const,
   commandsAll: ['commands'] as const,
   weather: ['weather'] as const,
@@ -185,6 +187,7 @@ export const api = {
   sendShutterGroupCommand: (command: ShutterCommand, deviceIds?: string[], value?: number) =>
     http.post<{ results: ShutterGroupResult[] }>('/shutters/commands', { command, value, device_ids: deviceIds }),
   switches: () => http.get<SwitchView[]>('/switches'),
+  gates: () => http.get<GateView[]>('/gates'),
   commands: (deviceId: string) => http.get<CommandRecord[]>(`/devices/${deviceId}/commands`),
   sendCommand: (deviceId: string, command: DeviceCommand, value?: number) =>
     http.post<CommandRecord>(`/devices/${deviceId}/commands`, { command, value }),

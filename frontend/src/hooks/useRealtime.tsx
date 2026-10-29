@@ -122,6 +122,7 @@ export function handleRealtimeMessage(
     case 'device_command':
       invalidate(keys.shutters);
       invalidate(keys.switches);
+      invalidate(keys.gates);
       invalidate(keys.commandsAll);
       break;
     case 'matter_status':
@@ -141,7 +142,7 @@ export function handleRealtimeMessage(
       const { entity } = msg.data as { entity: string };
       const map: Record<string, ReadonlyArray<readonly unknown[]>> = {
         rooms: [keys.rooms, keys.sensors, keys.devices],
-        devices: [keys.devices, keys.sensors, keys.shutters, keys.switches, keys.discovery],
+        devices: [keys.devices, keys.sensors, keys.shutters, keys.switches, keys.gates, keys.discovery],
         bindings: [keys.bindings, keys.sensors, keys.discovery],
         cameras: [keys.cameras],
         settings: [keys.settings, keys.weather, keys.energy, keys.emergency, keys.comfort, keys.comfortInsights, keys.webPush],

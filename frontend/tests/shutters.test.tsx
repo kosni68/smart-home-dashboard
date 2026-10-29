@@ -115,7 +115,7 @@ describe('pilotage des volets', () => {
 
   it('ouvre les commandes d’un volet depuis le plan', async () => {
     const device = { id: 's1', kind: 'shutter', name: 'Volet salon', room_id: null, enabled: true, capabilities: {}, config: {} } as unknown as Device;
-    const data: PlanData = { devices: [device], sensors: [], shutters: [salon], switches: [], cameras: [], comfort: undefined, unit: 'celsius', commandsEnabled: true };
+    const data: PlanData = { devices: [device], sensors: [], shutters: [salon], switches: [], gates: [], cameras: [], comfort: undefined, unit: 'celsius', commandsEnabled: true };
     const plan: FloorPlan = { id: 'p1', name: 'Étage', sort_order: 0, items: [], image_type: null, created_at: now, updated_at: now };
     renderWithProviders(<PlanCanvas plan={plan} items={[{ kind: 'device', id: 's1', x: 0.5, y: 0.5 }]} data={data} />);
     await userEvent.click(screen.getByRole('button', { name: /Volet salon : Arrêté 30 % \(commander\)/ }));
