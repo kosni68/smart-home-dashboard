@@ -102,7 +102,7 @@ Base : `/api` (servie par le backend, relayée par nginx). Réponses JSON, dates
 | POST | `/cameras/{id}/test` | 🛠 | Test TCP + RTSP DESCRIBE (codecs) et service ONVIF : `onvif: {ok, port, detections, snapshot_bytes, message}` |
 | POST / DELETE | `/cameras/{id}/record` | 🛠 | `{seconds?, reason?}` → 202 : démarre (ou prolonge) l'enregistrement / l'arrête ; 409 si désactivé dans les paramètres caméras |
 | GET | `/settings` | 👁 | Tous les paramètres pour 🛠 (avec `meta`, dont `push_token_set` et `push_status`), sous-ensemble pour les lecteurs |
-| PUT | `/settings/{section}` | 🛠 | `general, weather, retention, cameras, mqtt, security, notifications, automation, energy, comfort, matter` ; `matter` : `{expose_house_modes, devices: [id]}` (équipements présentés au pont Matter, 100 au plus, existants ; ni compteurs d'énergie, ni portes de garage, ni portails : 422) ; `cameras.detection_snapshots` : vignette de chaque détection ; `comfort.night_start` / `night_end` : plage du résumé de nuit |
+| PUT | `/settings/{section}` | 🛠 | `general, weather, retention, cameras, mqtt, security, notifications, automation, energy, comfort, matter` ; `matter` : `{expose_house_modes, devices: [id]}` (équipements présentés au pont Matter, 100 au plus, existants ; ni compteurs d'énergie, ni portes de garage, ni portails : 422) ; `cameras.detection_snapshots` : vignette de chaque détection ; `cameras.pre_record_seconds` : secondes conservées avant chaque enregistrement (0 à 60, 0 = désactivé ; caméra alors lue en permanence) ; `comfort.night_start` / `night_end` : plage du résumé de nuit |
 | PUT / DELETE | `/notifications/push-token` | 🛠 | `{token}` : jeton ntfy, Gotify ou bot Telegram (chiffré, jamais renvoyé) / suppression |
 | POST | `/notifications/test` | 🛠 | `{push?}` (brouillon de `notifications.push`, sinon paramètres enregistrés) → `{ok, message}` |
 | GET | `/notifications/web-push` | 🔑 | `{public_key, enabled, subscriptions}` : clé VAPID (base64url, `applicationServerKey`) et appareils abonnés du compte |
@@ -236,3 +236,11 @@ Le pont de commande vocale ([`matter-bridge/`](../matter-bridge)) s'authentifie 
 | PUT | `/bridge/house` | jeton | `{mode}` ; 403 si les modes ne sont pas exposés ; déclenche les scénarios comme depuis l'interface |
 | PUT | `/bridge/status` | jeton | Compte rendu du pont `{version, commissioned, pairing: {qr, manual} \| null, fabrics: [{vendor_id, label}], endpoints}` → 204 ; journalise les associations et dissociations |
 | GET | `/bridge/events` | jeton | WebSocket : `device_state`, `measurement` et `sensor_health` des seuls équipements exposés, `house_mode`, `config_changed`, `lagged` |
+
+## Passerelle vidéo
+
+Routes appelées par MediaMTX lui-même, jamais par le navigateur : nginx répond 404 à tout `/api/internal/*`. Authentification par l'en-tête `Authorization: Bearer <jeton>`, où le jeton est dérivé de `APP_SECRET_KEY` et inscrit par le backend dans la configuration des chemins de MediaMTX ; un jeton absent ou incorrect donne 401. Le jeton n'ouvre aucune autre route.
+
+| Méthode | Chemin | Accès | Description |
+|---|---|---|---|
+| GET | `/internal/recording-segments` | jeton | `?path=cam-…-pre&end=<secondes Unix>&duration=<s>` : un morceau du tampon de pré-enregistrement recouvre-t-il un enregistrement de la caméra (pré-enregistrement compris) ? 200 : la passerelle le conserve ; 404 : il sera effacé avec le tampon ; 400 si `path` n'est pas un chemin de tampon |

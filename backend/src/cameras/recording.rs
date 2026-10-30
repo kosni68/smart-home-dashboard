@@ -4,8 +4,12 @@
 //! demandée (voir [`super::mediamtx`]). Un nouvel événement pendant un
 //! enregistrement le prolonge au lieu d'en créer un second. À la fin, la
 //! présence effective de vidéo est vérifiée auprès du serveur de relecture.
-//! Il n'y a pas de pré-enregistrement : la vidéo commence au déclenchement,
-//! après le temps de connexion à la caméra (quelques secondes).
+//!
+//! Sans pré-enregistrement, la vidéo commence au déclenchement, après le
+//! temps de connexion à la caméra (quelques secondes). Avec, l'enregistrement
+//! débute `pre_record_seconds` avant l'événement : ses morceaux proviennent du
+//! tampon permanent de la passerelle, conservés s'ils recouvrent la période
+//! de l'enregistrement ([`keeps_segment`]).
 
 use std::{collections::HashSet, time::Duration};
 
@@ -16,7 +20,10 @@ use sqlx::{FromRow, PgPool};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use super::{get_camera, mediamtx::recording_path};
+use super::{
+    get_camera,
+    mediamtx::{PRE_HOOK_MARGIN_SECONDS, PRE_SEGMENT_SECONDS, recording_path},
+};
 use crate::{
     error::{AppError, AppResult},
     events::{Category, NewEvent, Page, Severity},
@@ -72,6 +79,39 @@ pub fn extended_until(active: &ActiveRecording, requested_until: DateTime<Utc>) 
     requested_until.max(active.until).min(cap)
 }
 
+/// Délai avant de vérifier la vidéo d'un enregistrement terminé : le temps
+/// que la passerelle close le dernier morceau et, avec pré-enregistrement,
+/// que son crochet l'ait conservé.
+pub fn finalize_delay(pre_record_seconds: u32) -> Duration {
+    if pre_record_seconds == 0 {
+        Duration::from_secs(4)
+    } else {
+        Duration::from_secs(u64::from(
+            PRE_SEGMENT_SECONDS + pre_record_seconds + PRE_HOOK_MARGIN_SECONDS + 5,
+        ))
+    }
+}
+
+/// Un morceau du tampon `[end - duration, end]` recouvre-t-il un
+/// enregistrement du chemin `rec_path` (pré-enregistrement compris) ?
+pub async fn keeps_segment(
+    db: &PgPool,
+    rec_path: &str,
+    end: DateTime<Utc>,
+    duration_seconds: f64,
+) -> Result<bool, sqlx::Error> {
+    let start = end - chrono::Duration::milliseconds((duration_seconds * 1000.0).round() as i64);
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM recordings
+         WHERE path_name = $1 AND started_at < $3 AND COALESCE(stopped_at, ends_at) > $2)",
+    )
+    .bind(rec_path)
+    .bind(start)
+    .bind(end)
+    .fetch_one(db)
+    .await
+}
+
 fn publish_status(app: &AppState, camera_id: Uuid) {
     app.hub.publish(
         "camera_status",
@@ -111,6 +151,7 @@ pub async fn start(
     let now = Utc::now();
     let seconds = clamp_seconds(seconds, settings.recording_default_seconds);
     let requested_until = now + chrono::Duration::seconds(seconds.into());
+    let pre = settings.pre_record_seconds;
 
     // Réservation sous verrou : deux événements simultanés ne créent qu'un enregistrement.
     let (active, extended) = {
@@ -123,7 +164,7 @@ pub async fn start(
             None => {
                 let active = ActiveRecording {
                     id: Uuid::new_v4(),
-                    started_at: now,
+                    started_at: now - chrono::Duration::seconds(pre.into()),
                     until: requested_until,
                 };
                 map.insert(camera_id, active);
@@ -176,7 +217,14 @@ pub async fn start(
                 Category::Camera,
                 Severity::Info,
                 source,
-                format!("Enregistrement de « {} » démarré ({seconds} s) : {reason}", cam.name),
+                if pre > 0 {
+                    format!(
+                        "Enregistrement de « {} » démarré ({pre} s avant l'événement, {seconds} s après) : {reason}",
+                        cam.name
+                    )
+                } else {
+                    format!("Enregistrement de « {} » démarré ({seconds} s) : {reason}", cam.name)
+                },
             )
             .camera(camera_id),
         );
@@ -247,8 +295,7 @@ pub async fn between(
 
 /// Vérifie la présence de vidéo puis clôt l'enregistrement en base.
 async fn finalize(app: AppState, camera_id: Uuid, active: ActiveRecording, stopped_at: DateTime<Utc>) {
-    // Laisse la passerelle clore le dernier segment.
-    tokio::time::sleep(Duration::from_secs(4)).await;
+    tokio::time::sleep(finalize_delay(app.settings.get().cameras.pre_record_seconds)).await;
     let path: Option<String> = sqlx::query_scalar("SELECT path_name FROM recordings WHERE id = $1")
         .bind(active.id)
         .fetch_optional(&app.db)
@@ -370,6 +417,13 @@ mod tests {
         assert_eq!(clamp_seconds(None, 60), 60);
         assert_eq!(clamp_seconds(Some(1), 60), MIN_RECORDING_SECONDS);
         assert_eq!(clamp_seconds(Some(99_999), 60), MAX_RECORDING_SECONDS);
+    }
+
+    #[test]
+    fn verification_waits_for_the_buffer_hook() {
+        assert_eq!(finalize_delay(0), Duration::from_secs(4));
+        // Morceau de 4 s, attente du crochet (10 + 10 s), marge de 5 s.
+        assert_eq!(finalize_delay(10), Duration::from_secs(29));
     }
 
     #[test]

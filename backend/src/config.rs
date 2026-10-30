@@ -57,6 +57,8 @@ pub struct MediaMtxConfig {
     pub rtsp_url: String,
     pub api_user: Option<String>,
     pub api_password: Option<Secret>,
+    /// Adresse du backend vue depuis MediaMTX (crochet du pré-enregistrement).
+    pub callback_url: String,
 }
 
 #[derive(Debug, Clone)]
@@ -159,6 +161,20 @@ impl AppConfig {
             });
         }
 
+        let callback_url = get("MEDIAMTX_CALLBACK_URL").unwrap_or_else(|| "http://backend:8080".into());
+        let callback_url = callback_url.trim_end_matches('/').to_string();
+        // Insérée dans une commande shell exécutée par MediaMTX : caractères sûrs seulement.
+        if !(callback_url.starts_with("http://") || callback_url.starts_with("https://"))
+            || !callback_url
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || ":/._-".contains(c))
+        {
+            return Err(ConfigError::Invalid {
+                name: "MEDIAMTX_CALLBACK_URL",
+                reason: "adresse http(s) sans espace ni caractère spécial attendue (ex. : http://backend:8080)".into(),
+            });
+        }
+
         let log_format = match get("LOG_FORMAT").as_deref() {
             None | Some("pretty") | Some("text") => LogFormat::Pretty,
             Some("json") => LogFormat::Json,
@@ -189,6 +205,7 @@ impl AppConfig {
                 rtsp_url: get("MEDIAMTX_RTSP_URL").unwrap_or_else(|| "rtsp://mediamtx:8554".into()),
                 api_user: get("MEDIAMTX_API_USER"),
                 api_password: get("MEDIAMTX_API_PASSWORD").map(Secret::new),
+                callback_url,
             },
             allowed_networks,
             cookie_secure: parse_bool(&get, "COOKIE_SECURE", false)?,
@@ -261,6 +278,20 @@ mod tests {
         assert!(cfg.mqtt.password.is_none());
         assert_eq!(cfg.allowed_networks.len(), 2);
         assert!(!cfg.cookie_secure);
+    }
+
+    #[test]
+    fn callback_url_must_be_shell_safe() {
+        let base = [("DATABASE_URL", "postgres://x"), ("APP_SECRET_KEY", KEY)];
+        assert_eq!(config_from(&base).unwrap().mediamtx.callback_url, "http://backend:8080");
+        let custom = config_from(&[base[0], base[1], ("MEDIAMTX_CALLBACK_URL", "http://10.0.0.2:8080/")]).unwrap();
+        assert_eq!(custom.mediamtx.callback_url, "http://10.0.0.2:8080");
+        for bad in ["backend:8080", "http://backend:8080'; rm -rf /", "http://a b"] {
+            assert!(
+                config_from(&[base[0], base[1], ("MEDIAMTX_CALLBACK_URL", bad)]).is_err(),
+                "{bad}"
+            );
+        }
     }
 
     #[test]

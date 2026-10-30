@@ -278,7 +278,7 @@ export function CameraSettings() {
                 onCheckedChange={(recording_enabled) => display.update({ recording_enabled })}
                 disabled={display.meta?.gateway_enabled === false}
                 label="Autoriser l'enregistrement vidéo"
-                description="Déclenché par un scénario (action « Enregistrer la caméra ») ou par le bouton « Enregistrer ». La caméra n'est sollicitée que pendant l'enregistrement ; pas de pré-enregistrement."
+                description="Déclenché par un scénario (action « Enregistrer la caméra ») ou par le bouton « Enregistrer ». Sans pré-enregistrement, la caméra n'est sollicitée que pendant l'enregistrement."
               />
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <Field label="Durée par défaut (secondes)" hint="Prolongée si un nouvel événement survient pendant l'enregistrement" error={display.fieldError('recording_default_seconds')}>
@@ -289,6 +289,15 @@ export function CameraSettings() {
                 <Field label="Conservation des vidéos et des détections (jours)" hint="Suppression automatique (vidéos, chronologie)" error={display.fieldError('recording_retention_days')}>
                   {(p) => (
                     <Input {...p} type="number" min={1} max={90} value={display.draft!.recording_retention_days} onChange={(e) => display.update({ recording_retention_days: Number(e.target.value) })} />
+                  )}
+                </Field>
+                <Field
+                  label="Pré-enregistrement (secondes, 0 = désactivé)"
+                  hint="La vidéo commence avant l'événement (60 s au plus). La caméra reste alors connectée en permanence : la passerelle garde les 10 dernières minutes en tampon."
+                  error={display.fieldError('pre_record_seconds')}
+                >
+                  {(p) => (
+                    <Input {...p} type="number" min={0} max={60} value={display.draft!.pre_record_seconds} onChange={(e) => display.update({ pre_record_seconds: Number(e.target.value) })} />
                   )}
                 </Field>
               </div>

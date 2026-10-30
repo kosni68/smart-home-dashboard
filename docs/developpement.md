@@ -40,6 +40,8 @@ Sous-commandes du binaire : `healthcheck` (utilisé par Docker) et `migrate`.
 
 Détection de mouvement par analyse de l'image : le backend lance `ffmpeg` (FFmpeg minimal compilé dans l'image Docker). Hors Docker, il doit être dans le `PATH` ou désigné par `FFMPEG_PATH`, et le serveur RTSP interne de MediaMTX joignable à `MEDIAMTX_RTSP_URL` (défaut `rtsp://mediamtx:8554`).
 
+Pré-enregistrement vidéo : à la fin de chaque morceau du tampon, MediaMTX interroge le backend à `MEDIAMTX_CALLBACK_URL` (défaut `http://backend:8080`, le nom du service dans le compose). Hors Docker, y mettre une adresse du backend joignable depuis le conteneur MediaMTX (ex. : `http://host.docker.internal:8081`).
+
 ## Frontend
 
 ```bash

@@ -10,6 +10,15 @@
 //! demande », sans lecteur) et n'est activé que pendant un événement : la
 //! caméra n'est donc sollicitée que pendant l'enregistrement, et les lecteurs
 //! du flux en direct ne sont pas perturbés.
+//!
+//! Avec pré-enregistrement, le chemin `…-pre` lit le flux principal en
+//! permanence et l'enregistre par morceaux de quelques secondes, effacés par
+//! MediaMTX au bout de 10 minutes (place bornée même si le backend s'arrête).
+//! À la fin de chaque morceau, MediaMTX attend la durée du pré-enregistrement,
+//! demande au backend si le morceau recouvre un événement
+//! (`/api/internal/recording-segments`) et, si oui, le relie (lien physique,
+//! sans copie) dans le dossier du chemin `…-rec`, qui ne fait plus que
+//! conserver et servir les vidéos.
 
 use std::time::Duration;
 
@@ -22,7 +31,17 @@ use crate::config::{MediaMtxConfig, Secret};
 /// Port du serveur RTSP interne de MediaMTX (`rtspAddress` de mediamtx.yml).
 pub const INTERNAL_RTSP_PORT: u16 = 8554;
 /// Dossier des enregistrements dans le conteneur MediaMTX (volume dédié).
+pub const RECORD_DIR: &str = "/recordings";
 pub const RECORD_PATH: &str = "/recordings/%path/%Y-%m-%d_%H-%M-%S-%f";
+/// Durée d'un morceau du tampon de pré-enregistrement (coupé sur image clé).
+pub const PRE_SEGMENT_SECONDS: u32 = 4;
+/// Conservation du tampon de pré-enregistrement par MediaMTX, au format
+/// qu'il renvoie (« 10m » est relu « 10m0s » : comparaison stable).
+const PRE_BUFFER_RETENTION: &str = "10m0s";
+/// Marge ajoutée à l'attente du crochet avant de consulter le backend.
+pub const PRE_HOOK_MARGIN_SECONDS: u32 = 10;
+/// Route du backend consultée par le crochet de fin de morceau.
+pub const SEGMENT_HOOK_ROUTE: &str = "/api/internal/recording-segments";
 
 #[derive(Clone)]
 pub struct MediaMtxClient {
@@ -311,14 +330,45 @@ fn stream_specs(path: &str, url: &str, transcode: Transcode, always_on: bool, is
 
 /// Enregistrement sur événement d'une caméra.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RecordingSpec {
+pub struct RecordingSpec<'a> {
     /// Enregistrement en cours : la source du chemin `…-rec` est démarrée.
     pub active: bool,
     pub retention_days: u32,
+    /// Secondes conservées avant chaque événement (0 : pas de pré-enregistrement).
+    pub pre_record_seconds: u32,
+    /// Adresse du backend vue depuis MediaMTX (crochet de fin de morceau).
+    pub callback_url: &'a str,
+    /// Jeton du crochet ([`hook_token`]).
+    pub hook_token: &'a str,
 }
 
 pub fn recording_path(path_name: &str) -> String {
     format!("{path_name}-rec")
+}
+
+pub fn pre_record_path(path_name: &str) -> String {
+    format!("{path_name}-pre")
+}
+
+/// Jeton présenté par le crochet de fin de morceau, dérivé de la clé de
+/// l'application. MediaMTX ne transmet pas ses variables `MTX_*` (ni donc les
+/// identifiants de son API) aux commandes qu'il lance : le jeton figure dans
+/// la commande. Il ne permet que de demander si un morceau est à conserver.
+pub fn hook_token(secret_key: &str) -> String {
+    crate::crypto::sha256_hex(&format!("mediamtx-segment-hook:{secret_key}"))
+}
+
+/// Crochet de fin de morceau du tampon : après `delay` secondes, le backend
+/// indique si le morceau recouvre un événement ; si oui, il est relié dans le
+/// dossier du chemin d'enregistrement. Fin du morceau d'après sa date de
+/// modification, indépendante du fuseau horaire des noms de fichier.
+fn segment_hook(rec_path: &str, delay: u32, callback_url: &str, token: &str) -> String {
+    format!(
+        "sh -c 'sleep {delay}; \
+         wget -q -O /dev/null --header \"Authorization: Bearer {token}\" \
+         \"{callback_url}{SEGMENT_HOOK_ROUTE}?path=$MTX_PATH&end=$(stat -c %Y \"$MTX_SEGMENT_PATH\")&duration=$MTX_SEGMENT_DURATION\" \
+         && mkdir -p {RECORD_DIR}/{rec_path} && ln -f \"$MTX_SEGMENT_PATH\" {RECORD_DIR}/{rec_path}/'"
+    )
 }
 
 /// Chemins MediaMTX d'une caméra (URL contenant les identifiants éventuels).
@@ -328,15 +378,50 @@ pub fn build_path_specs(
     sub_url: Option<&str>,
     transcode: Transcode,
     always_on: bool,
-    recording: Option<RecordingSpec>,
+    recording: Option<RecordingSpec<'_>>,
 ) -> Vec<PathSpec> {
     let mut specs = stream_specs(path_name, main_url, transcode, always_on, false);
     if let Some(sub) = sub_url {
         specs.extend(stream_specs(&format!("{path_name}-sub"), sub, transcode, false, true));
     }
-    if let Some(rec) = recording {
+    match recording {
+        Some(rec) if rec.pre_record_seconds > 0 => {
+            let rec_path = recording_path(path_name);
+            // Tampon permanent, même flux que le direct (H.264 si transcodé).
+            specs.push(PathSpec {
+                name: pre_record_path(path_name),
+                conf: json!({
+                    "source": format!("rtsp://127.0.0.1:{INTERNAL_RTSP_PORT}/{path_name}"),
+                    "rtspTransport": "tcp",
+                    "sourceOnDemand": false,
+                    "record": true,
+                    "recordPath": RECORD_PATH,
+                    "recordFormat": "fmp4",
+                    "recordSegmentDuration": format!("{PRE_SEGMENT_SECONDS}s"),
+                    "recordDeleteAfter": PRE_BUFFER_RETENTION,
+                    "runOnRecordSegmentComplete": segment_hook(
+                        &rec_path,
+                        rec.pre_record_seconds + PRE_HOOK_MARGIN_SECONDS,
+                        rec.callback_url,
+                        rec.hook_token,
+                    ),
+                }),
+            });
+            // Conservation et relecture seulement : aucune source, les
+            // morceaux y sont reliés par le crochet.
+            specs.push(PathSpec {
+                name: rec_path,
+                conf: json!({
+                    "source": "publisher",
+                    "record": true,
+                    "recordPath": RECORD_PATH,
+                    "recordFormat": "fmp4",
+                    "recordDeleteAfter": format!("{}d", rec.retention_days),
+                }),
+            });
+        }
         // Même flux que le direct (H.264 si transcodé) : relecture dans le navigateur.
-        specs.push(PathSpec {
+        Some(rec) => specs.push(PathSpec {
             name: recording_path(path_name),
             conf: json!({
                 "source": format!("rtsp://127.0.0.1:{INTERNAL_RTSP_PORT}/{path_name}"),
@@ -350,7 +435,8 @@ pub fn build_path_specs(
                 // Format renvoyé tel quel par MediaMTX (comparaison stable).
                 "recordDeleteAfter": format!("{}d", rec.retention_days),
             }),
-        });
+        }),
+        None => {}
     }
     specs
 }
@@ -415,6 +501,9 @@ mod tests {
         let idle = RecordingSpec {
             active: false,
             retention_days: 7,
+            pre_record_seconds: 0,
+            callback_url: "http://backend:8080",
+            hook_token: "jeton",
         };
         let specs = build_path_specs("cam-abc", "rtsp://h/s", None, Transcode::H264p720, false, Some(idle));
         let rec = specs.iter().find(|s| s.name == "cam-abc-rec").unwrap();
@@ -434,6 +523,45 @@ mod tests {
             Some(RecordingSpec { active: true, ..idle }),
         );
         assert_eq!(active.last().unwrap().conf["sourceOnDemand"], false);
+        assert!(!active.iter().any(|s| s.name.ends_with("-pre")), "pas de tampon");
+    }
+
+    #[test]
+    fn pre_recording_keeps_a_rolling_buffer_and_a_passive_recording_path() {
+        let spec = RecordingSpec {
+            active: false,
+            retention_days: 7,
+            pre_record_seconds: 10,
+            callback_url: "http://backend:8080",
+            hook_token: "jeton",
+        };
+        let specs = build_path_specs("cam-abc", "rtsp://h/s", None, Transcode::None, false, Some(spec));
+        let pre = specs.iter().find(|s| s.name == "cam-abc-pre").expect("tampon");
+        assert_eq!(pre.conf["source"], "rtsp://127.0.0.1:8554/cam-abc");
+        assert_eq!(pre.conf["sourceOnDemand"], false, "lecture permanente");
+        assert_eq!(pre.conf["record"], true);
+        assert_eq!(pre.conf["recordSegmentDuration"], "4s");
+        assert_eq!(pre.conf["recordDeleteAfter"], "10m0s");
+        // Commande exacte, vérifiée dans le conteneur MediaMTX (busybox).
+        assert_eq!(
+            pre.conf["runOnRecordSegmentComplete"],
+            "sh -c 'sleep 20; \
+             wget -q -O /dev/null --header \"Authorization: Bearer jeton\" \
+             \"http://backend:8080/api/internal/recording-segments?path=$MTX_PATH&end=$(stat -c %Y \"$MTX_SEGMENT_PATH\")&duration=$MTX_SEGMENT_DURATION\" \
+             && mkdir -p /recordings/cam-abc-rec && ln -f \"$MTX_SEGMENT_PATH\" /recordings/cam-abc-rec/'"
+        );
+        let token = hook_token("0123456789abcdef0123456789abcdef");
+        assert!(
+            token.len() == 64 && token.chars().all(|c| c.is_ascii_hexdigit()),
+            "sûr dans la commande"
+        );
+        assert_ne!(token, hook_token("une-autre-cle-0123456789abcdefghij"));
+
+        let rec = specs.iter().find(|s| s.name == "cam-abc-rec").unwrap();
+        assert_eq!(rec.conf["source"], "publisher", "aucune lecture de la caméra");
+        assert_eq!(rec.conf["record"], true);
+        assert_eq!(rec.conf["recordDeleteAfter"], "7d");
+        assert!(RECORD_PATH.starts_with(RECORD_DIR));
     }
 
     #[test]

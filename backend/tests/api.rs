@@ -1373,6 +1373,71 @@ async fn push_channel_is_validated_and_token_never_exposed(pool: PgPool) {
     assert_eq!(settings["meta"]["push_token_set"], false);
 }
 
+/// Appel du crochet de fin de morceau, comme le fait la passerelle vidéo.
+async fn segment_hook(app: &TestApp, query: &str, token: Option<&str>) -> StatusCode {
+    let mut req = Request::builder()
+        .uri(format!("/api/internal/recording-segments?{query}"))
+        .header(header::HOST, "mediamtx");
+    if let Some(t) = token {
+        req = req.header(header::AUTHORIZATION, format!("Bearer {t}"));
+    }
+    let resp = app
+        .router
+        .clone()
+        .oneshot(req.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    resp.status()
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn pre_recording_hook_keeps_only_segments_of_recordings(pool: PgPool) {
+    let app = setup(pool).await;
+    // Enregistrement de 30 s, pré-enregistrement compris.
+    let started = Utc::now() - chrono::Duration::seconds(120);
+    sqlx::query(
+        "INSERT INTO recordings (id, camera_id, path_name, started_at, ends_at, status, reason, source)
+         VALUES ($1, NULL, 'cam-abc-rec', $2, $3, 'completed', 'Mouvement', 'test')",
+    )
+    .bind(Uuid::new_v4())
+    .bind(started)
+    .bind(started + chrono::Duration::seconds(30))
+    .execute(&app.state.db)
+    .await
+    .unwrap();
+    let t = started.timestamp();
+    let token = smart_home::cameras::mediamtx::hook_token(app.state.config.secret_key.expose());
+    let good = Some(token.as_str());
+    let query = |end: i64| format!("path=cam-abc-pre&end={end}&duration=4.016");
+
+    assert_eq!(segment_hook(&app, &query(t + 2), good).await, StatusCode::OK, "début");
+    assert_eq!(segment_hook(&app, &query(t + 20), good).await, StatusCode::OK);
+    assert_eq!(
+        segment_hook(&app, &query(t - 5), good).await,
+        StatusCode::NOT_FOUND,
+        "avant"
+    );
+    assert_eq!(
+        segment_hook(&app, &query(t + 40), good).await,
+        StatusCode::NOT_FOUND,
+        "après"
+    );
+    assert_eq!(
+        segment_hook(&app, "path=cam-xyz-pre&end=0", good).await,
+        StatusCode::NOT_FOUND,
+        "autre caméra"
+    );
+    assert_eq!(
+        segment_hook(&app, &query(t + 20).replace("-pre", ""), good).await,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        segment_hook(&app, &query(t + 20), Some("jeton-faux")).await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(segment_hook(&app, &query(t + 20), None).await, StatusCode::UNAUTHORIZED);
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn recordings_require_activation_and_a_gateway(pool: PgPool) {
     let app = setup(pool).await;
