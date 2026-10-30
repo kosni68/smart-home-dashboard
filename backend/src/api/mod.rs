@@ -12,6 +12,7 @@ mod auth_routes;
 mod config_routes;
 mod data_routes;
 mod discovery_routes;
+mod explorer_routes;
 mod internal_routes;
 mod matter_routes;
 mod network_routes;
@@ -186,6 +187,10 @@ pub fn router(state: AppState) -> Router {
             "/mqtt/diagnostics",
             get(config_routes::mqtt_diagnostics).delete(config_routes::clear_mqtt_diagnostics),
         )
+        .route("/mqtt/explorer/topics", get(explorer_routes::topics))
+        .route("/mqtt/explorer/topic", get(explorer_routes::topic))
+        .route("/mqtt/explorer/listen", put(explorer_routes::listen))
+        .route("/mqtt/publish", post(explorer_routes::publish))
         .route(
             "/alert-rules",
             get(config_routes::list_alert_rules).post(config_routes::create_alert_rule),

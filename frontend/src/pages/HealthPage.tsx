@@ -73,7 +73,7 @@ export function HealthPage() {
               </CardBody>
             </Card>
             <Card>
-              <CardHeader title="MQTT et temps réel" icon={<Activity className="size-4" aria-hidden />} actions={<Link to="/diagnostic/mqtt" className="text-sm text-accent hover:underline">Diagnostic →</Link>} />
+              <CardHeader title="MQTT et temps réel" icon={<Activity className="size-4" aria-hidden />} actions={<Link to="/mqtt" className="text-sm text-accent hover:underline">Explorateur MQTT →</Link>} />
               <CardBody className="grid grid-cols-2 gap-2 text-sm">
                 <Stat label="Messages reçus" value={h.mqtt.messages_received} />
                 <Stat label="Messages abandonnés" value={h.mqtt.messages_dropped} />

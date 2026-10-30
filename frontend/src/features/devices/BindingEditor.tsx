@@ -157,7 +157,7 @@ export function BindingEditor({
             <option value="auto">Automatique (formats non ambigus uniquement)</option>
             <option value="number">Valeur numérique simple</option>
             <option value="json">Champs d'un objet JSON</option>
-            <option value="ignore">Ignorer (diagnostic uniquement)</option>
+            <option value="ignore">Ignorer (visible dans l'explorateur MQTT uniquement)</option>
           </Select>
         )}
       </Field>
@@ -221,7 +221,7 @@ export function BindingEditor({
       )}
 
       <div className="flex flex-col gap-2 rounded-xl border border-line bg-surface-2 p-3">
-        <Field label="Tester avec un payload réel" hint="Copiez un message depuis le diagnostic MQTT. Rien n'est enregistré.">
+        <Field label="Tester avec un payload réel" hint="Copiez un message depuis l'explorateur MQTT. Rien n'est enregistré.">
           {(p) => <Textarea {...p} value={payload} onChange={(e) => setPayload(e.target.value)} placeholder='{"id":0,"tC":21.6,"tF":70.9}' />}
         </Field>
         <div>
@@ -241,7 +241,7 @@ const formatHints: Record<DecoderConfig['format'], string> = {
   auto: 'Reconnaît temperature/humidity, tC/rh (Shelly) et un nombre seul si un type est défini ; ignore tout format ambigu.',
   number: 'Le payload complet est un nombre, ex. : 21.7',
   json: 'Extrait un ou plusieurs champs, ex. : {"temperature":21.7,"humidity":48}',
-  ignore: 'Les messages restent visibles dans le diagnostic mais ne produisent aucune mesure.',
+  ignore: "Les messages restent visibles dans l'explorateur MQTT mais ne produisent aucune mesure.",
 };
 
 function PreviewView({ preview, onSuggestion }: { preview: PreviewResult; onSuggestion: (path: string, kind: string | null) => void }) {
