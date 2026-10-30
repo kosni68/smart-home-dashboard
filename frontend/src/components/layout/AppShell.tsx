@@ -7,6 +7,7 @@ import {
   Flower2,
   Home,
   LayoutDashboard,
+  ListTree,
   LogIn,
   LogOut,
   Map as MapIcon,
@@ -58,6 +59,7 @@ export const navItems: NavItem[] = [
   { to: '/settings', label: 'Configuration', icon: Settings },
   { to: '/health', label: 'Santé du système', icon: Activity },
   { to: '/network', label: 'Scanner réseau', icon: Network },
+  { to: '/mqtt', label: 'Explorateur MQTT', icon: ListTree },
 ];
 
 function NavLinks({ onNavigate, alertCount }: { onNavigate?: () => void; alertCount: number }) {

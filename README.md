@@ -52,7 +52,7 @@ Documentation complémentaire : [référence de l'API](docs/api.md) · [guide de
 | Températures | Valeur actuelle, humidité, batterie, min/max du jour, fraîcheur des données (récente / ancienne / hors ligne présumé / topic muet / message invalide), historique sur 24 h / 7 j / 30 j / 1 an ou une plage de dates libre, avec zoom (sélection à la souris, Ctrl + molette, pincement, clavier) et déplacement (barre de navigation, Maj + glisser) rechargeant la zone affichée en résolution plus fine, bande min–max et plage de confort, légende interactive (dernière valeur, min–max de la période, courbes masquables), coupure de la courbe quand un capteur se tait, affichage en °C ou °F, filtrable par pièce et par type de mesure, vue tableau |
 | Aération | Pour chaque pièce : ouvrir, aérer brièvement ou garder fermé, d'après la température et l'**humidité absolue** intérieures et extérieures (capteur extérieur, à défaut météo), la pluie et le vent ; plages de confort réglables |
 | Nuit et humidité | Pour chaque pièce : résumé de la dernière nuit (plage horaire réglable) — températures minimale, moyenne et maximale, temps passé sous ou au-dessus de la plage de confort, humidité — et **risque de moisissure** d'après l'humidité des 7 derniers jours et l'humidité estimée sur les points froids (ponts thermiques) ; statistiques pondérées par la durée, adaptées aux capteurs qui n'émettent qu'aux changements |
-| MQTT | Connexion au broker existant, reconnexion progressive avec gigue, file bornée, décodage configurable (nombre, champs JSON, détection stricte), page de diagnostic des messages reçus, **découverte automatique des capteurs** (annonces Home Assistant, Shelly, JSON, topics numériques) ajoutés en un clic |
+| MQTT | Connexion au broker existant, reconnexion progressive avec gigue, file bornée, décodage configurable (nombre, champs JSON, détection stricte), **explorateur MQTT** façon MQTT Explorer (arbre de tous les topics en direct avec leur valeur, historique, comparaison avec le message précédent, graphique, interprétation, publication et effacement des messages retenus), **découverte automatique des capteurs** (annonces Home Assistant, Shelly, JSON, topics numériques) ajoutés en un clic |
 | Historique | Persistance PostgreSQL par lots avec reprise sur erreur, agrégation horaire, rétention configurable |
 | Configuration | Caméras, MQTT (hôte, port, identifiants, test de connexion, filtres de découverte), pièces, équipements, liaisons topic → équipement, météo, énergie, rétention, notifications, commande vocale, sécurité, comptes ; **export et import de toute la configuration** dans un fichier JSON (mots de passe inclus sur demande, chiffrés par une phrase de passe ; import en remplacement ou en fusion, section par section, avec aperçu) ([détails](#export-et-import-de-la-configuration)) |
 | Météo | Open-Meteo : conditions actuelles, ressenti, humidité, vent, rafales, précipitations, prévisions horaires et sur 7 jours, pollens, cache serveur |
@@ -142,14 +142,14 @@ Le fichier [`backend/seed/initial-setup.json`](backend/seed/initial-setup.json) 
 | Capteurs | `ShellyHTG3/salon`, `ShellyHTG3/chambre/jumeaux`, `ShellyHTG3/extérieur` (sous-topics inclus, décodage automatique strict) |
 | Caméra | `rtsp://192.168.1.196:554/stream1`, sous-flux `stream2` pour la grille |
 | Règles d'alerte | perte MQTT, capteur muet, caméra indisponible, erreur de stockage, anomalie de service ; seuils de température de la chambre des jumeaux **désactivés** (17 °C / 26 °C, à ajuster) |
-| Diagnostic | filtre de découverte `ShellyHTG3/#` |
+| Explorateur MQTT | filtre de découverte `ShellyHTG3/#` |
 
 Toutes ces valeurs se modifient ensuite depuis l'interface. Le fichier ne contient aucun secret.
 
 ### Étapes recommandées après le premier démarrage
 
 1. **Configuration › MQTT** : vérifier l'état de connexion (ou saisir le mot de passe si `MQTT_PASSWORD` n'est pas défini).
-2. **Diagnostic MQTT** (lien dans Configuration › MQTT) : observer les messages réellement publiés par les capteurs et ajuster les liaisons si besoin.
+2. **Explorateur MQTT** (menu, ou lien dans Configuration › MQTT) : observer les messages réellement publiés par les capteurs et ajuster les liaisons si besoin.
 3. **Configuration › Météo** : rechercher la commune puis activer le module.
 4. **Configuration › Caméras** : préciser le nom et l'emplacement ; activer le transcodage H.264 si le navigateur ne lit pas le H.265 (voir plus bas).
 5. **Alertes et événements › Règles** : activer et ajuster les seuils de température.
@@ -204,7 +204,7 @@ Chaque équipement possède une ou plusieurs liaisons « topic → interprétati
 | `auto` | Détection **stricte** : un nombre seul n'est accepté que si un type de mesure est configuré ; objets JSON avec clés non ambiguës (`temperature`, `humidity`, `tC`, `rh`, formats de notification Shelly Gen2/Gen3, alarme `smoke:0.alarm` des détecteurs de fumée : 1 = fumée détectée, 0 = aucune). Le statut publié sur `<préfixe>/status/<composant>` est rattaché à son composant d'après le topic. Toute ambiguïté (valeurs contradictoires, clé inconnue) → aucune mesure. |
 | `number` | Le payload complet est un nombre (unité, facteur, décalage, bornes configurables). |
 | `json` | Un ou plusieurs champs par chemin à points (`params.temperature:0.tC`), unité, bornes, horodatage optionnel. |
-| `ignore` | Messages visibles dans le diagnostic uniquement. |
+| `ignore` | Messages visibles dans l'explorateur MQTT uniquement. |
 
 **Exemples de payloads (illustratifs : ils ne décrivent pas nécessairement les messages réels de vos capteurs)** :
 
@@ -218,7 +218,7 @@ Chaque équipement possède une ou plusieurs liaisons « topic → interprétati
                                              → auto : smoke = 1 (fumée détectée)
 ```
 
-Les payloads réels n'ayant pas pu être observés lors de l'installation (mot de passe MQTT non fourni), les trois capteurs sont configurés en `auto` avec sous-topics inclus (`ShellyHTG3/salon/#` couvre `ShellyHTG3/salon` et ses sous-topics). **Vérifiez le diagnostic MQTT** : chaque message y apparaît avec son type, son contenu (valeurs sensibles masquées), le résultat de l'interprétation et les champs numériques détectés, réutilisables en un clic dans l'éditeur de liaison (bouton « Tester le décodage »).
+Les payloads réels n'ayant pas pu être observés lors de l'installation (mot de passe MQTT non fourni), les trois capteurs sont configurés en `auto` avec sous-topics inclus (`ShellyHTG3/salon/#` couvre `ShellyHTG3/salon` et ses sous-topics). **Vérifiez dans l'explorateur MQTT** : chaque message y apparaît avec son type, son contenu (valeurs sensibles masquées), le résultat de l'interprétation et les champs numériques détectés, réutilisables en un clic dans l'éditeur de liaison (bouton « Tester le décodage »).
 
 **Fraîcheur** : chaque liaison définit « données anciennes après » (défaut 2 h) et « hors ligne présumé après » (défaut 6 h), à adapter à la fréquence d'émission réelle (les capteurs sur batterie émettent rarement).
 
@@ -249,14 +249,14 @@ Le Shelly Plus Smoke fonctionne sur pile (CR123A) et dort la plupart du temps : 
 4. **Batterie et silence** : la règle « Batterie faible d'un capteur » et « Capteur sans données récentes » s'appliquent aussi aux détecteurs.
 5. **Scénarios** : déclencheur « Nouvelle alerte » ou seuil de mesure « Fumée (1 = détectée) » ≥ 1, par exemple pour ouvrir les volets, enregistrer la caméra ou envoyer une photo.
 
-À la réception du matériel, vérifier dans le Diagnostic MQTT le message envoyé lors d'un test d'alarme (bouton de test, voir la notice) : la documentation Shelly décrit l'état `{"id":0,"alarm":true,"mute":false}` et un événement `smoke.alarm_test` distinct, sans préciser si le test publie `alarm: true`. La mise en sourdine depuis le tableau de bord (`Smoke.Mute`) n'est pas proposée : la sirène se coupe sur le détecteur lui-même. Cette alerte complète le détecteur, elle ne remplace pas sa sirène.
+À la réception du matériel, vérifier dans l'explorateur MQTT le message envoyé lors d'un test d'alarme (bouton de test, voir la notice) : la documentation Shelly décrit l'état `{"id":0,"alarm":true,"mute":false}` et un événement `smoke.alarm_test` distinct, sans préciser si le test publie `alarm: true`. La mise en sourdine depuis le tableau de bord (`Smoke.Mute`) n'est pas proposée : la sirène se coupe sur le détecteur lui-même. Cette alerte complète le détecteur, elle ne remplace pas sa sirène.
 
 ### Porte de garage et portail
 
 Le cas le plus courant : un relais sec (Shelly Plus 1, 1 Gen3 ou 1 Mini) branché sur l'entrée « bouton poussoir » ou « pas à pas » de la carte de la motorisation (voir sa notice), qui l'actionne par une impulsion d'une seconde ; un contact de fin de course (contact reed sur la position « fermé ») relié à l'entrée SW du même module donne l'état.
 
 1. **Module Shelly** : activer MQTT (broker `192.168.1.171:1883` et identifiants) et « Generic status update over MQTT » ; régler l'entrée en mode **« détaché »** (Input mode : Detached), sans quoi le contact de fin de course actionnerait le relais.
-2. **Ajout** : Pièces et équipements › Équipement, type « Porte de garage » ou « Portail », préréglage « Shelly Plus 1 / 1 Gen3 / 1 Mini (relais en impulsion) » avec le préfixe MQTT du module. L'impulsion est envoyée en RPC (`Switch.Set` avec `toggle_after: 1`) : le relais se coupe seul après une seconde, sans réglage dans le module. Vérifier dans le Diagnostic MQTT que `<préfixe>/status/input:0` publie `"state": true` porte fermée ; sinon, échanger les valeurs « Ouvert » et « Fermé ». Un capteur d'ouverture Zigbee2MQTT peut fournir l'état à la place (préréglage « Retour d'état seul »).
+2. **Ajout** : Pièces et équipements › Équipement, type « Porte de garage » ou « Portail », préréglage « Shelly Plus 1 / 1 Gen3 / 1 Mini (relais en impulsion) » avec le préfixe MQTT du module. L'impulsion est envoyée en RPC (`Switch.Set` avec `toggle_after: 1`) : le relais se coupe seul après une seconde, sans réglage dans le module. Vérifier dans l'explorateur MQTT que `<préfixe>/status/input:0` publie `"state": true` porte fermée ; sinon, échanger les valeurs « Ouvert » et « Fermé ». Un capteur d'ouverture Zigbee2MQTT peut fournir l'état à la place (préréglage « Retour d'état seul »).
 3. **Commandes** : autoriser l'envoi de commandes (Configuration › Sécurité), puis page **Garage et portail**, bloc de la vue d'ensemble ou plan de la maison.
    - En impulsion, l'effet dépend du cycle de la carte (ouvrir, arrêter, fermer, arrêter…). « Ouvrir » n'est envoyé que si l'ouvrant est rapporté fermé, « Fermer » que s'il est rapporté ouvert : sans retour d'état, si l'état est inconnu ou tant qu'une commande attend sa confirmation (une porte qui se ferme reste « ouverte » pour un contact placé sur la position « fermé »), seul « Actionner » est proposé. « Actionner » peut être répété pendant la course pour arrêter la motorisation (2 s minimum entre deux impulsions, réglable).
    - Une commande qui peut ouvrir (« Ouvrir », « Ouverture piéton », « Actionner » porte fermée) demande confirmation.
@@ -477,8 +477,8 @@ npm ci
 npm run typecheck && npm test && npm run build
 ```
 
-- **Backend** : 283 tests unitaires (décodage des payloads, validation, horodatages, fraîcheur, topics, backoff, crypto, SSRF, sessions, règles d'alerte, scénarios, volets, portes de garage et portails, météo, pollens, journal des allergies, énergie, notifications push, événements et authentification ONVIF, analyse d'image du mouvement sur images de synthèse, jeton et filtrage du pont Matter, lecture et contrôle d'un fichier de configuration importé, chiffrement par phrase de passe, crochet et délais du pré-enregistrement) et 46 tests d'intégration sur PostgreSQL (routes HTTP, authentification, permissions, CSRF, persistance, erreurs SQL, reconnexion MQTT, pipeline MQTT → historique, commandes confirmées et groupées, impulsions d'une porte de garage selon l'état rapporté, arrêt d'urgence, amorçage, journal des allergies, routes du pont Matter limitées aux équipements exposés, export puis import de la configuration avec aperçu, secrets, historique conservé et conflits de fusion, crochet du pré-enregistrement ne gardant que les morceaux d'un enregistrement). **Aucun test ne contacte d'équipement réel** : les commandes passent par un double de test.
-- **Frontend** : 170 tests (états de chargement/erreur/vide, cartes capteurs, fraîcheur, graphiques et vue tableau, formulaires et validations, droits d'accès, mises à jour WebSocket, navigation responsive, scénarios caméra, pilotage des volets, de la porte de garage et du portail, niveaux de pollens et journal des allergies, appairage et exposition de la commande vocale, export et import de la configuration, réglage du pré-enregistrement).
+- **Backend** : 289 tests unitaires (décodage des payloads, arbre et historique de l'explorateur MQTT, validation, horodatages, fraîcheur, topics, backoff, crypto, SSRF, sessions, règles d'alerte, scénarios, volets, portes de garage et portails, météo, pollens, journal des allergies, énergie, notifications push, événements et authentification ONVIF, analyse d'image du mouvement sur images de synthèse, jeton et filtrage du pont Matter, lecture et contrôle d'un fichier de configuration importé, chiffrement par phrase de passe, crochet et délais du pré-enregistrement) et 47 tests d'intégration sur PostgreSQL (routes HTTP, explorateur MQTT (mises à jour incrémentales, écoute de `#`, publication soumise à l'autorisation des commandes), authentification, permissions, CSRF, persistance, erreurs SQL, reconnexion MQTT, pipeline MQTT → historique, commandes confirmées et groupées, impulsions d'une porte de garage selon l'état rapporté, arrêt d'urgence, amorçage, journal des allergies, routes du pont Matter limitées aux équipements exposés, export puis import de la configuration avec aperçu, secrets, historique conservé et conflits de fusion, crochet du pré-enregistrement ne gardant que les morceaux d'un enregistrement). **Aucun test ne contacte d'équipement réel** : les commandes passent par un double de test.
+- **Frontend** : 180 tests (états de chargement/erreur/vide, explorateur MQTT (arbre, recherche, comparaison, graphique, publication), cartes capteurs, fraîcheur, graphiques et vue tableau, formulaires et validations, droits d'accès, mises à jour WebSocket, navigation responsive, scénarios caméra, pilotage des volets, de la porte de garage et du portail, niveaux de pollens et journal des allergies, appairage et exposition de la commande vocale, export et import de la configuration, réglage du pré-enregistrement).
 - **Pont Matter** : 17 tests (traduction des équipements en appareils Matter, appareils hors ligne, conversions de position et de mesures, commandes de volet, configuration, refus du jeton par le tableau de bord).
 - **CI** (GitHub Actions, [`.github/workflows/ci.yml`](.github/workflows/ci.yml)) : formatage, Clippy, tests Rust avec PostgreSQL, vérification TypeScript, lint, tests et build frontend, vérification, tests et build du pont Matter, validation de `compose.yaml` et construction des images Docker.
 
@@ -488,7 +488,7 @@ Développement sans Rust installé, voir [docs/developpement.md](docs/developpem
 
 ## Sécurité
 
-- **Secrets** : uniquement dans `.env` (non versionné) ou chiffrés en base (ChaCha20-Poly1305, clé dérivée de `APP_SECRET_KEY`). Jamais renvoyés au navigateur, jamais journalisés (`Debug` masqué dans le code, valeurs sensibles masquées dans le diagnostic MQTT).
+- **Secrets** : uniquement dans `.env` (non versionné) ou chiffrés en base (ChaCha20-Poly1305, clé dérivée de `APP_SECRET_KEY`). Jamais renvoyés au navigateur, jamais journalisés (`Debug` masqué dans le code, valeurs sensibles masquées dans l'explorateur MQTT).
 - **Authentification** : mots de passe Argon2id ; jeton de session de 256 bits dans un cookie `HttpOnly; SameSite=Strict`, dont seul le condensat est stocké (révocation à la déconnexion, au changement de mot de passe, à la désactivation d'un compte) ; 5 échecs en 15 min bloquent la paire IP + identifiant (codes de double authentification compris) ; aucun compte par défaut codé en dur.
 - **Double authentification** (Configuration › Mon compte) : code TOTP standard (RFC 6238) ; le secret est chiffré en base, un code accepté ne peut pas être rejoué, les 10 codes de secours ne sont stockés que sous forme de condensat. Téléphone perdu : se connecter avec un code de secours, ou demander à un autre administrateur de réinitialiser la double authentification (Configuration › Utilisateurs).
 - **Autorisations** : lecture pour `viewer`, configuration et commandes pour `admin`. Le mode kiosque (lecture sans connexion) est désactivé par défaut. Les commandes physiques sont **désactivées par défaut** (Configuration › Sécurité).
@@ -517,7 +517,7 @@ Développement sans Rust installé, voir [docs/developpement.md](docs/developpem
 | MQTT « Non configuré : mot de passe manquant » | Définir `MQTT_PASSWORD` dans `.env` (puis `docker compose up -d backend`) ou le saisir dans Configuration › MQTT. |
 | MQTT « Identifiants refusés » | Vérifier utilisateur/mot de passe ; nouvel essai automatique toutes les 5 min, ou immédiat après modification. |
 | MQTT « erreur réseau » | Tester depuis l'hôte : `nc -zv 192.168.1.171 1883` ; vérifier `ALLOWED_NETWORKS` et le pare-feu. Le bouton « Tester la connexion » donne le message exact. |
-| Capteur « Aucune donnée reçue » alors que MQTT est connecté | Ouvrir le Diagnostic MQTT : si les messages arrivent sur un autre topic, ajuster la liaison ; s'ils sont « ignorés », configurer un décodage `json` explicite. |
+| Capteur « Aucune donnée reçue » alors que MQTT est connecté | Ouvrir l'explorateur MQTT : si les messages arrivent sur un autre topic, ajuster la liaison ; s'ils sont « ignorés », configurer un décodage `json` explicite. |
 | Capteur « Hors ligne (présumé) » à tort | Augmenter les délais de fraîcheur de la liaison (capteurs sur batterie). |
 | Caméra : « codec H265 non décodable » | Activer le transcodage H.264 de la caméra, ou utiliser Safari / un navigateur avec décodage matériel H.265. |
 | Caméra : connexion WebRTC sans image, puis bascule HLS | `WEBRTC_PUBLIC_HOST` absent ou erroné, port 8189/UDP bloqué par le pare-feu. |
@@ -536,7 +536,7 @@ Développement sans Rust installé, voir [docs/developpement.md](docs/developpem
 
 ## Limitations et fonctionnalités en attente de matériel
 
-- **Payloads MQTT réels non vérifiés** : le mot de passe du broker n'était pas disponible lors de l'installation. La connexion, les abonnements et l'interprétation des trois topics restent à confirmer sur l'installation réelle, via le Diagnostic MQTT.
+- **Payloads MQTT réels non vérifiés** : le mot de passe du broker n'était pas disponible lors de l'installation. La connexion, les abonnements et l'interprétation des trois topics restent à confirmer sur l'installation réelle, via l'explorateur MQTT.
 - **Lecture H.265 dans le navigateur** : selon le navigateur ; transcodage H.264 disponible et vérifié (lecture WebRTC de bout en bout constatée avec le transcodage activé).
 - **Volets roulants** : topics, payloads et retours d'état inconnus, donc rien n'est présumé. Les commandes ne sont considérées exécutées qu'après un retour d'état cohérent.
 - **Porte de garage et portail** : matériel et câblage inconnus ; préréglages Shelly construits d'après la documentation (RPC `Switch.Set` avec `toggle_after`, état `input:0`), non vérifiés sur une vraie motorisation. Un contact sur la seule position « fermé » ne distingue pas un ouvrant entrouvert d'un ouvrant grand ouvert, ni une ouverture d'une fermeture en cours.

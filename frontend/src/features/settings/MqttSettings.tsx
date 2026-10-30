@@ -57,7 +57,7 @@ export function MqttSettings() {
   return (
     <div className="flex flex-col gap-4">
       <Card>
-        <CardHeader title="État de la connexion" icon={<PlugZap className="size-4" aria-hidden />} actions={<Link to="/diagnostic/mqtt" className="text-sm text-accent hover:underline">Diagnostic des messages →</Link>} />
+        <CardHeader title="État de la connexion" icon={<PlugZap className="size-4" aria-hidden />} actions={<Link to="/mqtt" className="text-sm text-accent hover:underline">Explorateur MQTT →</Link>} />
         <CardBody className="grid grid-cols-1 gap-2 text-sm sm:grid-cols-2">
           {s && (
             <>
@@ -121,7 +121,7 @@ export function MqttSettings() {
                 {(p) => <Input {...p} type="number" value={d.reconnect_max_seconds} onChange={(e) => section.update({ reconnect_max_seconds: Number(e.target.value) })} />}
               </Field>
             </div>
-            <Field label="Filtres de découverte (diagnostic)" hint="Un filtre par ligne, ex. ShellyHTG3/# — les messages sont visibles dans le diagnostic sans être interprétés." error={section.fieldError('discovery_filters')}>
+            <Field label="Filtres de découverte (explorateur)" hint="Un filtre par ligne, ex. ShellyHTG3/# — les messages sont visibles dans l'explorateur MQTT sans être interprétés, même quand il n'écoute pas tous les topics." error={section.fieldError('discovery_filters')}>
               {(p) => (
                 <textarea
                   {...p}

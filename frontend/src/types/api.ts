@@ -321,11 +321,59 @@ export interface DiagnosticEntry {
   suggestions: FieldSuggestion[];
 }
 
-export interface DiagnosticsResponse {
+/** Message de l'historique d'un topic (explorateur MQTT). */
+export interface MessageSample {
+  id: number;
+  received_at: IsoDate;
+  retained: boolean;
+  qos: number;
+  payload_kind: PayloadKind;
+  payload_size: number;
+  payload_preview: string;
+  truncated: boolean;
+}
+
+export interface TopicSummary {
+  topic: string;
+  /** Révision de la dernière mise à jour. */
+  rev: number;
+  first_seen: IsoDate;
+  received_at: IsoDate;
+  message_count: number;
+  retained: boolean;
+  payload_kind: PayloadKind;
+  payload_size: number;
+  /** Début du dernier payload. */
+  preview: string;
+  /** Le topic alimente au moins un équipement. */
+  bound: boolean;
+}
+
+export interface ExplorerTopicsResponse {
   status: MqttStatus;
-  recent: DiagnosticEntry[];
-  topics: DiagnosticEntry[];
+  listening_until: IsoDate | null;
+  publish_enabled: boolean;
+  rev: number;
+  /** `true` : liste complète ; sinon, topics modifiés depuis la révision demandée. */
+  full: boolean;
   total_recorded: number;
+  topics: TopicSummary[];
+}
+
+export interface TopicDetail {
+  topic: string;
+  first_seen: IsoDate;
+  message_count: number;
+  last: DiagnosticEntry;
+  /** Du plus récent (le dernier message) au plus ancien. */
+  history: MessageSample[];
+}
+
+export interface MqttPublishInput {
+  topic: string;
+  payload: string;
+  qos: number;
+  retain: boolean;
 }
 
 export interface DecodeOutcome {
