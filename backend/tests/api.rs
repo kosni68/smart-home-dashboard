@@ -1628,6 +1628,38 @@ async fn recordings_require_activation_and_a_gateway(pool: PgPool) {
     assert_eq!(s, StatusCode::OK);
     assert_eq!(list["items"].as_array().unwrap().len(), 0);
 
+    // Relecture : session requise, enregistrement existant, passerelle active.
+    let started = Utc::now() - chrono::Duration::seconds(120);
+    let recording = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO recordings (id, camera_id, path_name, started_at, ends_at, status, reason, source)
+         VALUES ($1, NULL, 'cam-abc-rec', $2, $3, 'completed', 'Mouvement', 'test')",
+    )
+    .bind(recording)
+    .bind(started)
+    .bind(started + chrono::Duration::seconds(30))
+    .execute(&app.state.db)
+    .await
+    .unwrap();
+    let video = format!("/api/recordings/{recording}/video");
+    let (s, _, _) = app.call(Method::GET, &video, None, None).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    let (s, _, _) = app
+        .call(
+            Method::GET,
+            &format!("/api/recordings/{}/video", Uuid::new_v4()),
+            Some(&admin),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    let (s, _, _) = app.call(Method::GET, &video, Some(&admin), None).await;
+    assert_eq!(
+        s,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "passerelle vidéo désactivée dans les tests"
+    );
+
     let definition = |camera: &str| {
         json!({"name": "Vidéo sur alerte", "enabled": false, "min_interval_seconds": 60, "definition": {
             "trigger": {"type": "alert"},

@@ -12,24 +12,9 @@ import { useToast } from '@/hooks/useToast';
 import { formatDateTime, formatDuration } from '@/lib/format';
 import type { CameraView, RecordingRow } from '@/types/api';
 
-/** Marge avant/après : la vidéo démarre quelques secondes après l'événement. */
-const MARGIN_SECONDS = 2;
-
 export function recordingDuration(r: Pick<RecordingRow, 'started_at' | 'ends_at' | 'stopped_at'>): number {
   const end = new Date(r.stopped_at ?? r.ends_at).getTime();
   return Math.max(0, (end - new Date(r.started_at).getTime()) / 1000);
-}
-
-/** Adresse de relecture (MP4) via le relais authentifié de la passerelle vidéo. */
-export function playbackUrl(r: Pick<RecordingRow, 'path_name' | 'started_at' | 'ends_at' | 'stopped_at'>): string {
-  const start = new Date(new Date(r.started_at).getTime() - MARGIN_SECONDS * 1000).toISOString();
-  const params = new URLSearchParams({
-    path: r.path_name,
-    start,
-    duration: String(Math.ceil(recordingDuration(r)) + 2 * MARGIN_SECONDS),
-    format: 'mp4',
-  });
-  return `/media/playback/get?${params.toString()}`;
 }
 
 const statusLabels: Record<RecordingRow['status'], { label: string; tone: Tone }> = {
@@ -124,7 +109,7 @@ export function RecordingsList({ cameras }: { cameras: CameraView[] }) {
               <X className="size-4" />
             </Button>
           </div>
-          <video key={playing.id} className="aspect-video w-full rounded-lg bg-black" src={playbackUrl(playing)} controls autoPlay playsInline />
+          <video key={playing.id} className="aspect-video w-full rounded-lg bg-black" src={api.recordingVideoUrl(playing.id)} controls autoPlay playsInline />
           <p className="px-1 text-xs text-muted">Si la vidéo ne se lit pas (codec H.265 selon le navigateur), téléchargez-la ou activez le transcodage H.264 de la caméra.</p>
         </div>
       )}
@@ -158,7 +143,7 @@ export function RecordingsList({ cameras }: { cameras: CameraView[] }) {
                       <Play className="size-4" aria-hidden /> Lire
                     </Button>
                     <a
-                      href={playbackUrl(r)}
+                      href={api.recordingVideoUrl(r.id)}
                       download={`enregistrement-${r.started_at.slice(0, 19).replace(/[:T]/g, '-')}.mp4`}
                       className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-sm text-ink-2 hover:bg-surface-2 hover:text-ink"
                     >

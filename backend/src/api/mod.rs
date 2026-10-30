@@ -82,6 +82,7 @@ pub fn router(state: AppState) -> Router {
         .route("/comfort", get(data_routes::comfort_report))
         .route("/comfort/insights", get(data_routes::comfort_insights))
         .route("/recordings", get(data_routes::recordings))
+        .route("/recordings/{id}/video", get(data_routes::recording_video))
         .route("/cameras/timeline", get(data_routes::camera_timeline))
         .route(
             "/cameras/detections/{id}/snapshot",

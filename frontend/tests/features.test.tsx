@@ -2,7 +2,8 @@ import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it } from 'vitest';
 import { AdviceContent } from '@/features/comfort/VentilationAdvice';
-import { playbackUrl, recordingDuration } from '@/features/cameras/Recordings';
+import { api } from '@/api/endpoints';
+import { recordingDuration } from '@/features/cameras/Recordings';
 import { isWithin, loadKioskPrefs, saveKioskPrefs, defaultKioskPrefs } from '@/features/kiosk/kiosk';
 import { defaultOverviewLayout, loadOverviewLayout, moveWidget, stepSize, type OverviewLayout } from '@/features/overview/layout';
 import { mergeSeries } from '@/features/sensors/HistoryChart';
@@ -76,15 +77,12 @@ describe('aération', () => {
 });
 
 describe('enregistrements vidéo', () => {
-  it('construit l’adresse de relecture avec une marge autour de l’événement', () => {
-    const r = { path_name: 'cam-abc-rec', started_at: '2026-10-27T10:00:00Z', ends_at: '2026-10-27T10:01:00Z', stopped_at: '2026-10-27T10:00:30Z' };
+  it('mesure la durée et relit la vidéo via le backend', () => {
+    const r = { started_at: '2026-10-27T10:00:00Z', ends_at: '2026-10-27T10:01:00Z', stopped_at: '2026-10-27T10:00:30Z' };
     expect(recordingDuration(r)).toBe(30);
-    const url = new URL(playbackUrl(r), 'http://x');
-    expect(url.pathname).toBe('/media/playback/get');
-    expect(url.searchParams.get('path')).toBe('cam-abc-rec');
-    expect(url.searchParams.get('start')).toBe('2026-10-27T09:59:58.000Z');
-    expect(url.searchParams.get('duration')).toBe('34');
-    expect(url.searchParams.get('format')).toBe('mp4');
+    expect(recordingDuration({ ...r, stopped_at: null })).toBe(60);
+    // Le backend choisit le début réellement enregistré (MediaMTX répond 404 sinon).
+    expect(api.recordingVideoUrl('abc')).toBe('/api/recordings/abc/video');
   });
 });
 
