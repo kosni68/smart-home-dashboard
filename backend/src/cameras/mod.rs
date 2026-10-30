@@ -656,12 +656,16 @@ pub async fn reconcile(app: &AppState, client: &MediaMtxClient) -> Result<usize,
         .await
         .map_err(|e| crate::storage::describe_db_error(&e))?;
     let display = app.settings.get().cameras;
+    let hook_token = mediamtx::hook_token(app.config.secret_key.expose());
     let mut desired: BTreeMap<String, Value> = BTreeMap::new();
     for cam in cameras.iter().filter(|c| c.enabled) {
         let transcode = Transcode::parse(&cam.transcode).unwrap_or(Transcode::None);
         let recording = display.recording_enabled.then(|| RecordingSpec {
             active: app.cameras.recording_until(cam.id).is_some(),
             retention_days: display.recording_retention_days,
+            pre_record_seconds: display.pre_record_seconds,
+            callback_url: &app.config.mediamtx.callback_url,
+            hook_token: &hook_token,
         });
         match source_urls(app, cam).await {
             Ok((main, sub)) => {

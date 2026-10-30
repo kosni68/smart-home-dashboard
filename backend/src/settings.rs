@@ -120,6 +120,9 @@ pub struct CameraDisplaySettings {
     pub recording_retention_days: u32,
     /// Durée d'un enregistrement lancé sans durée explicite.
     pub recording_default_seconds: u32,
+    /// Secondes conservées avant chaque événement (0 : pas de
+    /// pré-enregistrement ; sinon la caméra reste connectée en permanence).
+    pub pre_record_seconds: u32,
     /// Vignette jointe à chaque détection de la chronologie.
     pub detection_snapshots: bool,
 }
@@ -132,6 +135,7 @@ impl Default for CameraDisplaySettings {
             recording_enabled: false,
             recording_retention_days: 7,
             recording_default_seconds: 60,
+            pre_record_seconds: 0,
             detection_snapshots: true,
         }
     }
@@ -139,6 +143,8 @@ impl Default for CameraDisplaySettings {
 
 /// Durée maximale d'un enregistrement (prolongations comprises).
 pub const MAX_RECORDING_SECONDS: u32 = 1800;
+/// Durée maximale du pré-enregistrement.
+pub const MAX_PRE_RECORD_SECONDS: u32 = 60;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
@@ -540,6 +546,11 @@ pub fn validate_section(settings: &Settings, section: Section) -> AppResult<()> 
                 "recording_default_seconds",
                 format!("entre 10 et {MAX_RECORDING_SECONDS} secondes"),
             );
+            v.check(
+                c.pre_record_seconds <= MAX_PRE_RECORD_SECONDS,
+                "pre_record_seconds",
+                format!("entre 0 (désactivé) et {MAX_PRE_RECORD_SECONDS} secondes"),
+            );
         }
         Section::Mqtt => {
             let m = &settings.mqtt;
@@ -863,5 +874,15 @@ mod tests {
         let mut s = Settings::default();
         s.general.timezone = "Mars/Olympus".into();
         assert!(validate_section(&s, Section::General).is_err());
+    }
+
+    #[test]
+    fn pre_recording_is_bounded_and_off_by_default() {
+        let mut s = Settings::default();
+        assert_eq!(s.cameras.pre_record_seconds, 0);
+        s.cameras.pre_record_seconds = MAX_PRE_RECORD_SECONDS;
+        assert!(validate_section(&s, Section::Cameras).is_ok());
+        s.cameras.pre_record_seconds = MAX_PRE_RECORD_SECONDS + 1;
+        assert!(validate_section(&s, Section::Cameras).is_err());
     }
 }

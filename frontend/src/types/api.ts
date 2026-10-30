@@ -1110,6 +1110,8 @@ export interface CameraDisplaySettings {
   recording_enabled: boolean;
   recording_retention_days: number;
   recording_default_seconds: number;
+  /** Secondes conservées avant chaque événement (0 : désactivé, 60 au plus). */
+  pre_record_seconds: number;
   detection_snapshots: boolean;
 }
 
