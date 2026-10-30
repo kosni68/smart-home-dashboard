@@ -10,10 +10,14 @@
 //! débute `pre_record_seconds` avant l'événement : ses morceaux proviennent du
 //! tampon permanent de la passerelle, conservés s'ils recouvrent la période
 //! de l'enregistrement ([`keeps_segment`]).
+//!
+//! La relecture part d'un instant réellement enregistré ([`playback_window`]) :
+//! le premier morceau peut commencer après le début théorique (connexion à la
+//! caméra, tampon pas encore plein).
 
 use std::{collections::HashSet, time::Duration};
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::{FromRow, PgPool};
@@ -22,7 +26,7 @@ use uuid::Uuid;
 
 use super::{
     get_camera,
-    mediamtx::{PRE_HOOK_MARGIN_SECONDS, PRE_SEGMENT_SECONDS, recording_path},
+    mediamtx::{PRE_HOOK_MARGIN_SECONDS, PRE_SEGMENT_SECONDS, RecordedSpan, recording_path},
 };
 use crate::{
     error::{AppError, AppResult},
@@ -33,6 +37,8 @@ use crate::{
 };
 
 pub const MIN_RECORDING_SECONDS: u32 = 10;
+/// Marge de relecture avant le début et après la fin d'un enregistrement.
+pub const PLAYBACK_MARGIN_SECONDS: i64 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ActiveRecording {
@@ -293,6 +299,60 @@ pub async fn between(
     .await
 }
 
+/// Début et durée (s) de la relecture d'un enregistrement, d'après les plages
+/// enregistrées sur sa période marges comprises (`spans`, bornées à cette
+/// période par le serveur de relecture).
+///
+/// MediaMTX ne sert une vidéo que si son début tombe dans un morceau : avant
+/// le premier morceau de l'enregistrement, il repart du morceau d'un
+/// enregistrement précédent, n'y trouve aucune image et répond 404. Une plage
+/// qui se termine avant le début (fin de l'enregistrement précédent, dans la
+/// marge) est ignorée : la relecture s'arrêterait au trou qui la suit.
+pub fn playback_window(row: &RecordingRow, spans: &[RecordedSpan]) -> Option<(DateTime<Utc>, f64)> {
+    let margin = chrono::Duration::seconds(PLAYBACK_MARGIN_SECONDS);
+    let end = row.stopped_at.unwrap_or(row.ends_at);
+    let first = spans.iter().find(|s| {
+        let span_end = s.start + chrono::Duration::milliseconds((s.duration * 1000.0).round() as i64);
+        span_end > row.started_at && s.start < end
+    })?;
+    let start = first.start.max(row.started_at - margin);
+    let duration = (end + margin - start).num_milliseconds() as f64 / 1000.0;
+    Some((start, duration))
+}
+
+/// Adresse de relecture (MP4) d'un enregistrement, relayée par nginx après
+/// contrôle de session.
+pub async fn playback_location(app: &AppState, id: Uuid) -> AppResult<String> {
+    let row: RecordingRow = sqlx::query_as(&format!("SELECT {COLUMNS} FROM recordings WHERE id = $1"))
+        .bind(id)
+        .fetch_optional(&app.db)
+        .await?
+        .ok_or_else(|| AppError::not_found("enregistrement"))?;
+    let client = app
+        .cameras
+        .client
+        .as_ref()
+        .ok_or_else(|| AppError::Unavailable("passerelle vidéo désactivée".into()))?;
+    let margin = chrono::Duration::seconds(PLAYBACK_MARGIN_SECONDS);
+    let spans = client
+        .recorded_spans(
+            &row.path_name,
+            row.started_at - margin,
+            row.stopped_at.unwrap_or(row.ends_at) + margin,
+        )
+        .await
+        .map_err(AppError::Unavailable)?;
+    let (start, duration) = playback_window(&row, &spans)
+        .ok_or_else(|| AppError::NotFound("aucune vidéo pour cet enregistrement".into()))?;
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("path", &row.path_name)
+        .append_pair("start", &start.to_rfc3339_opts(SecondsFormat::Micros, true))
+        .append_pair("duration", &format!("{duration:.3}"))
+        .append_pair("format", "mp4")
+        .finish();
+    Ok(format!("/media/playback/get?{query}"))
+}
+
 /// Vérifie la présence de vidéo puis clôt l'enregistrement en base.
 async fn finalize(app: AppState, camera_id: Uuid, active: ActiveRecording, stopped_at: DateTime<Utc>) {
     tokio::time::sleep(finalize_delay(app.settings.get().cameras.pre_record_seconds)).await;
@@ -424,6 +484,55 @@ mod tests {
         assert_eq!(finalize_delay(0), Duration::from_secs(4));
         // Morceau de 4 s, attente du crochet (10 + 10 s), marge de 5 s.
         assert_eq!(finalize_delay(10), Duration::from_secs(29));
+    }
+
+    #[test]
+    fn playback_starts_where_video_was_actually_recorded() {
+        let at = |s: &str| s.parse::<DateTime<Utc>>().unwrap();
+        let span = |start: &str, duration: f64| RecordedSpan {
+            start: at(start),
+            duration,
+        };
+        let rec = RecordingRow {
+            id: Uuid::new_v4(),
+            camera_id: None,
+            path_name: "cam-abc-rec".into(),
+            started_at: at("2026-10-30T23:11:53.628056Z"),
+            ends_at: at("2026-10-30T23:12:53.628056Z"),
+            stopped_at: None,
+            status: "completed".into(),
+            reason: "Mouvement".into(),
+            source: "user:admin".into(),
+            error: None,
+        };
+        // Sans pré-enregistrement : vidéo reçue après la connexion à la caméra.
+        assert_eq!(
+            playback_window(&rec, &[span("2026-10-30T23:11:53.875606Z", 61.0)]),
+            Some((at("2026-10-30T23:11:53.875606Z"), 61.752))
+        );
+        // Avec pré-enregistrement : morceau antérieur, plage bornée à la marge.
+        assert_eq!(
+            playback_window(&rec, &[span("2026-10-30T23:11:51.628056Z", 64.0)]),
+            Some((at("2026-10-30T23:11:51.628056Z"), 64.0))
+        );
+        // Fin d'un enregistrement précédent dans la marge : ignorée.
+        let stopped = RecordingRow {
+            stopped_at: Some(at("2026-10-30T23:12:23.628056Z")),
+            ..rec.clone()
+        };
+        assert_eq!(
+            playback_window(
+                &stopped,
+                &[
+                    span("2026-10-30T23:11:51.628056Z", 1.0),
+                    span("2026-10-30T23:11:54Z", 31.0)
+                ]
+            ),
+            Some((at("2026-10-30T23:11:54Z"), 31.628))
+        );
+        // Aucune vidéo pendant l'enregistrement.
+        assert_eq!(playback_window(&rec, &[span("2026-10-30T23:11:51.628056Z", 1.0)]), None);
+        assert_eq!(playback_window(&rec, &[]), None);
     }
 
     #[test]

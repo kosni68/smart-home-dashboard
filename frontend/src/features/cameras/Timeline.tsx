@@ -12,7 +12,6 @@ import { cn } from '@/lib/cn';
 import { formatDuration } from '@/lib/format';
 import type { CameraDetection, CameraView, Detection, RecordingRow } from '@/types/api';
 import { detectionLabels } from './Detection';
-import { playbackUrl } from './Recordings';
 
 /** Date locale « AAAA-MM-JJ ». */
 export function localDate(d: Date): string {
@@ -257,7 +256,7 @@ export function CameraTimelinePanel({ cameras }: { cameras: CameraView[] }) {
       )}
       {playing && (
         <Dialog open wide onOpenChange={(o) => !o && setPlaying(null)} title={`${name(playing.camera_id)} — vidéo de ${time(playing.started_at)}`}>
-          <video className="aspect-video w-full rounded-lg bg-black" src={playbackUrl(playing)} controls autoPlay playsInline />
+          <video className="aspect-video w-full rounded-lg bg-black" src={api.recordingVideoUrl(playing.id)} controls autoPlay playsInline />
           <p className="mt-2 text-xs text-muted">Si la vidéo ne se lit pas (codec H.265 selon le navigateur), activez le transcodage H.264 de la caméra.</p>
         </Dialog>
       )}

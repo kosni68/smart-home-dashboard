@@ -65,7 +65,8 @@ Base : `/api` (servie par le backend, relayée par nginx). Réponses JSON, dates
 | GET | `/measurements/extremes?kind=temperature&period=today\|24h[&device_ids=a,b]` | 👁 | Minimum et maximum par capteur avec leurs horodatages (`today` : depuis minuit, fuseau configuré) |
 | GET | `/comfort` | 👁 | Conseil d'aération par pièce : air intérieur/extérieur (humidité absolue, point de rosée), `verdict` ∈ `open, brief, closed, neutral`, arguments `pros`/`cons` |
 | GET | `/comfort/insights` | 👁 | Par pièce : `night` (`temperature`, `humidity` : `{min, max, avg, below_seconds, above_seconds, covered_seconds, samples}` sur la dernière nuit terminée, seuils de la plage de confort) et `mold` (`level` ∈ `low, moderate, high` ou `null` si moins de 24 h observées, `avg_humidity_7d`, `humid_hours_7d` au-dessus de 70 %, `cold_spot_humidity` estimée sur un pont thermique, `reasons`) ; `night: {from, to}` |
-| GET | `/recordings?camera_id&limit&offset` | 👁 | Enregistrements vidéo (`status` ∈ `recording, completed, failed, interrupted`) ; relecture : `/media/playback/get?path={path_name}&start&duration&format=mp4` |
+| GET | `/recordings?camera_id&limit&offset` | 👁 | Enregistrements vidéo (`status` ∈ `recording, completed, failed, interrupted`) |
+| GET | `/recordings/{id}/video` | 👁 | Relecture : redirection (307) vers `/media/playback/get?path&start&duration&format=mp4`, à partir du premier instant réellement enregistré (marge de 2 s avant/après) ; 404 sans vidéo, 503 sans passerelle |
 | GET | `/cameras/timeline?date=AAAA-MM-JJ&camera_id` | 👁 | Journée locale (aujourd'hui par défaut) : `{date, from, to, detections, recordings}` ; détection : `{id, camera_id, detection ∈ motion, person, started_at, ended_at?, house_mode?, has_snapshot}` |
 | GET | `/cameras/detections/{id}/snapshot` | 👁 | Vignette JPEG de la détection (404 sans photo) |
 | GET | `/events?category&min_severity&device_id&camera_id&from&to&search&limit&offset` | 👁 | Journal paginé (`has_more`) |

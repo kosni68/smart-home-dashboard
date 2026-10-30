@@ -4,7 +4,7 @@ use axum::{
     Json,
     extract::State,
     http::{StatusCode, header},
-    response::{IntoResponse, Response},
+    response::{IntoResponse, Redirect, Response},
 };
 use chrono::{DateTime, Duration, NaiveDate, NaiveTime, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
@@ -216,6 +216,15 @@ pub async fn recordings(
     Ok(Json(
         recording::list(&state.db, q.camera_id, q.limit.unwrap_or(20), q.offset.unwrap_or(0)).await?,
     ))
+}
+
+/// Vidéo d'un enregistrement : redirection vers le serveur de relecture.
+pub async fn recording_video(
+    State(state): State<AppState>,
+    Viewer(_): Viewer,
+    ApiPath(id): ApiPath<Uuid>,
+) -> AppResult<Redirect> {
+    Ok(Redirect::temporary(&recording::playback_location(&state, id).await?))
 }
 
 #[derive(Debug, Deserialize)]

@@ -174,6 +174,8 @@ export const api = {
     http.get<Page<RecordingRow>>(`/recordings${query({ camera_id: cameraId, limit, offset })}`),
   startRecording: (cameraId: string, seconds?: number) => http.post<RecordingRow>(`/cameras/${cameraId}/record`, { seconds }),
   stopRecording: (cameraId: string) => http.del(`/cameras/${cameraId}/record`),
+  /** Vidéo MP4 (redirection vers le serveur de relecture). */
+  recordingVideoUrl: (id: string) => `/api/recordings/${id}/video`,
   cameraTimeline: (date: string, cameraId: string | null) => http.get<CameraTimeline>(`/cameras/timeline${query({ date, camera_id: cameraId })}`),
   detectionSnapshotUrl: (id: number) => `/api/cameras/detections/${id}/snapshot`,
   events: (f: EventFilters) => http.get<Page<EventRecord>>(`/events${query({ ...f })}`),
