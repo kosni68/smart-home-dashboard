@@ -195,7 +195,8 @@ pub async fn process_message(state: &AppState, msg: InboundMessage) {
     );
 
     let mqtt = state.settings.get().mqtt;
-    if mqtt.auto_discovery || state.discovery.scanning() {
+    // Statistiques du broker ($SYS, souscrites par l'explorateur) : jamais des capteurs.
+    if !msg.topic.starts_with('$') && (mqtt.auto_discovery || state.discovery.scanning()) {
         state
             .discovery
             .observe(&msg.topic, &msg.payload, &mqtt.ha_discovery_prefix, msg.received_at);

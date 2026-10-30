@@ -652,6 +652,142 @@ async fn invalid_payloads_are_flagged_and_diagnosed(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn mqtt_explorer_tree_history_listening_and_publish(pool: PgPool) {
+    let app = setup(pool).await;
+    let admin = app.admin().await;
+    let viewer = app.viewer().await;
+    let (s, _, _) = app
+        .call(Method::GET, "/api/mqtt/explorer/topics", Some(&viewer), None)
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "explorateur réservé aux administrateurs");
+
+    processor::process_message(
+        &app.state,
+        inbound("zigbee2mqtt/salon", r#"{"temperature":21.5}"#, true),
+    )
+    .await;
+    processor::process_message(&app.state, inbound("zigbee2mqtt/cave", "12.5", false)).await;
+    let (s, tree, _) = app
+        .call(Method::GET, "/api/mqtt/explorer/topics", Some(&admin), None)
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(tree["full"], true);
+    assert_eq!(tree["publish_enabled"], false);
+    assert_eq!(tree["listening_until"], Value::Null);
+    assert_eq!(tree["topics"].as_array().unwrap().len(), 2);
+    assert_eq!(tree["topics"][1]["topic"], "zigbee2mqtt/salon");
+    assert_eq!(tree["topics"][1]["retained"], true);
+    let rev = tree["rev"].as_u64().unwrap();
+
+    processor::process_message(
+        &app.state,
+        inbound("zigbee2mqtt/salon", r#"{"temperature":21.7}"#, false),
+    )
+    .await;
+    let (_, delta, _) = app
+        .call(
+            Method::GET,
+            &format!("/api/mqtt/explorer/topics?since={rev}"),
+            Some(&admin),
+            None,
+        )
+        .await;
+    assert_eq!(delta["full"], false);
+    assert_eq!(
+        delta["topics"].as_array().unwrap().len(),
+        1,
+        "seul le topic modifié : {delta}"
+    );
+    assert_eq!(delta["topics"][0]["message_count"], 2);
+
+    let (s, detail, _) = app
+        .call(
+            Method::GET,
+            "/api/mqtt/explorer/topic?topic=zigbee2mqtt%2Fsalon",
+            Some(&admin),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(detail["history"].as_array().unwrap().len(), 2);
+    assert_eq!(detail["history"][0]["payload_preview"], r#"{"temperature":21.7}"#);
+    assert_eq!(detail["last"]["suggestions"][0]["path"], "temperature");
+    let (s, _, _) = app
+        .call(Method::GET, "/api/mqtt/explorer/topic?topic=absent", Some(&admin), None)
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+
+    // Écoute de tous les topics le temps de l'exploration.
+    let (s, listen, _) = app
+        .call(
+            Method::PUT,
+            "/api/mqtt/explorer/listen",
+            Some(&admin),
+            Some(json!({"enabled": true})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(listen["listening_until"].is_string());
+    let filters = mqtt::desired_filters(&app.state);
+    assert!(filters.contains("#") && filters.contains("$SYS/#"), "{filters:?}");
+    app.call(
+        Method::PUT,
+        "/api/mqtt/explorer/listen",
+        Some(&admin),
+        Some(json!({"enabled": false})),
+    )
+    .await;
+    assert!(!mqtt::desired_filters(&app.state).contains("#"));
+
+    // Les statistiques du broker ne deviennent pas des capteurs découverts.
+    processor::process_message(&app.state, inbound("$SYS/broker/uptime", "42", false)).await;
+    let (_, discovery, _) = app.call(Method::GET, "/api/discovery", Some(&admin), None).await;
+    assert!(!discovery.to_string().contains("$SYS"), "{discovery}");
+
+    // Publication : soumise à l'autorisation des commandes MQTT.
+    let publish = json!({"topic": "zigbee2mqtt/salon/set", "payload": r#"{"state":"ON"}"#, "qos": 1});
+    let (s, _, _) = app
+        .call(Method::POST, "/api/mqtt/publish", Some(&admin), Some(publish.clone()))
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    app.call(
+        Method::PUT,
+        "/api/settings/security",
+        Some(&admin),
+        Some(json!({"device_commands_enabled": true})),
+    )
+    .await;
+    let (s, body, _) = app
+        .call(
+            Method::POST,
+            "/api/mqtt/publish",
+            Some(&admin),
+            Some(json!({"topic": "maison/+/set", "payload": "x", "qos": 3})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+    let fields: Vec<&str> = body["error"]["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["field"].as_str().unwrap())
+        .collect();
+    assert_eq!(fields, ["topic", "qos"]);
+    let (s, body, _) = app
+        .call(Method::POST, "/api/mqtt/publish", Some(&viewer), Some(publish.clone()))
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{body}");
+    let (s, body, _) = app
+        .call(Method::POST, "/api/mqtt/publish", Some(&admin), Some(publish))
+        .await;
+    assert_eq!(
+        s,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "broker de test non connecté : {body}"
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn last_readings_and_settings_survive_restart(pool: PgPool) {
     let mut app = setup(pool.clone()).await;
     let token = app.spawn_persister();

@@ -309,7 +309,7 @@ pub fn describe_error(err: &ConnectionError) -> (MqttState, String) {
 
 /// Filtres à souscrire : liaisons des capteurs, topics d'état des
 /// équipements, filtres de diagnostic et découverte automatique (`#` le
-/// temps d'un scan).
+/// temps d'un scan, `#` et `$SYS/#` tant que l'explorateur est ouvert).
 pub fn desired_filters(state: &AppState) -> BTreeSet<String> {
     let mqtt = state.settings.get().mqtt;
     let mut filters: BTreeSet<String> = state.sensors.subscription_filters().into_iter().collect();
@@ -318,8 +318,12 @@ pub fn desired_filters(state: &AppState) -> BTreeSet<String> {
     if mqtt.auto_discovery {
         filters.extend(discovery::permanent_filters(&mqtt.ha_discovery_prefix));
     }
-    if state.discovery.scanning() {
+    if state.discovery.scanning() || state.diagnostics.listening() {
         filters.insert("#".into());
+    }
+    if state.diagnostics.listening() {
+        // Statistiques du broker, non couvertes par `#`.
+        filters.insert("$SYS/#".into());
     }
     filters
 }
