@@ -12,12 +12,26 @@ import {
   type UniqueIdentifier,
 } from '@dnd-kit/core';
 import { SortableContext, sortableKeyboardCoordinates, useSortable, type SortingStrategy } from '@dnd-kit/sortable';
-import { Eye, EyeOff, GripVertical, Minus, Plus } from 'lucide-react';
+import { Eye, EyeOff, FoldVertical, GripVertical, Minus, Plus, UnfoldVertical } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { EmptyState } from '@/components/states';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/cn';
-import { moveWidget, sizeInfo, stepSize, updateWidget, widgetSizes, widgetTitles, type OverviewLayout, type WidgetId, type WidgetLayout, type WidgetSize } from './layout';
+import {
+  moveWidget,
+  sizeInfo,
+  stepRows,
+  stepSize,
+  updateWidget,
+  widgetRows,
+  widgetSizes,
+  widgetTitles,
+  type OverviewLayout,
+  type WidgetId,
+  type WidgetLayout,
+  type WidgetRows,
+  type WidgetSize,
+} from './layout';
 
 /** Colonnes occupées sur une grille de 12 : moitié sur mobile pour les plus petits blocs, puis largeur demandée sur grand écran. */
 const sizeClass: Record<WidgetSize, string> = {
@@ -26,8 +40,22 @@ const sizeClass: Record<WidgetSize, string> = {
   third: 'col-span-12 sm:col-span-6 lg:col-span-4',
   half: 'col-span-12 sm:col-span-6',
   'two-thirds': 'col-span-12 lg:col-span-8',
+  'three-quarters': 'col-span-12 lg:col-span-9',
+  'five-sixths': 'col-span-12 lg:col-span-9 2xl:col-span-10',
   full: 'col-span-12',
 };
+
+/** Lignes occupées sur grand écran ; sur mobile, les blocs s'empilent simplement. */
+const rowClass: Record<WidgetRows, string> = {
+  1: '',
+  2: 'lg:row-span-2',
+  3: 'lg:row-span-3',
+  4: 'lg:row-span-4',
+};
+
+const rowsName = (rows: WidgetRows) => (rows === 1 ? '1 ligne' : `${rows} lignes`);
+
+type Widgets = Partial<Record<WidgetId, ReactNode>>;
 
 /** Les blocs restent en place pendant le glisser : un repère indique où le bloc sera déposé. */
 const noShift: SortingStrategy = () => null;
@@ -54,19 +82,22 @@ const screenReaderInstructions = {
 };
 
 /**
- * Grille des blocs de la vue d'ensemble. Un contenu `null` n'a rien à afficher
- * pour l'instant : le bloc est omis, sauf en personnalisation où il reste déplaçable.
+ * Grille de blocs (vue d'ensemble, kiosque). Un contenu `null` ou absent n'a rien à
+ * afficher pour l'instant : le bloc est omis, sauf en personnalisation où il reste
+ * déplaçable, avec le message de `placeholders` s'il y en a un.
  */
 export function OverviewGrid({
   layout,
   widgets,
   editing,
   onChange,
+  placeholders,
 }: {
   layout: OverviewLayout;
-  widgets: Record<WidgetId, ReactNode>;
+  widgets: Widgets;
   editing: boolean;
   onChange: (layout: OverviewLayout) => void;
+  placeholders?: Partial<Record<WidgetId, string>>;
 }) {
   const visible = layout.filter((w) => !w.hidden);
 
@@ -78,7 +109,7 @@ export function OverviewGrid({
     return (
       <div className="grid grid-cols-12 gap-4">
         {shown.map((w) => (
-          <div key={w.id} className={cn(sizeClass[w.size], 'grid min-w-0 @container')}>
+          <div key={w.id} className={cn(sizeClass[w.size], rowClass[w.rows], 'grid min-w-0 @container')}>
             {widgets[w.id]}
           </div>
         ))}
@@ -86,18 +117,20 @@ export function OverviewGrid({
     );
   }
 
-  return <EditableGrid layout={layout} visible={visible} widgets={widgets} onChange={onChange} />;
+  return <EditableGrid layout={layout} visible={visible} widgets={widgets} placeholders={placeholders} onChange={onChange} />;
 }
 
 function EditableGrid({
   layout,
   visible,
   widgets,
+  placeholders,
   onChange,
 }: {
   layout: OverviewLayout;
   visible: WidgetLayout[];
-  widgets: Record<WidgetId, ReactNode>;
+  widgets: Widgets;
+  placeholders?: Partial<Record<WidgetId, string>>;
   onChange: (layout: OverviewLayout) => void;
 }) {
   const [activeId, setActiveId] = useState<WidgetId | null>(null);
@@ -115,6 +148,11 @@ function EditableGrid({
 
   return (
     <div className="flex flex-col gap-4">
+      <p role="status" className="rounded-xl border border-accent/40 bg-accent-soft px-4 py-3 text-sm text-ink">
+        <strong>Personnalisation :</strong> glissez un bloc par sa poignée pour le déplacer (au clavier : Espace, puis les flèches). Sur grand écran, les boutons
+        − et + changent sa largeur, les flèches verticales sa hauteur : un bloc haut laisse s'empiler les blocs suivants à côté de lui. L'œil le masque. La
+        disposition est enregistrée sur cet appareil.
+      </p>
       <DndContext
         sensors={sensors}
         collisionDetection={collision}
@@ -137,6 +175,7 @@ function EditableGrid({
                   key={w.id}
                   item={w}
                   dropSide={activeId && overId === w.id && activeId !== w.id ? (indexOf(activeId) < indexOf(w.id) ? 'after' : 'before') : null}
+                  placeholder={placeholders?.[w.id]}
                   onChange={(patch) => onChange(updateWidget(layout, w.id, patch))}
                 >
                   {widgets[w.id]}
@@ -179,11 +218,13 @@ function EditableGrid({
 function EditableCell({
   item,
   dropSide,
+  placeholder,
   onChange,
   children,
 }: {
   item: WidgetLayout;
   dropSide: 'before' | 'after' | null;
+  placeholder?: string;
   onChange: (patch: Partial<Omit<WidgetLayout, 'id'>>) => void;
   children: ReactNode;
 }) {
@@ -192,9 +233,11 @@ function EditableCell({
   const size = sizeInfo(item.size);
   const smallest = item.size === widgetSizes[0].id;
   const largest = item.size === widgetSizes[widgetSizes.length - 1]!.id;
+  const lowest = item.rows === widgetRows[0];
+  const highest = item.rows === widgetRows[widgetRows.length - 1];
 
   return (
-    <div ref={setNodeRef} className={cn(sizeClass[item.size], 'relative flex min-w-0 flex-col gap-1.5 transition-opacity', isDragging && 'opacity-40')}>
+    <div ref={setNodeRef} className={cn(sizeClass[item.size], rowClass[item.rows], 'relative flex min-w-0 flex-col gap-1.5 transition-opacity', isDragging && 'opacity-40')}>
       {dropSide && (
         <span aria-hidden className={cn('absolute inset-y-0 z-10 w-1 rounded-full bg-accent', dropSide === 'before' ? '-left-2.5' : '-right-2.5')} />
       )}
@@ -222,6 +265,18 @@ function EditableCell({
           <ToolButton label={`Élargir le bloc « ${title} »`} disabled={largest} onClick={() => onChange({ size: stepSize(item.size, 1) })}>
             <Plus className="size-3.5" aria-hidden />
           </ToolButton>
+        </div>
+        <div className="flex items-center">
+          <ToolButton label={`Réduire la hauteur du bloc « ${title} »`} disabled={lowest} onClick={() => onChange({ rows: stepRows(item.rows, -1) })}>
+            <FoldVertical className="size-3.5" aria-hidden />
+          </ToolButton>
+          <span className="w-5 text-center text-xs font-medium text-accent-ink tabular" title={`Hauteur : ${rowsName(item.rows)}`}>
+            <span aria-hidden>{item.rows}</span>
+            <span className="sr-only">Hauteur : {rowsName(item.rows)}</span>
+          </span>
+          <ToolButton label={`Augmenter la hauteur du bloc « ${title} »`} disabled={highest} onClick={() => onChange({ rows: stepRows(item.rows, 1) })}>
+            <UnfoldVertical className="size-3.5" aria-hidden />
+          </ToolButton>
           <ToolButton label={`Masquer le bloc « ${title} »`} onClick={() => onChange({ hidden: true })}>
             <EyeOff className="size-3.5" aria-hidden />
           </ToolButton>
@@ -231,7 +286,7 @@ function EditableCell({
       <div inert className="grid flex-1 select-none @container">
         {children ?? (
           <div className="grid min-h-24 place-items-center rounded-2xl border border-dashed border-line p-4 text-center text-sm text-muted">
-            Rien à afficher pour l'instant : le bloc apparaîtra dès qu'il aura du contenu.
+            {placeholder ?? "Rien à afficher pour l'instant : le bloc apparaîtra dès qu'il aura du contenu."}
           </div>
         )}
       </div>

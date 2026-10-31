@@ -1,9 +1,10 @@
 import { useQuery } from '@tanstack/react-query';
-import { ArrowDown, ArrowUp, BellRing, Droplets, Maximize, Minimize, Settings2, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, BellRing, Check, Droplets, LayoutGrid, Maximize, Minimize, RotateCcw, Settings2, X } from 'lucide-react';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { api, keys } from '@/api/endpoints';
 import { ErrorState, LoadingState } from '@/components/states';
+import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Dialog } from '@/components/ui/dialog';
 import { Field, Input, Select } from '@/components/ui/form';
@@ -12,11 +13,14 @@ import { CameraPlayer } from '@/features/cameras/CameraPlayer';
 import { VentilationAdvice } from '@/features/comfort/VentilationAdvice';
 import { HouseModeSelector } from '@/features/house/HouseMode';
 import { isWithin, loadKioskPrefs, saveKioskPrefs, type KioskPrefs } from '@/features/kiosk/kiosk';
+import { OverviewGrid } from '@/features/overview/OverviewGrid';
+import { defaultKioskLayout, isDefaultLayout, loadKioskLayout, saveKioskLayout, type OverviewLayout } from '@/features/overview/layout';
+import { useOverviewWidgets } from '@/features/overview/widgets';
 import { useNow } from '@/hooks/useNow';
 import { cn } from '@/lib/cn';
 import { formatNumber, formatTemperature, formatTime, freshnessOf } from '@/lib/format';
 import { describeWeather } from '@/lib/weather';
-import type { Extremes, Overview, SensorView } from '@/types/api';
+import type { Extremes, Overview, SensorView, SettingsResponse } from '@/types/api';
 
 /** Durée d'affichage après un toucher pendant la veille de nuit. */
 const WAKE_MS = 60_000;
@@ -66,19 +70,26 @@ export function KioskPage() {
   const now = useNow(1000);
   const [prefs, setPrefs] = useState<KioskPrefs>(loadKioskPrefs);
   const [editing, setEditing] = useState(false);
+  const [layout, setLayout] = useState<OverviewLayout>(loadKioskLayout);
+  const [arranging, setArranging] = useState(false);
   const [wakeUntil, setWakeUntil] = useState(0);
   const fullscreen = useFullscreen();
   const overview = useQuery({ queryKey: keys.overview, queryFn: api.overview, refetchInterval: 60_000 });
   const settings = useQuery({ queryKey: keys.settings, queryFn: api.settings, staleTime: 60_000 });
-  const extremes = useQuery({ queryKey: keys.extremes('temperature'), queryFn: () => api.extremes('temperature'), refetchInterval: 300_000 });
   const unit = settings.data?.general?.temperature_unit ?? 'celsius';
   const date = new Date(now);
-  const sleeping = prefs.nightEnabled && isWithin(date, prefs.nightStart, prefs.nightEnd) && now > wakeUntil;
+  // Pas de veille pendant la personnalisation de la disposition.
+  const sleeping = prefs.nightEnabled && isWithin(date, prefs.nightStart, prefs.nightEnd) && now > wakeUntil && !arranging;
   useWakeLock(prefs.keepAwake);
 
   const update = (next: KioskPrefs) => {
     setPrefs(next);
     saveKioskPrefs(next);
+  };
+
+  const updateLayout = (next: OverviewLayout) => {
+    setLayout(next);
+    saveKioskLayout(next);
   };
 
   if (sleeping) {
@@ -109,19 +120,33 @@ export function KioskPage() {
           <span className="text-lg text-ink-2 capitalize">{date.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' })}</span>
         </div>
         {overview.data && <WeatherNow data={overview.data} unit={unit} />}
-        <div className="ml-auto flex items-center gap-1">
-          {fullscreen.supported && (
-            <KioskIcon label={fullscreen.active ? 'Quitter le plein écran' : 'Plein écran'} onClick={fullscreen.toggle}>
-              {fullscreen.active ? <Minimize className="size-5" /> : <Maximize className="size-5" />}
+        {arranging ? (
+          <div className="ml-auto flex items-center gap-2">
+            <Button size="sm" variant="ghost" onClick={() => updateLayout(defaultKioskLayout)} disabled={isDefaultLayout(layout, defaultKioskLayout)}>
+              <RotateCcw className="size-4" aria-hidden /> Disposition par défaut
+            </Button>
+            <Button size="sm" variant="primary" onClick={() => setArranging(false)}>
+              <Check className="size-4" aria-hidden /> Terminer
+            </Button>
+          </div>
+        ) : (
+          <div className="ml-auto flex items-center gap-1">
+            {fullscreen.supported && (
+              <KioskIcon label={fullscreen.active ? 'Quitter le plein écran' : 'Plein écran'} onClick={fullscreen.toggle}>
+                {fullscreen.active ? <Minimize className="size-5" /> : <Maximize className="size-5" />}
+              </KioskIcon>
+            )}
+            <KioskIcon label="Personnaliser la disposition" onClick={() => setArranging(true)}>
+              <LayoutGrid className="size-5" />
             </KioskIcon>
-          )}
-          <KioskIcon label="Réglages du kiosque" onClick={() => setEditing(true)}>
-            <Settings2 className="size-5" />
-          </KioskIcon>
-          <Link to="/" className="rounded-lg p-2.5 text-ink-2 hover:bg-surface-2 hover:text-ink" aria-label="Quitter le mode kiosque" title="Quitter le mode kiosque">
-            <X className="size-5" />
-          </Link>
-        </div>
+            <KioskIcon label="Réglages du kiosque" onClick={() => setEditing(true)}>
+              <Settings2 className="size-5" />
+            </KioskIcon>
+            <Link to="/" className="rounded-lg p-2.5 text-ink-2 hover:bg-surface-2 hover:text-ink" aria-label="Quitter le mode kiosque" title="Quitter le mode kiosque">
+              <X className="size-5" />
+            </Link>
+          </div>
+        )}
       </header>
 
       {overview.isLoading && <LoadingState rows={3} />}
@@ -139,26 +164,7 @@ export function KioskPage() {
               {overview.data.active_alert_count > 3 && <p className="text-sm text-ink-2">et {overview.data.active_alert_count - 3} autre(s)</p>}
             </div>
           )}
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-5">
-            <section aria-label="Températures" className="grid grid-cols-1 content-start gap-3 sm:grid-cols-2 lg:col-span-3">
-              {overview.data.sensors
-                .filter((s) => s.enabled)
-                .map((s) => (
-                  <RoomTile key={s.device_id} sensor={s} unit={unit} now={now} extremes={extremes.data?.items.find((e) => e.device_id === s.device_id)} />
-                ))}
-            </section>
-            <div className="flex flex-col gap-4 lg:col-span-2">
-              <Card className="p-4">
-                <h2 className="mb-3 text-lg font-semibold text-ink">Mode de la maison</h2>
-                <HouseModeSelector large />
-              </Card>
-              <Card className="p-4">
-                <h2 className="mb-3 text-lg font-semibold text-ink">Aération</h2>
-                <VentilationAdvice unit={unit} large />
-              </Card>
-            </div>
-          </div>
-          {prefs.cameraId && <KioskCamera data={overview.data} cameraId={prefs.cameraId} />}
+          <KioskBoard data={overview.data} settings={settings.data} cameraId={prefs.cameraId} now={now} layout={layout} editing={arranging} onLayoutChange={updateLayout} />
         </div>
       )}
 
@@ -229,13 +235,76 @@ function RoomTile({ sensor, unit, now, extremes }: { sensor: SensorView; unit: '
   );
 }
 
-function KioskCamera({ data, cameraId }: { data: Overview; cameraId: string }) {
+/** Blocs du kiosque : les siens, en grand, et ceux de la vue d'ensemble, disposés comme l'utilisateur le souhaite. */
+function KioskBoard({
+  data,
+  settings,
+  cameraId,
+  now,
+  layout,
+  editing,
+  onLayoutChange,
+}: {
+  data: Overview;
+  settings: SettingsResponse | undefined;
+  cameraId: string | null;
+  now: number;
+  layout: OverviewLayout;
+  editing: boolean;
+  onLayoutChange: (layout: OverviewLayout) => void;
+}) {
+  const general = settings?.general;
+  const unit = general?.temperature_unit ?? 'celsius';
+  const extremes = useQuery({ queryKey: keys.extremes('temperature'), queryFn: () => api.extremes('temperature'), refetchInterval: 300_000 });
+  const overviewWidgets = useOverviewWidgets({
+    data,
+    unit,
+    showHumidity: general?.show_humidity ?? true,
+    previews: general?.dashboard_camera_previews ?? 2,
+    outdoorId: general?.outdoor_device_id ?? null,
+    commandsEnabled: settings?.security?.device_commands_enabled ?? false,
+  });
+  const rooms = data.sensors.filter((s) => s.enabled);
   const camera = data.cameras.find((c) => c.id === cameraId && c.enabled);
-  if (!camera) return null;
+
+  const widgets = {
+    ...overviewWidgets,
+    'kiosk-rooms':
+      rooms.length > 0 ? (
+        <section aria-label="Températures" className="grid grid-cols-1 content-start gap-3 @md:grid-cols-2 @4xl:grid-cols-3 @7xl:grid-cols-4 @[100rem]:grid-cols-5 @[120rem]:grid-cols-6">
+          {rooms.map((s) => (
+            <RoomTile key={s.device_id} sensor={s} unit={unit} now={now} extremes={extremes.data?.items.find((e) => e.device_id === s.device_id)} />
+          ))}
+        </section>
+      ) : null,
+    'house-mode': (
+      <Card className="p-4">
+        <h2 className="mb-3 text-lg font-semibold text-ink">Mode de la maison</h2>
+        <HouseModeSelector large />
+      </Card>
+    ),
+    // Version en grand de l'aération de la vue d'ensemble.
+    ventilation: (
+      <Card className="p-4">
+        <h2 className="mb-3 text-lg font-semibold text-ink">Aération</h2>
+        <VentilationAdvice unit={unit} large />
+      </Card>
+    ),
+    'kiosk-camera': camera ? (
+      <Card className="p-2">
+        <CameraPlayer camera={camera} useSubstream />
+      </Card>
+    ) : null,
+  };
+
   return (
-    <Card className="p-2">
-      <CameraPlayer camera={camera} useSubstream />
-    </Card>
+    <OverviewGrid
+      layout={layout}
+      widgets={widgets}
+      editing={editing}
+      onChange={onLayoutChange}
+      placeholders={{ 'kiosk-camera': 'Aucune caméra choisie : sélectionnez-la dans les réglages du kiosque, en haut à droite.' }}
+    />
   );
 }
 
