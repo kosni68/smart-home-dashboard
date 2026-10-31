@@ -65,13 +65,15 @@ Base : `/api` (servie par le backend, relayée par nginx). Réponses JSON, dates
 | GET | `/measurements/extremes?kind=temperature&period=today\|24h[&device_ids=a,b]` | 👁 | Minimum et maximum par capteur avec leurs horodatages (`today` : depuis minuit, fuseau configuré) |
 | GET | `/comfort` | 👁 | Conseil d'aération par pièce : air intérieur/extérieur (humidité absolue, point de rosée), `verdict` ∈ `open, brief, closed, neutral`, arguments `pros`/`cons` |
 | GET | `/comfort/insights` | 👁 | Par pièce : `night` (`temperature`, `humidity` : `{min, max, avg, below_seconds, above_seconds, covered_seconds, samples}` sur la dernière nuit terminée, seuils de la plage de confort) et `mold` (`level` ∈ `low, moderate, high` ou `null` si moins de 24 h observées, `avg_humidity_7d`, `humid_hours_7d` au-dessus de 70 %, `cold_spot_humidity` estimée sur un pont thermique, `reasons`) ; `night: {from, to}` |
-| GET | `/recordings?camera_id&limit&offset` | 👁 | Enregistrements vidéo (`status` ∈ `recording, completed, failed, interrupted`) |
+| GET | `/recordings?camera_id&limit&offset` | 👁 | Enregistrements vidéo (`status` ∈ `recording, completed, failed, interrupted` ; `saved_bytes` : taille de la copie de la vidéo d'un favori, `null` sans copie) |
 | DELETE | `/recordings/{id}` | 🛠 | Supprime un enregistrement (409 tant qu'il est en cours ou en vérification) et efface ses morceaux vidéo qu'aucun autre enregistrement ne recouvre ; 204 |
-| GET | `/recordings/{id}/video` | 👁 | Vidéo MP4 à partir du premier instant réellement enregistré (marge de 2 s avant/après). Enregistrement terminé : fichier mis en cache par le backend (1 Gio au plus, effacé après 1 h sans relecture) et servi avec requêtes partielles (`Range`) pour l'avance rapide. En cours : redirection (307) vers `/media/playback/get?path&start&duration&format=mp4`, sans avance rapide. 404 sans vidéo, 503 sans passerelle |
+| GET | `/recordings/{id}/video` | 👁 | Vidéo MP4 à partir du premier instant réellement enregistré (marge de 2 s avant/après). Vidéo copiée (favori) : servie depuis la copie, même après la durée de conservation ou passerelle arrêtée. Enregistrement terminé : fichier mis en cache par le backend (1 Gio au plus, effacé après 1 h sans relecture) et servi avec requêtes partielles (`Range`) pour l'avance rapide. En cours : redirection (307) vers `/media/playback/get?path&start&duration&format=mp4`, sans avance rapide. 404 sans vidéo, 503 sans passerelle |
 | GET | `/cameras/timeline?date=AAAA-MM-JJ&camera_id` | 👁 | Journée locale (aujourd'hui par défaut) : `{date, from, to, detections, recordings}` ; détection : `{id, camera_id, detection ∈ motion, person, started_at, ended_at?, house_mode?, has_snapshot, favorite}` |
 | GET | `/cameras/favorites?camera_id` | 👁 | Détections en favoris, tous jours confondus (500 plus récentes) : `{detections, recordings}`, `recordings` limités aux vidéos qui couvrent un favori (à 30 s près) |
-| PUT | `/cameras/detections/{id}/favorite` | 🔑 | `{favorite}` → détection. Un favori n'est pas effacé à la fin de la durée de conservation (sa photo non plus ; la vidéo, gérée par la passerelle, l'est) |
-| DELETE | `/cameras/detections/{id}` | 🛠 | Supprime la détection et sa photo, pas la vidéo associée ; 204 |
+| PUT | `/cameras/detections/{id}/favorite` | 🔑 | `{favorite}` → détection. Un favori n'est pas effacé à la fin de la durée de conservation, ni sa photo ; la vidéo terminée qui le couvre est copiée hors de la passerelle (`SAVED_VIDEOS_DIR`), l'enregistrement n'est plus purgé. La copie est effacée quand plus aucun favori ne couvre l'enregistrement |
+| PUT | `/cameras/detections/favorite` | 🔑 | `{ids, favorite}` (1 à 500 identifiants, inconnus ignorés) → détections modifiées ; mêmes effets que ci-dessus |
+| DELETE | `/cameras/detections/{id}` | 🛠 | Supprime la détection et sa photo, puis les vidéos (enregistrements terminés, copie et morceaux chez la passerelle) qui ne couvrent plus aucune détection ; 204 |
+| POST | `/cameras/detections/delete` | 🛠 | `{ids}` (1 à 500) → `{deleted, videos}` : suppression groupée, mêmes effets |
 | GET | `/cameras/detections/{id}/snapshot` | 👁 | Vignette JPEG de la détection (404 sans photo) |
 | GET | `/events?category&min_severity&device_id&camera_id&from&to&search&limit&offset` | 👁 | Journal paginé (`has_more`) |
 | GET | `/alerts?status=active\|resolved\|all&limit&offset` | 👁 | Alertes |
@@ -225,8 +227,8 @@ Authentifié par le cookie de session, origine contrôlée, session revérifiée
 | `alert` | `{action: raised\|resolved\|acknowledged, alert}` |
 | `notification` | `{kind, title, message, severity, alert_id, ts}` |
 | `camera_status` | `{camera_id, status}` (`status.recording_until` pendant un enregistrement ; `status.activity` : `{listening, motion, person, last_motion_at, last_person_at, error}` si la détection ONVIF ou l'analyse de l'image est activée) |
-| `recording` | `{action: started\|extended\|finished, …}` |
-| `camera_detection` | `{id, camera_id, detection, started_at, has_snapshot}` : nouvelle détection de la chronologie ; `{action: favorite\|deleted, id, camera_id, …}` : favori modifié ou détection supprimée |
+| `recording` | `{action: started\|extended\|finished\|deleted\|saved\|unsaved, …}` (`saved`/`unsaved` : copie de la vidéo d'un favori faite ou effacée) |
+| `camera_detection` | `{id, camera_id, detection, started_at, has_snapshot}` : nouvelle détection de la chronologie ; `{action: favorite\|deleted, ids, …}` : favoris modifiés ou détections supprimées |
 | `device_state`, `device_command` | état rapporté / commande |
 | `house_mode` | `{mode, since, changed_by}` |
 | `matter_status` | `{commissioned}` : compte rendu du pont Matter modifié |

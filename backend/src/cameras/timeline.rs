@@ -4,13 +4,14 @@
 //! photo instantanée réduite (vignette JPEG) y est jointe si l'option est
 //! activée, au plus une toutes les [`SNAPSHOT_INTERVAL`] par caméra. Les
 //! détections sont conservées aussi longtemps que les enregistrements vidéo,
-//! sauf celles mises en favoris, gardées jusqu'à leur suppression.
+//! sauf celles mises en favoris, gardées jusqu'à leur suppression avec la
+//! copie de leur vidéo ([`super::saved`]).
 
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, NaiveDate, NaiveTime, TimeZone, Utc};
 use image::{DynamicImage, codecs::jpeg::JpegEncoder};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
@@ -18,9 +19,14 @@ use uuid::Uuid;
 use super::{
     detection,
     onvif::Detection,
-    recording::{self, RecordingRow},
+    recording::{self, COVERS, RecordingRow},
+    saved,
 };
-use crate::{state::AppState, storage::describe_db_error};
+use crate::{
+    error::{AppError, AppResult},
+    state::AppState,
+    storage::describe_db_error,
+};
 
 /// Intervalle minimal entre deux photos d'une même caméra.
 pub const SNAPSHOT_INTERVAL: Duration = Duration::from_secs(20);
@@ -219,26 +225,94 @@ pub async fn favorites(db: &PgPool, camera_id: Option<Uuid>) -> Result<Favorites
     Ok(Favorites { detections, recordings })
 }
 
-/// Met une détection en favoris ou l'en retire (`None` si elle n'existe pas).
-pub async fn set_favorite(db: &PgPool, id: i64, favorite: bool) -> Result<Option<DetectionRow>, sqlx::Error> {
-    sqlx::query_as(&format!(
-        "UPDATE camera_detections SET favorite = $2 WHERE id = $1 RETURNING {COLUMNS}"
+/// Met des détections en favoris ou les en retire ; renvoie celles qui
+/// existent. Les vidéos qui les couvrent sont copiées, ou leur copie effacée.
+pub async fn set_favorite(app: &AppState, ids: &[i64], favorite: bool) -> Result<Vec<DetectionRow>, sqlx::Error> {
+    let rows: Vec<DetectionRow> = sqlx::query_as(&format!(
+        "UPDATE camera_detections SET favorite = $2 WHERE id = ANY($1) RETURNING {COLUMNS}"
     ))
-    .bind(id)
+    .bind(ids)
     .bind(favorite)
-    .fetch_optional(db)
-    .await
+    .fetch_all(&app.db)
+    .await?;
+    if !rows.is_empty() {
+        let ids: Vec<i64> = rows.iter().map(|d| d.id).collect();
+        app.hub.publish(
+            "camera_detection",
+            &json!({ "action": "favorite", "ids": ids, "favorite": favorite }),
+        );
+        saved::request(app);
+    }
+    Ok(rows)
 }
 
-/// Supprime une détection et sa photo (`None` si elle n'existe pas). Les
-/// enregistrements vidéo, qui peuvent couvrir d'autres détections, restent.
-pub async fn delete(db: &PgPool, id: i64) -> Result<Option<DetectionRow>, sqlx::Error> {
-    sqlx::query_as(&format!(
-        "DELETE FROM camera_detections WHERE id = $1 RETURNING {COLUMNS}"
+/// Détections choisies pour une action groupée (cases à cocher de la chronologie).
+#[derive(Debug, Deserialize)]
+pub struct Selection {
+    pub ids: Vec<i64>,
+}
+
+/// Détections traitées au plus en une action groupée.
+pub const MAX_SELECTION: usize = 500;
+
+impl Selection {
+    /// Identifiants sans doublon, entre 1 et [`MAX_SELECTION`].
+    pub fn checked(mut self) -> AppResult<Vec<i64>> {
+        self.ids.sort_unstable();
+        self.ids.dedup();
+        if self.ids.is_empty() {
+            return Err(AppError::field("ids", "aucune détection sélectionnée"));
+        }
+        if self.ids.len() > MAX_SELECTION {
+            return Err(AppError::field("ids", format!("{MAX_SELECTION} détections au plus")));
+        }
+        Ok(self.ids)
+    }
+}
+
+/// Détections supprimées et vidéos effacées avec elles.
+pub struct Deleted {
+    pub detections: Vec<DetectionRow>,
+    pub videos: usize,
+}
+
+/// Supprime des détections et leur photo, puis les vidéos (enregistrements
+/// terminés) qui ne couvrent plus aucune détection.
+pub async fn delete(app: &AppState, ids: &[i64]) -> AppResult<Deleted> {
+    let detections: Vec<DetectionRow> = sqlx::query_as(&format!(
+        "DELETE FROM camera_detections WHERE id = ANY($1) RETURNING {COLUMNS}"
     ))
-    .bind(id)
-    .fetch_optional(db)
-    .await
+    .bind(ids)
+    .fetch_all(&app.db)
+    .await?;
+    if detections.is_empty() {
+        return Ok(Deleted { detections, videos: 0 });
+    }
+    let cameras: Vec<Uuid> = detections.iter().map(|d| d.camera_id).collect();
+    let starts: Vec<DateTime<Utc>> = detections.iter().map(|d| d.started_at).collect();
+    let unused: Vec<Uuid> = sqlx::query_scalar(&format!(
+        "SELECT r.id FROM recordings r
+         WHERE r.status <> 'recording'
+           AND EXISTS (SELECT 1 FROM UNNEST($1::uuid[], $2::timestamptz[]) AS d (camera_id, started_at) WHERE {COVERS})
+           AND NOT EXISTS (SELECT 1 FROM camera_detections d WHERE {COVERS})"
+    ))
+    .bind(cameras)
+    .bind(starts)
+    .fetch_all(&app.db)
+    .await?;
+    let mut videos = 0;
+    for id in unused {
+        match recording::delete(app, id).await {
+            Ok(_) => videos += 1,
+            Err(e) => tracing::warn!(enregistrement = %id, erreur = %e, "vidéo d'une détection supprimée conservée"),
+        }
+    }
+    let ids: Vec<i64> = detections.iter().map(|d| d.id).collect();
+    app.hub
+        .publish("camera_detection", &json!({ "action": "deleted", "ids": ids }));
+    // Un favori supprimé ne protège plus la vidéo qui couvre d'autres détections.
+    saved::request(app);
+    Ok(Deleted { detections, videos })
 }
 
 pub async fn snapshot_of(db: &PgPool, id: i64) -> Result<Option<Vec<u8>>, sqlx::Error> {

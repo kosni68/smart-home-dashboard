@@ -63,6 +63,10 @@ services:
       # Jeton du pont Matter (profil « matter ») : vide = routes du pont désactivées.
       MATTER_BRIDGE_TOKEN: ${MATTER_BRIDGE_TOKEN:-}
       TZ: ${TZ:-Europe/Paris}
+    volumes:
+      # Copies des vidéos des favoris, conservées au-delà de la durée de
+      # conservation des enregistrements.
+      - saved-videos:/data/videos
     # « internal » : base de données ; « lan » : accès sortant au broker MQTT
     # du réseau local et au fournisseur météo.
     networks: [internal, lan]
@@ -173,6 +177,7 @@ networks:
 volumes:
   postgres-data:
   recordings:
+  saved-videos:
   caddy-data:
   caddy-config:
   matter-data:

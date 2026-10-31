@@ -425,13 +425,11 @@ pub async fn delete_detection(
     Admin(user): Admin,
     ApiPath(id): ApiPath<i64>,
 ) -> AppResult<StatusCode> {
-    let row = timeline::delete(&state.db, id)
-        .await?
+    let deleted = timeline::delete(&state, &[id]).await?;
+    let row = deleted
+        .detections
+        .first()
         .ok_or_else(|| AppError::not_found("détection"))?;
-    state.hub.publish(
-        "camera_detection",
-        &json!({ "action": "deleted", "id": row.id, "camera_id": row.camera_id }),
-    );
     let camera = cameras::get_camera(&state.db, row.camera_id)
         .await?
         .map_or_else(|| "caméra supprimée".to_string(), |c| c.name);
@@ -451,11 +449,43 @@ pub async fn delete_detection(
         &state,
         &user.username,
         format!(
-            "Détection supprimée de la chronologie : {kind}, {camera}, {}",
-            row.started_at.with_timezone(&tz).format("%d/%m/%Y %H:%M:%S")
+            "Détection supprimée de la chronologie : {kind}, {camera}, {}{}",
+            row.started_at.with_timezone(&tz).format("%d/%m/%Y %H:%M:%S"),
+            if deleted.videos > 0 { " (vidéo effacée)" } else { "" }
         ),
     );
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Debug, Serialize)]
+pub struct DeletedDetections {
+    pub deleted: usize,
+    pub videos: usize,
+}
+
+/// Suppression groupée (sélection de la chronologie).
+pub async fn delete_detections(
+    State(state): State<AppState>,
+    Admin(user): Admin,
+    ApiJson(input): ApiJson<timeline::Selection>,
+) -> AppResult<Json<DeletedDetections>> {
+    let ids = input.checked()?;
+    let deleted = timeline::delete(&state, &ids).await?;
+    let result = DeletedDetections {
+        deleted: deleted.detections.len(),
+        videos: deleted.videos,
+    };
+    if result.deleted > 0 {
+        audit(
+            &state,
+            &user.username,
+            format!(
+                "{} détection(s) supprimée(s) de la chronologie, {} vidéo(s) effacée(s)",
+                result.deleted, result.videos
+            ),
+        );
+    }
+    Ok(Json(result))
 }
 
 // ---------------------------------------------------------------------------

@@ -300,14 +300,27 @@ pub async fn set_detection_favorite(
     ApiPath(id): ApiPath<i64>,
     ApiJson(input): ApiJson<FavoriteInput>,
 ) -> AppResult<Json<DetectionRow>> {
-    let row = timeline::set_favorite(&state.db, id, input.favorite)
+    timeline::set_favorite(&state, &[id], input.favorite)
         .await?
-        .ok_or_else(|| AppError::not_found("détection"))?;
-    state.hub.publish(
-        "camera_detection",
-        &json!({ "action": "favorite", "id": row.id, "camera_id": row.camera_id, "favorite": row.favorite }),
-    );
-    Ok(Json(row))
+        .pop()
+        .map(Json)
+        .ok_or_else(|| AppError::not_found("détection"))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct FavoritesInput {
+    pub ids: Vec<i64>,
+    pub favorite: bool,
+}
+
+/// Favoris d'une sélection de détections ; renvoie celles qui existent.
+pub async fn set_detections_favorite(
+    State(state): State<AppState>,
+    Authenticated(_): Authenticated,
+    ApiJson(input): ApiJson<FavoritesInput>,
+) -> AppResult<Json<Vec<DetectionRow>>> {
+    let ids = timeline::Selection { ids: input.ids }.checked()?;
+    Ok(Json(timeline::set_favorite(&state, &ids, input.favorite).await?))
 }
 
 pub async fn events(
