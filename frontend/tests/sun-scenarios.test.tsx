@@ -48,8 +48,11 @@ describe('déclencheur soleil', () => {
     await userEvent.selectOptions(within(dialog).getByLabelText('Moment'), 'sunrise');
     expect(await within(dialog).findByText(/lever du soleil à 07:33, déclenchement vers 07:03/)).toBeInTheDocument();
 
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Insérer une étape en position 1' }));
+    await userEvent.click(within(dialog).getByRole('button', { name: /^Conditions Ne continuer/ }));
     await userEvent.click(within(dialog).getByRole('button', { name: '+ Jour ou nuit' }));
     expect(within(dialog).getByLabelText('Jour ou nuit')).toHaveValue('night');
+    await userEvent.click(within(dialog).getByRole('button', { name: /^Notification :/ }));
     await userEvent.type(within(dialog).getByLabelText('Message'), 'Bientôt le jour');
     await userEvent.click(within(dialog).getByRole('button', { name: 'Enregistrer' }));
     await waitFor(() =>

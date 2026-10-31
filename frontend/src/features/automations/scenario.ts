@@ -1,8 +1,10 @@
 import { alertKindLabels } from '@/features/alerts/kinds';
-import { cameraEventLabels } from '@/features/cameras/Detection';
+import { cameraEventLabels, detectionLabels } from '@/features/cameras/Detection';
+import { commandLabels } from '@/features/devices/commands';
 import { houseModes } from '@/features/house/HouseMode';
-import { kindLabel } from '@/lib/format';
-import type { CameraView, Device, PhotoSource, SunEvent, Trigger } from '@/types/api';
+import { formatDuration, kindLabel } from '@/lib/format';
+import { taxa } from '@/lib/pollen';
+import type { Action, CameraView, Condition, Device, PhotoSource, SunEvent, Trigger } from '@/types/api';
 
 const dayNames = ['lun', 'mar', 'mer', 'jeu', 'ven', 'sam', 'dim'];
 
@@ -52,6 +54,70 @@ export function describeTrigger(t: Trigger, devices: Device[], cameras: CameraVi
       return `Nouvelle alerte${t.kind ? ` « ${alertKindLabels[t.kind]} »` : ''}`;
     case 'house_mode':
       return t.mode ? `Passage en mode « ${houseModes[t.mode].label} »` : 'Changement de mode de la maison';
+  }
+}
+
+export const actionLabels: Record<Action['type'], string> = {
+  notify: 'Notification',
+  log_event: 'Journal',
+  device_command: 'Commande d’équipement',
+  delay: 'Délai',
+  record_camera: 'Enregistrement vidéo',
+  set_house_mode: 'Mode de la maison',
+  if: 'Si / Sinon',
+};
+
+export const weatherFieldLabels: Record<string, string> = {
+  temperature: 'Température',
+  apparent_temperature: 'Ressenti',
+  wind_speed: 'Vent',
+  wind_gusts: 'Rafales',
+  precipitation: 'Précipitations',
+  humidity: 'Humidité',
+  ...Object.fromEntries(taxa.map((t) => [`${t.id}_pollen`, `Pollens : ${t.label.toLowerCase()}`])),
+};
+
+const named = (items: { id: string; name: string }[], id: string, unknown: string) => `« ${items.find((i) => i.id === id)?.name ?? unknown} »`;
+
+export function describeCondition(c: Condition, devices: Device[], cameras: CameraView[] = []): string {
+  switch (c.type) {
+    case 'measurement':
+      return `${kindLabel(c.kind)} de ${named(devices, c.device_id, 'équipement inconnu')} ${c.op} ${c.value}`;
+    case 'time_between':
+      return `Entre ${c.start} et ${c.end}`;
+    case 'daylight':
+      return c.daylight ? 'Il fait jour' : 'Il fait nuit';
+    case 'weather':
+      return `${weatherFieldLabels[c.field] ?? c.field} (météo) ${c.op} ${c.value}`;
+    case 'sensor_fresh':
+      return `${named(devices, c.device_id, 'équipement inconnu')} à jour`;
+    case 'camera_activity': {
+      const what = detectionLabels[c.detection].toLowerCase();
+      const camera = named(cameras, c.camera_id, 'caméra inconnue');
+      return c.detected ? `${detectionLabels[c.detection]} sur ${camera} (${c.within_minutes} min)` : `Aucun(e) ${what} sur ${camera} depuis ${c.within_minutes} min`;
+    }
+    case 'house_mode':
+      return c.modes.length ? `Mode ${c.modes.map((m) => `« ${houseModes[m].label} »`).join(' ou ')}` : 'Aucun mode choisi';
+  }
+}
+
+/** Résumé d'une action, tel qu'affiché sur son nœud. */
+export function describeAction(a: Action, devices: Device[], cameras: CameraView[] = []): string {
+  switch (a.type) {
+    case 'notify':
+      return `${a.message.trim() || 'Message à saisir'}${a.photo ? ' · avec photo' : ''}`;
+    case 'log_event':
+      return a.message.trim() || 'Message à saisir';
+    case 'device_command':
+      return `${commandLabels[a.command]}${a.command === 'set_position' && a.value != null ? ` à ${a.value} %` : ''} ${named(devices, a.device_id, 'équipement inconnu')}`;
+    case 'delay':
+      return `Attendre ${formatDuration(a.seconds)}`;
+    case 'record_camera':
+      return `${named(cameras, a.camera_id, 'caméra inconnue')}${a.seconds ? ` pendant ${formatDuration(a.seconds)}` : ''}`;
+    case 'set_house_mode':
+      return `Passer en mode « ${houseModes[a.mode].label} »`;
+    case 'if':
+      return a.conditions.length ? a.conditions.map((c) => describeCondition(c, devices, cameras)).join(' et ') : 'Aucune condition';
   }
 }
 

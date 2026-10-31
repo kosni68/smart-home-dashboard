@@ -162,8 +162,13 @@ describe('scénario sur mouvement', () => {
     expect(within(cameraSelect).getByRole('option', { name: /Jardin \(détection désactivée\)/ })).toBeInTheDocument();
     expect(within(dialog).getByLabelText(/intervalle minimal/i)).toHaveValue(300);
 
+    // Filtre inséré après le déclencheur depuis le graphe.
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Insérer une étape en position 1' }));
+    await userEvent.click(within(dialog).getByRole('button', { name: /^Conditions Ne continuer/ }));
     await userEvent.click(within(dialog).getByRole('button', { name: '+ Plage horaire' }));
     await userEvent.click(within(dialog).getByRole('button', { name: '+ Activité caméra' }));
+    expect(within(dialog).getByRole('button', { name: /^Conditions : Entre 22:00 et 07:00 et Aucun\(e\) mouvement sur « Caméra IP »/ })).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole('button', { name: /^Notification :/ }));
     await userEvent.type(within(dialog).getByLabelText('Message'), 'Mouvement sur {{camera}');
     await userEvent.selectOptions(within(dialog).getByLabelText('Photo jointe'), 'trigger');
     await userEvent.click(within(dialog).getByRole('button', { name: 'Enregistrer' }));

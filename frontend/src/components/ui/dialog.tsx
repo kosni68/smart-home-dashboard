@@ -13,6 +13,7 @@ export function Dialog({
   children,
   footer,
   wide = false,
+  full = false,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -21,6 +22,8 @@ export function Dialog({
   children: ReactNode;
   footer?: ReactNode;
   wide?: boolean;
+  /** Presque tout l'écran, contenu sans marge ni défilement propre (éditeurs). */
+  full?: boolean;
 }) {
   return (
     <RadixDialog.Root open={open} onOpenChange={onOpenChange}>
@@ -29,7 +32,7 @@ export function Dialog({
         <RadixDialog.Content
           className={cn(
             'card fixed inset-x-0 bottom-0 z-50 flex max-h-[92dvh] flex-col rounded-t-2xl border border-line bg-surface shadow-xl outline-none sm:inset-auto sm:top-1/2 sm:left-1/2 sm:w-[calc(100vw-2rem)] sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-2xl',
-            wide ? 'sm:max-w-3xl' : 'sm:max-w-lg',
+            full ? 'h-[92dvh] sm:h-[calc(100dvh-2rem)] sm:max-h-none sm:max-w-[110rem]' : wide ? 'sm:max-w-3xl' : 'sm:max-w-lg',
           )}
         >
           <div className="flex items-start justify-between gap-4 border-b border-line px-5 py-4">
@@ -47,7 +50,7 @@ export function Dialog({
               </Button>
             </RadixDialog.Close>
           </div>
-          <div className="flex-1 overflow-y-auto px-5 py-4">{children}</div>
+          <div className={full ? 'flex min-h-0 flex-1 flex-col' : 'flex-1 overflow-y-auto px-5 py-4'}>{children}</div>
           {footer && <div className="flex flex-wrap justify-end gap-2 border-t border-line px-5 py-3">{footer}</div>}
         </RadixDialog.Content>
       </RadixDialog.Portal>

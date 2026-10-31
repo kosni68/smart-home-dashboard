@@ -91,6 +91,7 @@ describe('fenêtre ouverte probable', () => {
     await userEvent.type(within(dialog).getByLabelText('Nom'), 'Fenêtre ouverte');
     await userEvent.selectOptions(within(dialog).getByLabelText('Type de déclencheur'), 'alert');
     await userEvent.selectOptions(within(dialog).getByLabelText("Type d'alerte"), 'window_open');
+    await userEvent.click(within(dialog).getByRole('button', { name: /^Notification :/ }));
     await userEvent.type(within(dialog).getByLabelText('Message'), 'Pensez au chauffage');
     await userEvent.click(within(dialog).getByRole('button', { name: 'Enregistrer' }));
     await waitFor(() => expect(created).toMatchObject({ definition: { trigger: { type: 'alert', kind: 'window_open' } } }));
