@@ -2596,6 +2596,55 @@ async fn house_mode_is_persisted_and_drives_scenarios(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn branches_follow_conditions_at_execution_time(pool: PgPool) {
+    let app = setup(pool).await;
+    let admin = app.admin().await;
+    // Absents : vacances ; sinon journal puis mode absent ; dans tous les cas, suite commune.
+    let definition = json!({
+        "trigger": {"type": "interval", "minutes": 10},
+        "actions": [
+            {"type": "if", "conditions": [{"type": "house_mode", "modes": ["away"]}],
+             "then": [{"type": "set_house_mode", "mode": "vacation"}],
+             "else": [{"type": "log_event", "message": "présents"}, {"type": "set_house_mode", "mode": "away"}]},
+            {"type": "log_event", "message": "suite"}
+        ]
+    });
+    let (s, rule, _) = app
+        .call(
+            Method::POST,
+            "/api/automations",
+            Some(&admin),
+            Some(json!({"name": "Branches", "definition": definition})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{rule}");
+    assert_eq!(rule["definition"]["actions"][0]["else"][0]["message"], "présents");
+    let rule_id: Uuid = rule["id"].as_str().unwrap().parse().unwrap();
+    let def: smart_home::automation::Definition = serde_json::from_value(definition).unwrap();
+
+    smart_home::automation::execute(&app.state, rule_id, "Branches", &def, json!({"type": "test"})).await;
+    assert_eq!(app.state.house.mode(), smart_home::house::HouseMode::Away);
+    // Conditions réévaluées à chaque exécution : la branche « oui » est suivie.
+    smart_home::automation::execute(&app.state, rule_id, "Branches", &def, json!({"type": "test"})).await;
+    assert_eq!(app.state.house.mode(), smart_home::house::HouseMode::Vacation);
+
+    let runs: Vec<(String, Value)> =
+        sqlx::query_as("SELECT status, result FROM automation_runs WHERE rule_id = $1 ORDER BY id")
+            .bind(rule_id)
+            .fetch_all(&app.state.db)
+            .await
+            .unwrap();
+    assert_eq!(runs.len(), 2);
+    let (status, first) = &runs[0];
+    assert_eq!(status, "success");
+    assert_eq!(first["actions"][0]["branch"], "else", "{first}");
+    assert_eq!(first["actions"][0]["conditions"][0]["ok"], false);
+    assert_eq!(first["actions"][0]["actions"][1]["action"], "set_house_mode");
+    assert_eq!(first["actions"][1]["action"], "log_event");
+    assert_eq!(runs[1].1["actions"][0]["branch"], "then", "{}", runs[1].1);
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn switches_are_commanded_and_confirmed(pool: PgPool) {
     let app = setup(pool).await;
     let admin = app.admin().await;

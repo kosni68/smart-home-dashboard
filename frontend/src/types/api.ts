@@ -889,7 +889,9 @@ export type Action =
   | { type: 'device_command'; device_id: Uuid; command: DeviceCommand; value?: number | null }
   | { type: 'delay'; seconds: number }
   | { type: 'record_camera'; camera_id: Uuid; seconds?: number | null }
-  | { type: 'set_house_mode'; mode: HouseMode };
+  | { type: 'set_house_mode'; mode: HouseMode }
+  /** Branche « Si / Sinon » : conditions évaluées quand l'action est atteinte, puis la suite reprend. */
+  | { type: 'if'; conditions: Condition[]; then: Action[]; else: Action[] };
 
 export interface AutomationDefinition {
   trigger: Trigger;
