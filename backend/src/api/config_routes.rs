@@ -16,6 +16,7 @@ use crate::{
     cameras::{
         self, CameraInput, CameraView, onvif, probe,
         recording::{self, RecordInput, RecordingRow},
+        timeline,
     },
     config::Secret,
     crypto,
@@ -415,6 +416,44 @@ pub async fn delete_recording(
         &state,
         &user.username,
         format!("Enregistrement vidéo supprimé : {}", row.reason),
+    );
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn delete_detection(
+    State(state): State<AppState>,
+    Admin(user): Admin,
+    ApiPath(id): ApiPath<i64>,
+) -> AppResult<StatusCode> {
+    let row = timeline::delete(&state.db, id)
+        .await?
+        .ok_or_else(|| AppError::not_found("détection"))?;
+    state.hub.publish(
+        "camera_detection",
+        &json!({ "action": "deleted", "id": row.id, "camera_id": row.camera_id }),
+    );
+    let camera = cameras::get_camera(&state.db, row.camera_id)
+        .await?
+        .map_or_else(|| "caméra supprimée".to_string(), |c| c.name);
+    let tz: chrono_tz::Tz = state
+        .settings
+        .get()
+        .general
+        .timezone
+        .parse()
+        .unwrap_or(chrono_tz::Europe::Paris);
+    let kind = if row.detection == "person" {
+        "personne"
+    } else {
+        "mouvement"
+    };
+    audit(
+        &state,
+        &user.username,
+        format!(
+            "Détection supprimée de la chronologie : {kind}, {camera}, {}",
+            row.started_at.with_timezone(&tz).format("%d/%m/%Y %H:%M:%S")
+        ),
     );
     Ok(StatusCode::NO_CONTENT)
 }
