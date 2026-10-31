@@ -699,6 +699,8 @@ export interface RecordingRow {
   reason: string;
   source: string;
   error: string | null;
+  /** Taille de la copie de la vidéo (favoris), conservée sans limite de durée. */
+  saved_bytes: number | null;
 }
 
 /** Détection de la chronologie (début et fin, mode de la maison, vignette). */
@@ -728,6 +730,12 @@ export interface CameraTimeline {
 export interface CameraFavorites {
   detections: CameraDetection[];
   recordings: RecordingRow[];
+}
+
+/** Suppression groupée : détections supprimées et vidéos effacées avec elles. */
+export interface DeletedDetections {
+  deleted: number;
+  videos: number;
 }
 
 export interface GatewayStatus {
