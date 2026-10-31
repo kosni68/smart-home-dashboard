@@ -77,6 +77,55 @@ describe('graphique historique', () => {
     expect(byTime.get('11:30')!.b).toBeUndefined();
   });
 
+  it('maintient la dernière mesure entre deux relevés pour le tracé en paliers', () => {
+    const at = (hm: string) => `2026-10-27T${hm}:00Z`;
+    const rows = mergeSeries(
+      {
+        ...history,
+        series: [
+          { device_id: 'a', unit: '°C', points: [{ ts: at('10:00'), avg: 20, min: 19.5, max: 20.5, count: 2 }, { ts: at('10:10'), avg: 21, min: 21, max: 21, count: 1 }] },
+          { device_id: 'b', unit: '°C', points: [{ ts: at('10:05'), avg: 8, min: 8, max: 8, count: 1 }] },
+        ],
+      },
+      [
+        { id: 'a', label: 'Salon', colorIndex: 0 },
+        { id: 'b', label: 'Extérieur', colorIndex: 2 },
+      ],
+      undefined,
+      'hold',
+    );
+    const between = rows.find((r) => new Date(r.ts).toISOString().slice(11, 16) === '10:05');
+    // Une valeur interpolée (20,5) dessinerait une marche que le capteur n'a jamais mesurée.
+    expect(between).toMatchObject({ a: 20, a__est: 1, a__range: [19.5, 20.5], b: 8 });
+  });
+
+  it('change la forme des courbes et s’en souvient', async () => {
+    localStorage.removeItem('shd-history-curve');
+    mockFetch({ '/measurements/history': history });
+    const chart = <HistoryChart kind="temperature" range="24h" series={[{ id: 'a', label: 'Salon', colorIndex: 0 }]} />;
+    const first = renderWithProviders(chart);
+    const shapes = await screen.findByRole('group', { name: 'Forme des courbes' });
+    expect(within(shapes).getAllByRole('button')).toHaveLength(5);
+    expect(within(shapes).getByRole('button', { name: 'Lissée' })).toHaveAttribute('aria-pressed', 'true');
+    await userEvent.click(within(shapes).getByRole('button', { name: 'Paliers' }));
+    expect(within(shapes).getByRole('button', { name: 'Paliers' })).toHaveAttribute('aria-pressed', 'true');
+    expect(within(shapes).getByRole('button', { name: 'Lissée' })).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByText(/palier : valeur maintenue/)).toBeInTheDocument();
+    expect(localStorage.getItem('shd-history-curve')).toBe('step');
+
+    first.unmount();
+    renderWithProviders(chart);
+    const again = await screen.findByRole('group', { name: 'Forme des courbes' });
+    expect(within(again).getByRole('button', { name: 'Paliers' })).toHaveAttribute('aria-pressed', 'true');
+    await userEvent.click(within(again).getByRole('button', { name: 'Points' }));
+    expect(screen.getByText(/un point par intervalle mesuré/)).toBeInTheDocument();
+    expect(screen.queryByText(/courbe interrompue/)).not.toBeInTheDocument();
+    // Sans objet dans la vue tableau.
+    await userEvent.click(screen.getByRole('button', { name: /tableau/i }));
+    expect(within(again).getByRole('button', { name: 'Lissée' })).toBeDisabled();
+    localStorage.removeItem('shd-history-curve');
+  });
+
   it('gradue l’axe vertical sans libellés en double', () => {
     for (const values of [[20.2, 20.9], [20, 20], [18.3, 21.6], [41, 67]]) {
       const scale = yScale(values)!;
