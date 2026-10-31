@@ -57,7 +57,7 @@ export function ShuttersPage() {
           )}
         </p>
       )}
-      <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-2 2xl:grid-cols-3">
+      <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-2 2xl:grid-cols-3 3xl:grid-cols-4 4xl:grid-cols-5">
         {groups.map((g) => (
           <RoomShutters key={g.key} group={g} titled={groups.length > 1} commandsEnabled={commandsEnabled} />
         ))}

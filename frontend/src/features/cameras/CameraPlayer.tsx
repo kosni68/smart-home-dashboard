@@ -159,8 +159,12 @@ export function CameraPlayer({
     setGeneration((g) => g + 1);
   };
 
+  // Sur très grand écran, largeur bornée pour que l'image tienne dans la hauteur de la fenêtre (sans effet en plein écran).
   return (
-    <div ref={containerRef} className={cn('group relative aspect-video w-full overflow-hidden rounded-xl bg-black', className)}>
+    <div
+      ref={containerRef}
+      className={cn('group relative aspect-video w-full overflow-hidden rounded-xl bg-black 2xl:mx-auto 2xl:max-w-[calc((100dvh-12rem)*16/9)]', className)}
+    >
       <video ref={videoRef} className="size-full object-contain" playsInline muted={muted} aria-label={`Flux vidéo ${camera.name}`} />
 
       {!camera.enabled && (

@@ -132,7 +132,7 @@ export function ComfortInsightsPanel({ unit }: { unit: Unit }) {
         <Moon className="size-4" aria-hidden />
         {describeNight(data.night)}
       </p>
-      <div className="grid grid-cols-1 gap-3 @xl:grid-cols-2 @4xl:grid-cols-3">
+      <div className="grid grid-cols-1 gap-3 @xl:grid-cols-2 @4xl:grid-cols-3 @7xl:grid-cols-4 @[100rem]:grid-cols-5 @[120rem]:grid-cols-6">
         {data.rooms.map((room) => (
           <RoomInsightCard key={room.device_id} room={room} insights={data} unit={unit} />
         ))}

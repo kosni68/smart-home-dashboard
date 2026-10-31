@@ -29,6 +29,12 @@
   --color-critical-soft: var(--critical-soft);
 }
 
+/* Très grands écrans (après 2xl = 96rem) : davantage de colonnes dans les grilles des pages. */
+@theme {
+  --breakpoint-3xl: 120rem;
+  --breakpoint-4xl: 160rem;
+}
+
 /* Style « Classique » (par défaut).
    Chaque style déclare toutes les variables visibles dans un aperçu : un élément
    portant data-style (choix du style dans les réglages) affiche ainsi ce style,
