@@ -1660,6 +1660,51 @@ async fn recordings_require_activation_and_a_gateway(pool: PgPool) {
         "passerelle vidéo désactivée dans les tests"
     );
 
+    // Suppression individuelle : administrateurs, enregistrement terminé.
+    let viewer = app.viewer().await;
+    let one = format!("/api/recordings/{recording}");
+    let (s, _, _) = app.call(Method::DELETE, &one, Some(&viewer), None).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, _, _) = app
+        .call(
+            Method::DELETE,
+            &format!("/api/recordings/{}", Uuid::new_v4()),
+            Some(&admin),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    let running = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO recordings (id, camera_id, path_name, started_at, ends_at, status, reason, source)
+         VALUES ($1, NULL, 'cam-abc-rec', now(), now() + interval '30 seconds', 'recording', 'Mouvement', 'test')",
+    )
+    .bind(running)
+    .execute(&app.state.db)
+    .await
+    .unwrap();
+    let (s, body, _) = app
+        .call(
+            Method::DELETE,
+            &format!("/api/recordings/{running}"),
+            Some(&admin),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{body}");
+    let (s, _, _) = app.call(Method::DELETE, &one, Some(&admin), None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (_, list, _) = app.call(Method::GET, "/api/recordings", Some(&admin), None).await;
+    let ids: Vec<&str> = list["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| r["id"].as_str())
+        .collect();
+    assert_eq!(ids, vec![running.to_string().as_str()]);
+    let (s, _, _) = app.call(Method::GET, &video, Some(&admin), None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+
     let definition = |camera: &str| {
         json!({"name": "Vidéo sur alerte", "enabled": false, "min_interval_seconds": 60, "definition": {
             "trigger": {"type": "alert"},

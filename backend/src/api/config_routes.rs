@@ -405,6 +405,20 @@ pub async fn stop_recording(
     Ok(StatusCode::ACCEPTED)
 }
 
+pub async fn delete_recording(
+    State(state): State<AppState>,
+    Admin(user): Admin,
+    ApiPath(id): ApiPath<Uuid>,
+) -> AppResult<StatusCode> {
+    let row = recording::delete(&state, id).await?;
+    audit(
+        &state,
+        &user.username,
+        format!("Enregistrement vidéo supprimé : {}", row.reason),
+    );
+    Ok(StatusCode::NO_CONTENT)
+}
+
 // ---------------------------------------------------------------------------
 // Paramètres
 // ---------------------------------------------------------------------------

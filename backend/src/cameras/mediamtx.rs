@@ -20,11 +20,12 @@
 //! sans copie) dans le dossier du chemin `…-rec`, qui ne fait plus que
 //! conserver et servir les vidéos.
 
-use std::time::Duration;
+use std::{path::Path, time::Duration};
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tokio::io::AsyncWriteExt;
 
 use crate::config::{MediaMtxConfig, Secret};
 
@@ -53,11 +54,23 @@ pub struct MediaMtxClient {
     password: Option<Secret>,
 }
 
-/// Plage enregistrée renvoyée par le serveur de relecture.
+/// Plage enregistrée renvoyée par le serveur de relecture (morceaux
+/// contigus réunis) ou morceau renvoyé par l'API de contrôle.
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct RecordedSpan {
     pub start: DateTime<Utc>,
     pub duration: f64,
+}
+
+impl RecordedSpan {
+    pub fn end(&self) -> DateTime<Utc> {
+        self.start + chrono::Duration::milliseconds((self.duration * 1000.0).round() as i64)
+    }
+
+    /// La plage recouvre-t-elle la période `[from, to)` ?
+    pub fn overlaps(&self, from: DateTime<Utc>, to: DateTime<Utc>) -> bool {
+        self.end() > from && self.start < to
+    }
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -105,6 +118,80 @@ impl MediaMtxClient {
             return Ok(Vec::new());
         }
         Self::check(resp).await?.json().await.map_err(|e| e.to_string())
+    }
+
+    /// Télécharge dans `dest` la vidéo MP4 d'une période (serveur de
+    /// relecture) ; échoue au-delà de `max_bytes`. Renvoie la taille écrite.
+    pub async fn download_mp4(
+        &self,
+        path: &str,
+        start: DateTime<Utc>,
+        duration_seconds: f64,
+        dest: &Path,
+        max_bytes: u64,
+    ) -> Result<u64, String> {
+        let req = self
+            .http
+            .get(format!("{}/get", self.playback_base))
+            .query(&[
+                ("path", path.to_string()),
+                ("start", start.to_rfc3339_opts(SecondsFormat::Micros, true)),
+                ("duration", format!("{duration_seconds:.3}")),
+                ("format", "mp4".to_string()),
+            ])
+            // Génération et transfert d'une vidéo de plusieurs centaines de Mo.
+            .timeout(Duration::from_secs(300));
+        let mut resp = Self::check(self.send(req).await?).await?;
+        let mut file = tokio::fs::File::create(dest)
+            .await
+            .map_err(|e| format!("cache vidéo : {e}"))?;
+        let mut written = 0u64;
+        while let Some(chunk) = resp
+            .chunk()
+            .await
+            .map_err(|e| format!("passerelle vidéo : {}", e.without_url()))?
+        {
+            written += chunk.len() as u64;
+            if written > max_bytes {
+                return Err("vidéo trop volumineuse pour le cache de relecture".into());
+            }
+            file.write_all(&chunk).await.map_err(|e| format!("cache vidéo : {e}"))?;
+        }
+        file.flush().await.map_err(|e| format!("cache vidéo : {e}"))?;
+        Ok(written)
+    }
+
+    /// Morceaux enregistrés d'un chemin (API de contrôle).
+    pub async fn recording_segments(&self, path: &str) -> Result<Vec<RecordedSpan>, String> {
+        let resp = self
+            .send(self.request(reqwest::Method::GET, &format!("/v3/recordings/get/{path}")))
+            .await?;
+        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(Vec::new());
+        }
+        let body: Value = match Self::check(resp).await {
+            Ok(resp) => resp.json().await.map_err(|e| e.to_string())?,
+            // Enregistrement désactivé depuis : le chemin n'existe plus.
+            Err(e) if e.contains("is not configured") => return Ok(Vec::new()),
+            Err(e) => return Err(e),
+        };
+        serde_json::from_value(body.get("segments").cloned().unwrap_or_else(|| json!([]))).map_err(|e| e.to_string())
+    }
+
+    /// Supprime un morceau enregistré, désigné par son début exact.
+    pub async fn delete_segment(&self, path: &str, start: DateTime<Utc>) -> Result<(), String> {
+        let req = self
+            .request(reqwest::Method::DELETE, "/v3/recordings/deletesegment")
+            .query(&[
+                ("path", path.to_string()),
+                ("start", start.to_rfc3339_opts(SecondsFormat::Micros, true)),
+            ]);
+        match Self::check(self.send(req).await?).await {
+            Ok(_) => Ok(()),
+            // Déjà effacé (rétention de la passerelle).
+            Err(e) if e.contains("no such file") => Ok(()),
+            Err(e) => Err(e),
+        }
     }
 
     /// URL de lecture d'un chemin par le serveur RTSP interne.
@@ -572,6 +659,26 @@ mod tests {
         .unwrap();
         assert_eq!(spans[0].duration, 12.199);
         assert!(spans[0].start.to_rfc3339().starts_with("2026-10-27T13:56:21.372461"));
+    }
+
+    #[test]
+    fn recorded_segments_know_their_end_and_overlaps() {
+        // Réponse de /v3/recordings/get/{chemin} (MediaMTX 1.21).
+        let body = json!({"name": "cam-a-rec", "segments": [
+            {"start": "2026-10-31T07:52:02.313032Z", "duration": 4.052},
+            {"start": "2026-10-31T07:52:06.313032Z", "duration": 4.052}
+        ]});
+        let segments: Vec<RecordedSpan> = serde_json::from_value(body["segments"].clone()).unwrap();
+        let at = |s: &str| s.parse::<DateTime<Utc>>().unwrap();
+        assert_eq!(segments[0].end(), at("2026-10-31T07:52:06.365032Z"));
+        assert!(segments[0].overlaps(at("2026-10-31T07:52:06Z"), at("2026-10-31T07:53:00Z")));
+        assert!(!segments[0].overlaps(at("2026-10-31T07:52:06.4Z"), at("2026-10-31T07:53:00Z")));
+        assert!(!segments[1].overlaps(at("2026-10-31T07:51:00Z"), at("2026-10-31T07:52:06.313032Z")));
+        assert_eq!(
+            segments[1].start.to_rfc3339_opts(SecondsFormat::Micros, true),
+            "2026-10-31T07:52:06.313032Z",
+            "début exact attendu par deletesegment"
+        );
     }
 
     #[test]
