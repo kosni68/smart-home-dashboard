@@ -1,7 +1,7 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { CalendarRange, ChartArea, ChevronLeft, ChevronRight, LineChart as LineIcon, RotateCcw, Table2, ZoomIn, ZoomOut } from 'lucide-react';
 import { useMemo, useState } from 'react';
-import { Area, CartesianGrid, ComposedChart, Line, ReferenceArea, ReferenceDot, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { Area, CartesianGrid, ComposedChart, Line, ReferenceArea, ReferenceDot, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis, type CurveProps } from 'recharts';
 import { api, keys } from '@/api/endpoints';
 import { EmptyState, ErrorState, Skeleton } from '@/components/states';
 import { Button } from '@/components/ui/button';
@@ -75,7 +75,18 @@ export function gapThreshold(times: number[], bucketMs: number): number {
   return Math.max(GAP_BUCKETS * bucketMs, 2.5 * median);
 }
 
-export function mergeSeries(history: HistoryResponse | undefined, series: ChartSeries[], convert: (v: number) => number = identity): Row[] {
+/**
+ * Valeur prêtée à un capteur entre deux de ses mesures : interpolée, ou maintenue
+ * (tracé en paliers, où une valeur intermédiaire dessinerait une fausse marche).
+ */
+export type Estimate = 'interpolate' | 'hold';
+
+export function mergeSeries(
+  history: HistoryResponse | undefined,
+  series: ChartSeries[],
+  convert: (v: number) => number = identity,
+  estimate: Estimate = 'interpolate',
+): Row[] {
   if (!history) return [];
   const bucketMs = history.bucket_seconds * 1000;
   const byTs = new Map<number, Row>();
@@ -124,7 +135,7 @@ export function mergeSeries(history: HistoryResponse | undefined, series: ChartS
         row[id] = null;
         continue;
       }
-      const t = (row.ts - a.ts) / (b.ts - a.ts);
+      const t = estimate === 'hold' ? 0 : (row.ts - a.ts) / (b.ts - a.ts);
       const lerp = (x: number, y: number) => round2(x + (y - x) * t);
       row[id] = lerp(a.avg, b.avg);
       row[`${id}__range`] = [lerp(a.min, b.min), lerp(a.max, b.max)];
@@ -229,6 +240,58 @@ function spliceRows(base: Row[], detail: Row[], [from, to]: TimeWindow): Row[] {
 
 const PLOT_MARGIN = { top: 8, right: 12, bottom: 0, left: 0 };
 
+type CurveType = NonNullable<CurveProps['type']>;
+
+export type CurveShape = 'smooth' | 'linear' | 'step' | 'trend' | 'points';
+
+/** Formes de tracé proposées ; `curve` sert aussi à la bande min–max, `note` complète la légende. */
+export const CURVE_SHAPES: { value: CurveShape; label: string; title: string; curve: CurveType; note?: string }[] = [
+  { value: 'smooth', label: 'Lissée', title: 'Courbe douce passant par chaque mesure', curve: 'monotone' },
+  { value: 'linear', label: 'Segments', title: 'Segments droits entre les mesures', curve: 'linear' },
+  { value: 'step', label: 'Paliers', title: 'Chaque valeur maintenue jusqu’à la mesure suivante', curve: 'stepAfter', note: 'palier : valeur maintenue jusqu’à la mesure suivante' },
+  {
+    value: 'trend',
+    label: 'Tendance',
+    title: 'Lissage fort qui atténue le bruit, sans passer exactement par chaque mesure',
+    curve: 'basis',
+    note: 'tendance lissée, qui ne passe pas exactement par chaque mesure',
+  },
+  { value: 'points', label: 'Points', title: 'Mesures seules, sans les relier', curve: 'linear', note: 'un point par intervalle mesuré' },
+];
+
+const CURVE_KEY = 'shd-history-curve';
+
+function readCurve(): CurveShape {
+  try {
+    const value = localStorage.getItem(CURVE_KEY);
+    return CURVE_SHAPES.find((c) => c.value === value)?.value ?? 'smooth';
+  } catch {
+    return 'smooth';
+  }
+}
+
+/** Pictogramme de chaque forme, tracé sur les quatre mêmes mesures. */
+function CurveIcon({ shape }: { shape: CurveShape }) {
+  const samples = [
+    [2, 12],
+    [6, 5],
+    [10, 9.5],
+    [14, 4],
+  ] as const;
+  return (
+    <svg viewBox="0 0 16 16" className="size-4" fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="miter" aria-hidden>
+      {shape === 'smooth' && <path d="M2 12C3.5 12 4 5 6 5S8 9.5 10 9.5 12 4 14 4" />}
+      {shape === 'linear' && <polyline points={samples.map((p) => p.join(',')).join(' ')} />}
+      {shape === 'step' && <path d="M2 12H6V5H10V9.5H14V4" />}
+      {shape === 'trend' && <path d="M2 11.5C6 11 8.5 6 14 5" />}
+      {(shape === 'linear' || shape === 'trend' || shape === 'points') &&
+        samples.map(([x, y]) => (
+          <circle key={x} cx={x} cy={y} r={shape === 'points' ? 1.6 : 1.1} fill="currentColor" stroke="none" opacity={shape === 'trend' ? 0.5 : 1} />
+        ))}
+    </svg>
+  );
+}
+
 interface HistoryChartProps {
   kind: string;
   range: HistoryRange;
@@ -246,6 +309,7 @@ export function HistoryChart({ kind, range, series, temperatureUnit = 'celsius',
   const [rangeChoice, setRangeChoice] = useState<boolean | null>(null);
   const [hidden, setHidden] = useState<ReadonlySet<string>>(() => new Set());
   const [focused, setFocused] = useState<string | null>(null);
+  const [curve, setCurve] = useState<CurveShape>(readCurve);
   // Le zoom appartient à une mesure et une plage : en changer revient à la vue complète.
   const context = `${kind}|${rangeKey(range)}`;
   const [zoom, setZoom] = useState<{ context: string; view: TimeWindow } | null>(null);
@@ -296,12 +360,16 @@ export function HistoryChart({ kind, range, series, temperatureUnit = 'celsius',
   const fahrenheit = kind === 'temperature' && storedUnit === '°C' && temperatureUnit === 'fahrenheit';
   const convert = fahrenheit ? celsiusToFahrenheit : identity;
   const unit = fahrenheit ? '°F' : storedUnit;
-  const overviewRows = useMemo(() => mergeSeries(query.data, series, fahrenheit ? celsiusToFahrenheit : identity), [query.data, series, fahrenheit]);
+  const estimate: Estimate = curve === 'step' ? 'hold' : 'interpolate';
+  const overviewRows = useMemo(
+    () => mergeSeries(query.data, series, fahrenheit ? celsiusToFahrenheit : identity, estimate),
+    [query.data, series, fahrenheit, estimate],
+  );
   const rows = useMemo(() => {
     if (!detailData) return overviewRows;
-    const fine = mergeSeries(detailData, series, fahrenheit ? celsiusToFahrenheit : identity);
+    const fine = mergeSeries(detailData, series, fahrenheit ? celsiusToFahrenheit : identity, estimate);
     return spliceRows(overviewRows, fine, [new Date(detailData.from).getTime(), new Date(detailData.to).getTime()]);
-  }, [overviewRows, detailData, series, fahrenheit]);
+  }, [overviewRows, detailData, series, fahrenheit, estimate]);
 
   const visible = series.filter((s) => !hidden.has(s.id));
   const highlight = focused && !hidden.has(focused) ? focused : null;
@@ -358,6 +426,14 @@ export function HistoryChart({ kind, range, series, temperatureUnit = 'celsius',
     setView(coversExtent(next, extent) ? null : next);
   };
   const panBy = (fraction: number) => setView(panWindow(domain, span * fraction, extent));
+  const changeCurve = (value: CurveShape) => {
+    setCurve(value);
+    try {
+      localStorage.setItem(CURVE_KEY, value);
+    } catch {
+      // préférence locale non conservée
+    }
+  };
 
   const CustomTooltip = ({ active, label, payload }: TooltipLikeProps) => {
     if (!active || !payload?.length) return null;
@@ -399,6 +475,8 @@ export function HistoryChart({ kind, range, series, temperatureUnit = 'celsius',
   const source = detailData ?? query.data;
   const selection = gestures.selection;
   const iconButton = 'h-7 px-1.5';
+  const shape = CURVE_SHAPES.find((c) => c.value === curve)!;
+  const pointsOnly = curve === 'points';
 
   return (
     <div className="flex flex-col gap-3">
@@ -465,6 +543,23 @@ export function HistoryChart({ kind, range, series, temperatureUnit = 'celsius',
             <Button size="sm" variant="ghost" className={iconButton} onClick={() => setView(null)} disabled={!view} aria-label="Vue complète" title="Vue complète (Échap, double-clic)">
               <RotateCcw className="size-4" aria-hidden />
             </Button>
+          </div>
+          <div role="group" aria-label="Forme des courbes" className="flex items-center rounded-lg border border-line p-0.5">
+            {CURVE_SHAPES.map((c) => (
+              <Button
+                key={c.value}
+                size="sm"
+                variant="ghost"
+                className={cn(iconButton, curve === c.value && 'bg-accent-soft text-accent-ink hover:bg-accent-soft hover:text-accent-ink')}
+                onClick={() => changeCurve(c.value)}
+                disabled={showTable}
+                aria-pressed={curve === c.value}
+                aria-label={c.label}
+                title={`${c.label} : ${c.title}`}
+              >
+                <CurveIcon shape={c.value} />
+              </Button>
+            ))}
           </div>
           <Button size="sm" variant="ghost" onClick={() => setRangeChoice(!showRange)} aria-pressed={showRange} title="Afficher les minimums et maximums de chaque intervalle">
             <ChartArea className="size-4" aria-hidden /> Min/max
@@ -575,7 +670,7 @@ export function HistoryChart({ kind, range, series, temperatureUnit = 'celsius',
                   visible.map((s) => (
                     <Area
                       key={`${s.id}-range`}
-                      type="monotone"
+                      type={shape.curve}
                       dataKey={`${s.id}__range`}
                       stroke="none"
                       fill={colorForIndex(theme, s.colorIndex)}
@@ -590,15 +685,30 @@ export function HistoryChart({ kind, range, series, temperatureUnit = 'celsius',
                 {visible.map((s) => (
                   <Line
                     key={s.id}
-                    type="monotone"
+                    type={shape.curve}
                     dataKey={s.id}
                     name={s.label}
                     stroke={colorForIndex(theme, s.colorIndex)}
-                    strokeWidth={highlight === s.id ? 2.5 : 2}
+                    // Mode « Points » : trait invisible mais conservé, il colore le point survolé.
+                    strokeWidth={pointsOnly ? 0 : highlight === s.id ? 2.5 : 2}
                     strokeOpacity={highlight && highlight !== s.id ? 0.2 : 1}
                     strokeLinejoin="round"
                     strokeLinecap="round"
-                    dot={false}
+                    dot={
+                      pointsOnly
+                        ? ({ cx, cy, payload }) =>
+                            // Seules les vraies mesures : les valeurs interpolées n'alignent que les capteurs entre eux.
+                            typeof cx === 'number' && typeof cy === 'number' && payload && measuredAt(payload as Row, s.id) !== undefined ? (
+                              <circle
+                                cx={cx}
+                                cy={cy}
+                                r={highlight === s.id ? 3 : 2.25}
+                                fill={colorForIndex(theme, s.colorIndex)}
+                                fillOpacity={highlight && highlight !== s.id ? 0.2 : 1}
+                              />
+                            ) : null
+                        : false
+                    }
                     activeDot={{ r: 4, strokeWidth: 2, stroke: theme.surface }}
                     isAnimationActive={false}
                     connectNulls={false}
@@ -662,7 +772,9 @@ export function HistoryChart({ kind, range, series, temperatureUnit = 'celsius',
         <span>
           Moyennes par intervalle de {formatBucket(source.bucket_seconds)}
           {source.source === 'hourly' ? ' (agrégats horaires)' : ''}
-          {showRange ? ' ; zone colorée : minimum et maximum de chaque intervalle' : ''} ; courbe interrompue : aucune mesure reçue.
+          {showRange ? ' ; zone colorée : minimum et maximum de chaque intervalle' : ''}
+          {shape.note ? ` ; ${shape.note}` : ''}
+          {pointsOnly ? '' : ' ; courbe interrompue : aucune mesure reçue'}.
         </span>
         {scale?.band && band && !showTable && (
           <span className="inline-flex items-center gap-1.5">
