@@ -711,6 +711,8 @@ export interface CameraDetection {
   ended_at: IsoDate | null;
   house_mode: HouseMode | null;
   has_snapshot: boolean;
+  /** Conservée au-delà de la durée de conservation des enregistrements. */
+  favorite: boolean;
 }
 
 export interface CameraTimeline {
@@ -718,6 +720,12 @@ export interface CameraTimeline {
   date: string;
   from: IsoDate;
   to: IsoDate;
+  detections: CameraDetection[];
+  recordings: RecordingRow[];
+}
+
+/** Favoris tous jours confondus (les plus récents d'abord) et vidéos qui les couvrent. */
+export interface CameraFavorites {
   detections: CameraDetection[];
   recordings: RecordingRow[];
 }

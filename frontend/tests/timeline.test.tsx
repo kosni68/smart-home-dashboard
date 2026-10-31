@@ -1,8 +1,8 @@
-import { screen, within } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it } from 'vitest';
-import { CameraTimelinePanel, localDate, recordingFor, shiftDate } from '@/features/cameras/Timeline';
-import type { CameraDetection, CameraTimeline, CameraView, RecordingRow } from '@/types/api';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { CameraTimelinePanel, PREVIEW_RATE, localDate, previewStart, recordingFor, shiftDate } from '@/features/cameras/Timeline';
+import type { CameraDetection, CameraFavorites, CameraTimeline, CameraView, RecordingRow } from '@/types/api';
 import { mockFetch, renderWithProviders } from './utils';
 
 const camera = { id: 'cam-1', name: 'Entrée', enabled: true } as CameraView;
@@ -15,6 +15,7 @@ const detection = (overrides: Partial<CameraDetection>): CameraDetection => ({
   ended_at: '2026-10-27T21:15:44Z',
   house_mode: 'away',
   has_snapshot: true,
+  favorite: false,
   ...overrides,
 });
 
@@ -31,6 +32,19 @@ const recording: RecordingRow = {
   error: null,
 };
 
+const day = (detections: CameraDetection[]): CameraTimeline => ({
+  date: '2026-10-27',
+  from: '2026-10-26T23:00:00Z',
+  to: '2026-10-27T23:00:00Z',
+  detections,
+  recordings: [recording],
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  localStorage.clear();
+});
+
 describe('chronologie des caméras', () => {
   it('calcule les jours voisins et associe la vidéo à la détection', () => {
     expect(shiftDate('2026-10-31', 1)).toBe('2026-11-01');
@@ -39,6 +53,8 @@ describe('chronologie des caméras', () => {
     expect(recordingFor(detection({}), [recording])).toBe(recording);
     expect(recordingFor(detection({ started_at: '2026-10-27T21:20:00Z' }), [recording])).toBeUndefined();
     expect(recordingFor(detection({ camera_id: 'autre' }), [recording])).toBeUndefined();
+    expect(previewStart(detection({}), recording), 'détection avant le début de la vidéo').toBe(0);
+    expect(previewStart(detection({ started_at: '2026-10-27T21:15:36Z' }), recording)).toBe(30);
   });
 
   it('affiche les détections avec photo, mode et vidéo, filtrables par type', async () => {
@@ -64,5 +80,94 @@ describe('chronologie des caméras', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Mouvements' }));
     expect(screen.getAllByRole('listitem')).toHaveLength(1);
     expect(screen.getByRole('button', { name: 'Jour suivant' })).toBeDisabled();
+  });
+});
+
+describe('favoris, suppression, colonnes et aperçu de la chronologie', () => {
+  it('met une détection en favoris et la retrouve dans la vue des favoris', async () => {
+    let favorite = false;
+    const fetch = mockFetch({
+      'GET /cameras/timeline': () => day([detection({ favorite })]),
+      'PUT /cameras/detections/1/favorite': (init?: RequestInit) => {
+        favorite = (JSON.parse(String(init?.body)) as { favorite: boolean }).favorite;
+        return detection({ favorite });
+      },
+      'GET /cameras/favorites': (): CameraFavorites => ({ detections: favorite ? [detection({ favorite })] : [], recordings: [recording] }),
+    });
+    renderWithProviders(<CameraTimelinePanel cameras={[camera]} />, { role: 'viewer' });
+    const star = await screen.findByRole('button', { name: 'Favori' });
+    expect(star).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.queryByRole('button', { name: /Supprimer la détection/ }), 'suppression réservée aux administrateurs').toBeNull();
+    await userEvent.click(star);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Favori' })).toHaveAttribute('aria-pressed', 'true'));
+    expect(fetch).toHaveBeenCalledWith('/api/cameras/detections/1/favorite', expect.objectContaining({ method: 'PUT', body: JSON.stringify({ favorite: true }) }));
+
+    await userEvent.click(screen.getByRole('button', { name: 'Favoris' }));
+    expect(await screen.findByText(/1 détection\(s\) en favoris/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Favoris' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.queryByRole('button', { name: 'Jour précédent' }), 'pas de navigation par jour').toBeNull();
+    expect(within(screen.getByRole('listitem')).getByText(/27\/10\/2026/), 'date affichée').toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Favori' }));
+    expect(await screen.findByText('Aucun favori')).toBeInTheDocument();
+  });
+
+  it("n'affiche que l'étoile d'un favori à l'invité du mode kiosque", async () => {
+    mockFetch({ 'GET /cameras/timeline': day([detection({ favorite: true })]) });
+    renderWithProviders(<CameraTimelinePanel cameras={[camera]} />, { role: null });
+    expect(await screen.findByLabelText('Favori')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Favori' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Supprimer/ })).toBeNull();
+  });
+
+  it('supprime une détection après confirmation (administrateurs)', async () => {
+    let detections = [detection({}), detection({ id: 2, detection: 'motion', started_at: '2026-10-27T08:00:00Z' })];
+    const fetch = mockFetch({
+      'GET /cameras/timeline': () => day(detections),
+      'DELETE /cameras/detections/1': () => {
+        detections = detections.filter((d) => d.id !== 1);
+        return new Response(null, { status: 204 });
+      },
+    });
+    renderWithProviders(<CameraTimelinePanel cameras={[camera]} />);
+    const remove = await screen.findAllByRole('button', { name: /Supprimer la détection de Entrée/ });
+    expect(remove).toHaveLength(2);
+    await userEvent.click(remove[0]!);
+    const dialog = await screen.findByRole('alertdialog');
+    expect(dialog).toHaveTextContent('La vidéo associée reste dans les enregistrements');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Supprimer' }));
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/cameras/detections/1', expect.objectContaining({ method: 'DELETE' })));
+    expect(await screen.findByText('Détection supprimée')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getAllByRole('listitem')).toHaveLength(1));
+  });
+
+  it("règle le nombre de colonnes et le conserve sur l'appareil", async () => {
+    mockFetch({ 'GET /cameras/timeline': day([detection({})]) });
+    const { unmount } = renderWithProviders(<CameraTimelinePanel cameras={[camera]} />);
+    const columns = await screen.findByRole('combobox', { name: 'Colonnes' });
+    expect(within(columns).getAllByRole('option').map((o) => o.textContent)).toEqual(['Auto', '1', '2', '3', '4', '5', '6', '8']);
+    expect(await screen.findByRole('list')).toHaveClass('xl:grid-cols-4');
+    await userEvent.selectOptions(columns, '6');
+    expect(screen.getByRole('list')).toHaveClass('lg:grid-cols-6');
+    unmount();
+    renderWithProviders(<CameraTimelinePanel cameras={[camera]} />);
+    expect(await screen.findByRole('combobox', { name: 'Colonnes' })).toHaveValue('6');
+    expect(await screen.findByRole('list')).toHaveClass('lg:grid-cols-6');
+  });
+
+  it('lance un aperçu accéléré de la vidéo au survol de la vignette', async () => {
+    mockFetch({ 'GET /cameras/timeline': day([detection({}), detection({ id: 2, started_at: '2026-10-27T08:00:00Z' })]) });
+    renderWithProviders(<CameraTimelinePanel cameras={[camera]} />);
+    const [withVideo, withoutVideo] = await screen.findAllByRole('button', { name: /Agrandir la photo/ });
+    await userEvent.hover(withoutVideo!.parentElement!);
+    await userEvent.hover(withVideo!.parentElement!);
+    const preview = await screen.findByTestId('preview');
+    expect(screen.getAllByTestId('preview'), 'seule la détection couverte par une vidéo').toHaveLength(1);
+    const video = preview.querySelector('video')!;
+    expect(video).toHaveAttribute('src', '/api/recordings/rec-1/video');
+    expect(video.muted).toBe(true);
+    video.dispatchEvent(new Event('loadedmetadata'));
+    expect(video.playbackRate).toBe(PREVIEW_RATE);
+    await userEvent.unhover(withVideo!.parentElement!);
+    expect(screen.queryByTestId('preview')).toBeNull();
   });
 });

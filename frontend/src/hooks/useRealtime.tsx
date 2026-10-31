@@ -114,9 +114,11 @@ export function handleRealtimeMessage(
     case 'recording':
       invalidate(keys.recordingsAll);
       invalidate(keys.cameraTimelineAll);
+      invalidate(keys.cameraFavoritesAll);
       break;
     case 'camera_detection':
       invalidate(keys.cameraTimelineAll);
+      invalidate(keys.cameraFavoritesAll);
       break;
     case 'device_state':
     case 'device_command':
