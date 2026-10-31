@@ -12,6 +12,10 @@
 //! - **volets Shelly Gen2/Gen3** : composant `cover:<id>` (topic
 //!   `<préfixe>/status/cover:0` ou notifications `events/rpc`), proposé comme
 //!   volet avec ses topics et payloads de commande ;
+//! - **modules Shelly Gen2/Gen3** repérés par leur topic `<préfixe>/online` :
+//!   pendant un scan, ceux en ligne sont interrogés en RPC sur `<préfixe>/rpc`
+//!   (modèle, options MQTT, statut complet), ce qui révèle un volet immobile
+//!   et vérifie ses options ; ceux hors ligne sont signalés ;
 //! - **JSON** : payload dont le décodage automatique reconnaît des mesures ;
 //! - **topics numériques** : `<base>/temperature`, `<base>/humidity`… (dont
 //!   Shelly Gen1), regroupés par topic parent.
@@ -52,6 +56,14 @@ const DEFAULT_STALE_AFTER: i64 = 7200;
 /// Période de réveil d'un détecteur de fumée Shelly tant qu'elle n'a pas été
 /// annoncée (`NotifyFullStatus`) : réglage d'usine, une fois par jour.
 const SMOKE_WAKEUP_PERIOD: i64 = 86_400;
+/// Source des requêtes RPC du scan : les modules Shelly répondent sur
+/// `<RPC_SRC>/rpc`.
+const RPC_SRC: &str = "smart-home-dashboard-discovery";
+/// Requêtes RPC sans réponse au-delà desquelles les plus anciennes sont oubliées.
+const MAX_PENDING_RPC: usize = 3 * MAX_DEVICES;
+const OFFLINE_ISSUE: &str = "module hors ligne : le broker conserve son dernier état « online = false ». \
+     Vérifiez son alimentation, son Wi-Fi et sa configuration MQTT (serveur, identifiants, \
+     client ID propre à chaque module) ; un appareil sur batterie n'est en ligne qu'à son réveil";
 
 /// Filtres souscrits en permanence quand la découverte est activée.
 pub fn permanent_filters(ha_prefix: &str) -> [String; 2] {
@@ -118,6 +130,48 @@ pub struct DiscoveredDevice {
     /// Un topic du capteur est déjà lié à un équipement.
     pub configured: bool,
     pub ignored: bool,
+}
+
+/// Message à publier : requête RPC adressée à un module Shelly pendant un scan.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Probe {
+    pub topic: String,
+    pub payload: Vec<u8>,
+}
+
+/// Requêtes RPC en lecture seule envoyées à un module Shelly en ligne.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Rpc {
+    DeviceInfo,
+    MqttConfig,
+    Status,
+}
+
+impl Rpc {
+    const ALL: [Rpc; 3] = [Rpc::DeviceInfo, Rpc::MqttConfig, Rpc::Status];
+
+    fn method(self) -> &'static str {
+        match self {
+            Rpc::DeviceInfo => "Shelly.GetDeviceInfo",
+            Rpc::MqttConfig => "MQTT.GetConfig",
+            Rpc::Status => "Shelly.GetStatus",
+        }
+    }
+}
+
+/// Module Shelly Gen2/Gen3 repéré par son topic `<préfixe>/online`.
+#[derive(Debug, Clone)]
+struct ShellyModule {
+    online: bool,
+    /// Interrogé pendant le scan en cours.
+    probed: bool,
+    /// Modèle (`app` de `Shelly.GetDeviceInfo` : `Plus2PM`, `2PMG3`…).
+    model: Option<String>,
+    /// Options MQTT du module (`MQTT.GetConfig`).
+    status_ntf: Option<bool>,
+    enable_control: Option<bool>,
+    first_seen: DateTime<Utc>,
+    last_seen: DateTime<Utc>,
 }
 
 /// Mesure d'une annonce Home Assistant.
@@ -358,12 +412,25 @@ impl Cover {
         }
     }
 
-    fn issues(&self) -> Vec<String> {
+    /// Problèmes, d'après les messages vus et les options MQTT du module
+    /// quand il a répondu au scan.
+    fn issues(&self, module: Option<&ShellyModule>) -> Vec<String> {
         let mut issues = Vec::new();
-        if !self.status_seen {
+        if module.is_some_and(|m| !m.online) {
+            issues.push(OFFLINE_ISSUE.to_string());
+        }
+        let status_ntf = module.and_then(|m| m.status_ntf);
+        if status_ntf == Some(false) || (status_ntf.is_none() && !self.status_seen) {
             issues.push(
                 "aucun retour d'état : activez « Generic status update over MQTT » sur le module, \
                  sans quoi les commandes ne peuvent pas être confirmées"
+                    .to_string(),
+            );
+        }
+        if module.and_then(|m| m.enable_control) == Some(false) {
+            issues.push(
+                "commandes MQTT désactivées : activez « Enable MQTT Control » sur le module, \
+                 sans quoi il ignore les commandes"
                     .to_string(),
             );
         }
@@ -382,6 +449,11 @@ struct Inner {
     devices: HashMap<String, Device>,
     /// Topic d'état Home Assistant → appareil (aperçu des valeurs).
     ha_states: HashMap<String, String>,
+    /// Modules Shelly Gen2/Gen3 par préfixe.
+    modules: HashMap<String, ShellyModule>,
+    /// Requêtes RPC en attente de réponse : identifiant → (préfixe, requête).
+    pending_rpc: HashMap<u64, (String, Rpc)>,
+    next_rpc_id: u64,
 }
 
 impl Inner {
@@ -446,10 +518,15 @@ impl DiscoveryService {
         Ok(())
     }
 
-    /// Démarre un scan (souscription temporaire à `#`) ; renvoie sa fin.
+    /// Démarre un scan (souscription temporaire à `#`) ; renvoie sa fin. Les
+    /// modules Shelly seront interrogés de nouveau.
     pub fn start_scan(&self) -> DateTime<Utc> {
         let ends_at = Utc::now() + chrono::Duration::seconds(SCAN_DURATION.as_secs() as i64);
         *self.scan_until.write().expect("verrou découverte") = Some(ends_at);
+        let mut inner = self.inner.lock().expect("verrou découverte");
+        for module in inner.modules.values_mut() {
+            module.probed = false;
+        }
         ends_at
     }
 
@@ -464,27 +541,39 @@ impl DiscoveryService {
         self.scan_ends_at().is_some()
     }
 
-    /// Analyse un message reçu.
-    pub fn observe(&self, topic: &str, payload: &[u8], ha_prefix: &str, now: DateTime<Utc>) {
+    /// Analyse un message reçu ; renvoie les requêtes à publier (modules
+    /// Shelly en ligne, interrogés une fois par scan).
+    pub fn observe(&self, topic: &str, payload: &[u8], ha_prefix: &str, now: DateTime<Utc>) -> Vec<Probe> {
         if let Some(rest) = topic.strip_prefix(ha_prefix).and_then(|r| r.strip_prefix('/')) {
             if rest.starts_with("sensor/") && rest.ends_with("/config") {
                 self.observe_ha_config(topic, rest, payload, now);
             }
-            return;
+            return Vec::new();
         }
+        // Lu avant le verrou : jamais deux verrous tenus à la fois.
+        let scanning = self.scanning();
         let mut inner = self.inner.lock().expect("verrou découverte");
         if let Some(key) = inner.ha_states.get(topic).cloned() {
             if let Some(device) = inner.devices.get_mut(&key) {
                 observe_ha_state(device, topic, payload, now);
             }
-            return;
+            return Vec::new();
+        }
+        if let Some((prefix, online)) = shelly_online(topic, payload) {
+            return observe_online(&mut inner, prefix, online, scanning, now);
         }
         let json = serde_json::from_slice::<Value>(payload).ok().filter(Value::is_object);
+        if topic.strip_suffix("/rpc") == Some(RPC_SRC) {
+            if let Some(reply) = &json {
+                observe_rpc_reply(&mut inner, reply, now);
+            }
+            return Vec::new();
+        }
         if let Some((prefix, id)) = shelly_cover_status(topic) {
             if let Some(Value::Object(status)) = &json {
                 observe_cover(&mut inner, prefix, id, status, true, now);
             }
-            return;
+            return Vec::new();
         }
         if let Some(prefix) = shelly_prefix(topic) {
             // Notifications `events/rpc` : statut des composants dans `params`.
@@ -511,6 +600,7 @@ impl DiscoveryService {
         } else {
             observe_numeric(&mut inner, topic, payload, now);
         }
+        Vec::new()
     }
 
     fn observe_ha_config(&self, config_topic: &str, rest: &str, payload: &[u8], now: DateTime<Utc>) {
@@ -577,9 +667,11 @@ impl DiscoveryService {
             .filter_map(|(key, d)| {
                 let (bindings, mut issues) = d.proposed();
                 issues.extend(d.issues.values().cloned());
+                let module = d.cover.as_ref().and_then(|c| inner.modules.get(&c.prefix));
                 if let Some(cover) = &d.cover {
-                    issues.extend(cover.issues());
+                    issues.extend(cover.issues(module));
                 }
+                let module_model = module.and_then(|m| m.model.clone());
                 if bindings.is_empty() && issues.is_empty() && d.cover.is_none() {
                     return None;
                 }
@@ -591,8 +683,11 @@ impl DiscoveryService {
                     key: key.clone(),
                     source: d.source,
                     name: d.name.clone(),
-                    model: d.model.clone(),
-                    manufacturer: d.manufacturer.clone(),
+                    manufacturer: d
+                        .manufacturer
+                        .clone()
+                        .or_else(|| module_model.as_ref().map(|_| "Shelly".to_string())),
+                    model: d.model.clone().or(module_model),
                     configured,
                     bindings,
                     shutter: d.cover.as_ref().map(Cover::proposed),
@@ -604,6 +699,42 @@ impl DiscoveryService {
                 })
             })
             .collect();
+        // Modules hors ligne dont on ne connaît rien d'autre : un volet connu
+        // porte lui-même l'avertissement, un capteur sur batterie dort.
+        let known: HashSet<&str> = inner
+            .devices
+            .values()
+            .filter_map(|d| d.cover.as_ref())
+            .map(|c| c.prefix.as_str())
+            .collect();
+        out.extend(
+            inner
+                .modules
+                .iter()
+                .filter(|(prefix, m)| {
+                    !m.online
+                        && !known.contains(prefix.as_str())
+                        && !inner.devices.contains_key(&key_of("shelly", prefix))
+                })
+                .map(|(prefix, m)| {
+                    let key = key_of("shelly-module", prefix);
+                    DiscoveredDevice {
+                        source: Source::Shelly,
+                        name: humanize(prefix),
+                        manufacturer: m.model.as_ref().map(|_| "Shelly".to_string()),
+                        model: m.model.clone(),
+                        configured: module_in_use(prefix, &is_bound, &is_controlled),
+                        bindings: Vec::new(),
+                        shutter: None,
+                        samples: Vec::new(),
+                        issues: vec![OFFLINE_ISSUE.to_string()],
+                        first_seen: m.first_seen,
+                        last_seen: m.last_seen,
+                        ignored: ignored.contains(&key),
+                        key,
+                    }
+                }),
+        );
         out.sort_by(|a, b| {
             a.name
                 .to_lowercase()
@@ -883,6 +1014,107 @@ fn shelly_cover_status(topic: &str) -> Option<(&str, u8)> {
     };
     let prefix = head.strip_suffix("/status").filter(|p| !p.is_empty())?;
     Some((prefix, id))
+}
+
+/// Préfixe et disponibilité d'un module Shelly (`<préfixe>/online`, `true`
+/// ou `false`, retenu par le broker).
+fn shelly_online<'a>(topic: &'a str, payload: &[u8]) -> Option<(&'a str, bool)> {
+    let prefix = topic.strip_suffix("/online").filter(|p| !p.is_empty())?;
+    match std::str::from_utf8(payload).ok()?.trim() {
+        "true" => Some((prefix, true)),
+        "false" => Some((prefix, false)),
+        _ => None,
+    }
+}
+
+/// Enregistre la disponibilité d'un module ; pendant un scan, un module en
+/// ligne est interrogé une fois.
+fn observe_online(inner: &mut Inner, prefix: &str, online: bool, scanning: bool, now: DateTime<Utc>) -> Vec<Probe> {
+    if !inner.modules.contains_key(prefix) && inner.modules.len() >= MAX_DEVICES {
+        return Vec::new();
+    }
+    let module = inner.modules.entry(prefix.to_string()).or_insert_with(|| ShellyModule {
+        online,
+        probed: false,
+        model: None,
+        status_ntf: None,
+        enable_control: None,
+        first_seen: now,
+        last_seen: now,
+    });
+    module.online = online;
+    module.last_seen = now;
+    if !online || !scanning || module.probed {
+        return Vec::new();
+    }
+    module.probed = true;
+    if inner.pending_rpc.len() + Rpc::ALL.len() > MAX_PENDING_RPC {
+        inner.pending_rpc.clear();
+    }
+    let topic = format!("{prefix}/rpc");
+    Rpc::ALL
+        .into_iter()
+        .map(|rpc| {
+            inner.next_rpc_id += 1;
+            let id = inner.next_rpc_id;
+            inner.pending_rpc.insert(id, (prefix.to_string(), rpc));
+            let request = serde_json::json!({ "id": id, "src": RPC_SRC, "method": rpc.method() });
+            Probe {
+                topic: topic.clone(),
+                payload: request.to_string().into_bytes(),
+            }
+        })
+        .collect()
+}
+
+/// Réponse d'un module à une requête du scan (`{"id", "result"}` ou
+/// `{"id", "error"}`, ignorée).
+fn observe_rpc_reply(inner: &mut Inner, reply: &Value, now: DateTime<Utc>) {
+    let Some((prefix, rpc)) = reply
+        .get("id")
+        .and_then(Value::as_u64)
+        .and_then(|id| inner.pending_rpc.remove(&id))
+    else {
+        return;
+    };
+    let Some(result) = reply.get("result").and_then(Value::as_object) else {
+        return;
+    };
+    match rpc {
+        Rpc::Status => {
+            for (component, status) in result {
+                if let (Some(("cover", id)), Some(status)) = (shelly_component(component), status.as_object()) {
+                    observe_cover(inner, &prefix, id, status, false, now);
+                }
+            }
+        }
+        Rpc::MqttConfig => {
+            if let Some(module) = inner.modules.get_mut(&prefix) {
+                module.status_ntf = result.get("status_ntf").and_then(Value::as_bool);
+                module.enable_control = result.get("enable_control").and_then(Value::as_bool);
+            }
+        }
+        Rpc::DeviceInfo => {
+            if let Some(module) = inner.modules.get_mut(&prefix) {
+                module.model = text(result, &["app", "model"]).map(truncate_name);
+            }
+        }
+    }
+}
+
+/// Un module est-il déjà utilisé par un équipement (capteur lié, volet,
+/// prise ou portail commandé) ?
+fn module_in_use(prefix: &str, is_bound: &impl Fn(&str) -> bool, is_controlled: &impl Fn(&str) -> bool) -> bool {
+    is_bound(&format!("{prefix}/online"))
+        || [
+            "rpc",
+            "command/cover:0",
+            "status/cover:0",
+            "command/switch:0",
+            "status/switch:0",
+        ]
+        .iter()
+        .any(|t| is_controlled(&format!("{prefix}/{t}")))
 }
 
 fn upsert_binding(
@@ -1318,6 +1550,170 @@ mod tests {
         let d = &s.snapshot(unbound, unbound)[0];
         assert_eq!(d.issues.len(), 1, "{:?}", d.issues);
         assert_eq!(d.shutter.as_ref().unwrap().state.as_deref(), Some("closed"));
+    }
+
+    fn observe_now(s: &DiscoveryService, topic: &str, payload: &str) -> Vec<Probe> {
+        s.observe(topic, payload.as_bytes(), "homeassistant", Utc::now())
+    }
+
+    /// Réponse d'un module à la requête `method` d'un scan.
+    fn reply(s: &DiscoveryService, probes: &[Probe], method: &str, body: Value) {
+        let request = probes
+            .iter()
+            .map(|p| serde_json::from_slice::<Value>(&p.payload).unwrap())
+            .find(|r| r["method"] == method)
+            .expect("requête envoyée");
+        let mut msg = serde_json::json!({ "id": request["id"], "src": "shellyplus2pm-a8032ab12345", "dst": RPC_SRC });
+        msg.as_object_mut().unwrap().extend(body.as_object().unwrap().clone());
+        observe(s, &format!("{RPC_SRC}/rpc"), &msg.to_string());
+    }
+
+    #[test]
+    fn online_shelly_modules_are_probed_during_a_scan() {
+        let s = service();
+        assert!(
+            observe_now(&s, "shellyshutter/terrasse/online", "true").is_empty(),
+            "aucune requête hors scan"
+        );
+        s.start_scan();
+        let probes = observe_now(&s, "shellyshutter/terrasse/online", "true");
+        let methods: Vec<Value> = probes
+            .iter()
+            .map(|p| {
+                assert_eq!(p.topic, "shellyshutter/terrasse/rpc");
+                let request: Value = serde_json::from_slice(&p.payload).unwrap();
+                assert_eq!(request["src"], RPC_SRC);
+                assert!(request["id"].is_u64());
+                request["method"].clone()
+            })
+            .collect();
+        assert_eq!(methods, ["Shelly.GetDeviceInfo", "MQTT.GetConfig", "Shelly.GetStatus"]);
+        assert!(
+            observe_now(&s, "shellyshutter/terrasse/online", "true").is_empty(),
+            "une seule fois par scan"
+        );
+        assert!(s.snapshot(unbound, unbound).is_empty(), "rien avant la réponse");
+
+        // Volet immobile, sans « Generic status update over MQTT » : trouvé
+        // par la réponse du module, avec son état.
+        let result = |r: Value| serde_json::json!({ "result": r });
+        reply(
+            &s,
+            &probes,
+            "Shelly.GetDeviceInfo",
+            result(
+                serde_json::json!({"name":null,"id":"shellyplus2pm-a8032ab12345","model":"SNSW-102P16EU","gen":2,"app":"Plus2PM","profile":"cover"}),
+            ),
+        );
+        reply(
+            &s,
+            &probes,
+            "MQTT.GetConfig",
+            result(
+                serde_json::json!({"enable":true,"topic_prefix":"shellyshutter/terrasse","rpc_ntf":true,"status_ntf":false,"enable_rpc":true,"enable_control":true}),
+            ),
+        );
+        reply(
+            &s,
+            &probes,
+            "Shelly.GetStatus",
+            result(serde_json::json!({
+                "sys":{"uptime":1234},
+                "input:0":{"id":0,"state":false},
+                "cover:0":{"id":0,"source":"init","state":"closed","apower":0.0,"current_pos":0,"pos_control":true}
+            })),
+        );
+        let found = s.snapshot(unbound, unbound);
+        assert_eq!(found.len(), 1, "{found:?}");
+        let d = &found[0];
+        assert_eq!(d.name, "shellyshutter terrasse");
+        assert_eq!(d.model.as_deref(), Some("Plus2PM"));
+        assert_eq!(d.manufacturer.as_deref(), Some("Shelly"));
+        let shutter = d.shutter.as_ref().expect("volet proposé");
+        assert_eq!(shutter.state.as_deref(), Some("closed"));
+        assert_eq!(shutter.position, Some(0.0));
+        assert!(shutter.capabilities.position);
+        assert_eq!(d.issues.len(), 1, "{:?}", d.issues);
+        assert!(d.issues[0].contains("Generic status update"), "{:?}", d.issues);
+
+        // Nouveau scan après correction de l'option : plus d'avertissement,
+        // même sans statut reçu pendant le scan ; commandes désactivées signalées.
+        s.start_scan();
+        let probes = observe_now(&s, "shellyshutter/terrasse/online", "true");
+        assert_eq!(probes.len(), 3);
+        reply(
+            &s,
+            &probes,
+            "MQTT.GetConfig",
+            result(serde_json::json!({"status_ntf":true,"enable_control":false})),
+        );
+        reply(
+            &s,
+            &probes,
+            "Shelly.GetStatus",
+            serde_json::json!({"error":{"code":-103,"message":"Resource unavailable"}}),
+        );
+        let d = &s.snapshot(unbound, unbound)[0];
+        assert_eq!(d.issues.len(), 1, "{:?}", d.issues);
+        assert!(d.issues[0].contains("Enable MQTT Control"), "{:?}", d.issues);
+        // Réponse déjà reçue : ignorée.
+        reply(
+            &s,
+            &probes,
+            "MQTT.GetConfig",
+            result(serde_json::json!({"status_ntf":false,"enable_control":true})),
+        );
+        assert!(s.snapshot(unbound, unbound)[0].issues[0].contains("Enable MQTT Control"));
+    }
+
+    #[test]
+    fn offline_shelly_modules_are_reported() {
+        let s = service();
+        s.start_scan();
+        assert!(
+            observe_now(&s, "shellyshutter/escalier/online", "false").is_empty(),
+            "module hors ligne jamais interrogé"
+        );
+        observe(&s, "autre/module/online", "1");
+        let found = s.snapshot(unbound, unbound);
+        assert_eq!(found.len(), 1, "{found:?}");
+        let d = &found[0];
+        assert_eq!(d.source, Source::Shelly);
+        assert_eq!(d.name, "shellyshutter escalier");
+        assert!(d.bindings.is_empty() && d.shutter.is_none());
+        assert_eq!(d.issues.len(), 1, "{:?}", d.issues);
+        assert!(d.issues[0].contains("hors ligne"), "{:?}", d.issues);
+        assert!(!d.configured);
+        assert!(s.snapshot(unbound, |t| t == "shellyshutter/escalier/command/cover:0")[0].configured);
+
+        // De retour en ligne : interrogé, plus signalé.
+        assert_eq!(observe_now(&s, "shellyshutter/escalier/online", "true").len(), 3);
+        assert!(s.snapshot(unbound, unbound).is_empty());
+
+        // Volet connu dont le module se déconnecte : l'avertissement porte sur le volet.
+        observe(
+            &s,
+            "shellyshutter/escalier/status/cover:0",
+            r#"{"id":0,"state":"open","current_pos":100,"pos_control":true}"#,
+        );
+        observe(&s, "shellyshutter/escalier/online", "false");
+        let found = s.snapshot(unbound, unbound);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].shutter.is_some());
+        assert_eq!(found[0].issues.len(), 1, "{:?}", found[0].issues);
+        assert!(found[0].issues[0].contains("hors ligne"));
+
+        // Capteur sur batterie endormi : pas d'avertissement.
+        observe(
+            &s,
+            "ShellyHTG3/bureau/status/temperature:0",
+            r#"{"id":0,"tC":19.8,"tF":67.6}"#,
+        );
+        observe(&s, "ShellyHTG3/bureau/online", "false");
+        let found = s.snapshot(unbound, unbound);
+        assert_eq!(found.len(), 2, "{found:?}");
+        let ht = found.iter().find(|d| d.name == "ShellyHTG3 bureau").unwrap();
+        assert!(ht.issues.is_empty(), "{:?}", ht.issues);
     }
 
     #[test]

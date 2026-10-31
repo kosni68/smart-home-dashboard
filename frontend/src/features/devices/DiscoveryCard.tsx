@@ -73,7 +73,7 @@ export function DiscoveryCard({ rooms }: { rooms: Room[] }) {
         {discovery.error && <FormError message={errorMessage(discovery.error)} />}
         {data && list.length === 0 && (
           <p className="text-sm text-muted">
-            Aucun nouveau capteur. Les annonces Home Assistant sont détectées en permanence ; lancez une recherche pour repérer les autres capteurs (Shelly, JSON, topics numériques). Un capteur sur batterie peut n'émettre que toutes les quelques minutes ; un volet Shelly publie son état quand il bouge : actionnez-le pendant la recherche.
+            Aucun nouveau capteur. Les annonces Home Assistant sont détectées en permanence ; lancez une recherche pour repérer les autres capteurs (Shelly, JSON, topics numériques). Un capteur sur batterie peut n'émettre que toutes les quelques minutes ; les modules Shelly Gen2/Gen3 connectés sont interrogés directement, volets immobiles compris.
           </p>
         )}
         {list.length > 0 && (

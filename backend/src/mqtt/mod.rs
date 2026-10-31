@@ -117,6 +117,10 @@ pub enum MqttControl {
     Reconfigure,
     /// Liaisons modifiées : mise à jour des abonnements.
     Resubscribe,
+    /// Scan de découverte : mise à jour des abonnements, et nouvelle
+    /// souscription à `#` s'il l'était déjà (explorateur ouvert) pour que le
+    /// broker renvoie les messages retenus.
+    Rescan,
 }
 
 #[derive(Clone)]
@@ -158,6 +162,10 @@ impl MqttHandle {
 
     pub fn request_resubscribe(&self) {
         let _ = self.control.try_send(MqttControl::Resubscribe);
+    }
+
+    pub fn request_rescan(&self) {
+        let _ = self.control.try_send(MqttControl::Rescan);
     }
 
     pub fn is_connected(&self) -> bool {
@@ -423,6 +431,18 @@ async fn run_connection(
                         sync_subscriptions(state, &client, &mut subscribed).await;
                     }
                 }
+                Some(MqttControl::Rescan) => {
+                    if connected {
+                        let replay = subscribed.contains("#");
+                        sync_subscriptions(state, &client, &mut subscribed).await;
+                        if replay && subscribed.contains("#") {
+                            let replayed = client.subscribe("#", QoS::AtLeastOnce).await;
+                            if let Err(e) = replayed {
+                                tracing::warn!(erreur = %e, "nouvelle souscription à # impossible");
+                            }
+                        }
+                    }
+                }
             },
             event = eventloop.poll() => match event {
                 Ok(Event::Incoming(Packet::ConnAck(_))) => {
@@ -507,7 +527,7 @@ async fn run_connection(
                         ctrl = control.recv() => match ctrl {
                             None => break Outcome::Shutdown,
                             Some(MqttControl::Reconfigure) => break Outcome::Reconfigure,
-                            Some(MqttControl::Resubscribe) => {}
+                            Some(MqttControl::Resubscribe | MqttControl::Rescan) => {}
                         },
                     }
                     handle.update(|s| {
