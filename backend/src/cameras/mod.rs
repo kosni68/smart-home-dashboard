@@ -8,6 +8,7 @@ pub mod detection;
 pub mod mediamtx;
 pub mod motion;
 pub mod onvif;
+pub mod playback;
 pub mod probe;
 pub mod recording;
 pub mod timeline;
@@ -529,6 +530,8 @@ pub struct CameraService {
     sync_requested: Notify,
     /// Enregistrements en cours, par caméra.
     recordings: Mutex<HashMap<Uuid, ActiveRecording>>,
+    /// Vidéos des enregistrements terminés, servies avec avance rapide.
+    videos: playback::VideoCache,
     /// Détection ONVIF, par caméra écoutée.
     activity: RwLock<HashMap<Uuid, CameraActivity>>,
     detection_reload: Notify,
@@ -551,6 +554,7 @@ impl CameraService {
             gateway: RwLock::new(gateway),
             sync_requested: Notify::new(),
             recordings: Mutex::new(HashMap::new()),
+            videos: playback::VideoCache::new(std::env::temp_dir().join("smart-home-videos")),
             activity: RwLock::new(HashMap::new()),
             detection_reload: Notify::new(),
             last_snapshot: Mutex::new(HashMap::new()),

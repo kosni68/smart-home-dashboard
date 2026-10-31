@@ -1,11 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Circle, Download, Play, Square, X } from 'lucide-react';
+import { Circle, Download, Play, Square, Trash2, X } from 'lucide-react';
 import { useState } from 'react';
 import { errorMessage } from '@/api/client';
 import { api, keys } from '@/api/endpoints';
 import { EmptyState, ErrorState, LoadingState } from '@/components/states';
 import { Badge, type Tone } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { ConfirmDialog } from '@/components/ui/dialog';
 import { useAuth } from '@/hooks/useAuth';
 import { useNow } from '@/hooks/useNow';
 import { useToast } from '@/hooks/useToast';
@@ -73,11 +74,26 @@ export function RecordButton({ camera, enabled }: { camera: CameraView; enabled:
 }
 
 export function RecordingsList({ cameras }: { cameras: CameraView[] }) {
+  const qc = useQueryClient();
+  const { isAdmin } = useAuth();
+  const { push } = useToast();
   const [cameraId, setCameraId] = useState<string | null>(null);
   const [offset, setOffset] = useState(0);
   const [playing, setPlaying] = useState<RecordingRow | null>(null);
+  const [deleting, setDeleting] = useState<RecordingRow | null>(null);
   const list = useQuery({ queryKey: [...keys.recordings(cameraId), offset], queryFn: () => api.recordings(cameraId, 10, offset) });
   const name = (id: string | null) => cameras.find((c) => c.id === id)?.name ?? 'Caméra supprimée';
+  const remove = useMutation({
+    mutationFn: (r: RecordingRow) => api.deleteRecording(r.id),
+    onSuccess: (_, r) => {
+      setDeleting(null);
+      if (playing?.id === r.id) setPlaying(null);
+      push({ title: 'Enregistrement supprimé', message: `${name(r.camera_id)} · ${formatDateTime(r.started_at)}`, tone: 'success' });
+      void qc.invalidateQueries({ queryKey: keys.recordingsAll });
+      void qc.invalidateQueries({ queryKey: keys.cameraTimelineAll });
+    },
+    onError: (e) => push({ title: 'Suppression impossible', message: errorMessage(e), tone: 'error' }),
+  });
 
   return (
     <div className="flex flex-col gap-3">
@@ -123,6 +139,7 @@ export function RecordingsList({ cameras }: { cameras: CameraView[] }) {
           {list.data.items.map((r) => {
             const status = statusLabels[r.status];
             const playable = r.status === 'completed';
+            const deletable = isAdmin && r.status !== 'recording';
             return (
               <li key={r.id} className="flex flex-col gap-2 px-3 py-2.5 sm:flex-row sm:items-center">
                 <div className="min-w-0 flex-1">
@@ -137,18 +154,27 @@ export function RecordingsList({ cameras }: { cameras: CameraView[] }) {
                     {r.error && ` — ${r.error}`}
                   </p>
                 </div>
-                {playable && (
+                {(playable || deletable) && (
                   <div className="flex gap-1">
-                    <Button size="sm" variant="ghost" onClick={() => setPlaying(r)}>
-                      <Play className="size-4" aria-hidden /> Lire
-                    </Button>
-                    <a
-                      href={api.recordingVideoUrl(r.id)}
-                      download={`enregistrement-${r.started_at.slice(0, 19).replace(/[:T]/g, '-')}.mp4`}
-                      className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-sm text-ink-2 hover:bg-surface-2 hover:text-ink"
-                    >
-                      <Download className="size-4" aria-hidden /> Télécharger
-                    </a>
+                    {playable && (
+                      <>
+                        <Button size="sm" variant="ghost" onClick={() => setPlaying(r)}>
+                          <Play className="size-4" aria-hidden /> Lire
+                        </Button>
+                        <a
+                          href={api.recordingVideoUrl(r.id)}
+                          download={`enregistrement-${r.started_at.slice(0, 19).replace(/[:T]/g, '-')}.mp4`}
+                          className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-sm text-ink-2 hover:bg-surface-2 hover:text-ink"
+                        >
+                          <Download className="size-4" aria-hidden /> Télécharger
+                        </a>
+                      </>
+                    )}
+                    {deletable && (
+                      <Button size="sm" variant="ghost" onClick={() => setDeleting(r)} aria-label={`Supprimer l'enregistrement de ${name(r.camera_id)} du ${formatDateTime(r.started_at)}`}>
+                        <Trash2 className="size-4" aria-hidden />
+                      </Button>
+                    )}
                   </div>
                 )}
               </li>
@@ -166,6 +192,15 @@ export function RecordingsList({ cameras }: { cameras: CameraView[] }) {
           </Button>
         </div>
       )}
+      <ConfirmDialog
+        open={deleting !== null}
+        onOpenChange={(o) => !o && setDeleting(null)}
+        title="Supprimer cet enregistrement ?"
+        description={deleting && `${name(deleting.camera_id)} · ${formatDateTime(deleting.started_at)} — la vidéo sera effacée définitivement.`}
+        confirmLabel="Supprimer"
+        loading={remove.isPending}
+        onConfirm={() => deleting && remove.mutate(deleting)}
+      />
     </div>
   );
 }

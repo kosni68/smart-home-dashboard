@@ -2,13 +2,15 @@ use std::collections::BTreeSet;
 
 use axum::{
     Json,
-    extract::State,
+    extract::{Request, State},
     http::{StatusCode, header},
     response::{IntoResponse, Redirect, Response},
 };
 use chrono::{DateTime, Duration, NaiveDate, NaiveTime, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tower::ServiceExt;
+use tower_http::services::ServeFile;
 use uuid::Uuid;
 
 use crate::{
@@ -16,7 +18,7 @@ use crate::{
     auth::{Admin, Authenticated, Viewer},
     cameras::{
         self, CameraView, GatewayStatus,
-        recording::{self, RecordingRow},
+        recording::{self, RecordingRow, Video},
         timeline::{self, Timeline},
     },
     comfort::{self, ComfortReport, insights::ComfortInsights},
@@ -218,13 +220,21 @@ pub async fn recordings(
     ))
 }
 
-/// Vidéo d'un enregistrement : redirection vers le serveur de relecture.
+/// Vidéo MP4 d'un enregistrement : fichier avec requêtes partielles (avance
+/// rapide) s'il est terminé, sinon redirection vers le serveur de relecture.
 pub async fn recording_video(
     State(state): State<AppState>,
     Viewer(_): Viewer,
     ApiPath(id): ApiPath<Uuid>,
-) -> AppResult<Redirect> {
-    Ok(Redirect::temporary(&recording::playback_location(&state, id).await?))
+    request: Request,
+) -> AppResult<Response> {
+    Ok(match recording::video(&state, id).await? {
+        Video::File(file) => {
+            let Ok(response) = ServeFile::new(file).oneshot(request).await;
+            response.into_response()
+        }
+        Video::Redirect(url) => Redirect::temporary(&url).into_response(),
+    })
 }
 
 #[derive(Debug, Deserialize)]

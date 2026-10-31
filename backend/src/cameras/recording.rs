@@ -13,9 +13,10 @@
 //!
 //! La relecture part d'un instant réellement enregistré ([`playback_window`]) :
 //! le premier morceau peut commencer après le début théorique (connexion à la
-//! caméra, tampon pas encore plein).
+//! caméra, tampon pas encore plein). Un enregistrement terminé est servi
+//! depuis le cache local, qui permet l'avance rapide ([`super::playback`]).
 
-use std::{collections::HashSet, time::Duration};
+use std::{collections::HashSet, path::PathBuf, time::Duration};
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
@@ -26,7 +27,7 @@ use uuid::Uuid;
 
 use super::{
     get_camera,
-    mediamtx::{PRE_HOOK_MARGIN_SECONDS, PRE_SEGMENT_SECONDS, RecordedSpan, recording_path},
+    mediamtx::{MediaMtxClient, PRE_HOOK_MARGIN_SECONDS, PRE_SEGMENT_SECONDS, RecordedSpan, recording_path},
 };
 use crate::{
     error::{AppError, AppResult},
@@ -311,28 +312,41 @@ pub async fn between(
 pub fn playback_window(row: &RecordingRow, spans: &[RecordedSpan]) -> Option<(DateTime<Utc>, f64)> {
     let margin = chrono::Duration::seconds(PLAYBACK_MARGIN_SECONDS);
     let end = row.stopped_at.unwrap_or(row.ends_at);
-    let first = spans.iter().find(|s| {
-        let span_end = s.start + chrono::Duration::milliseconds((s.duration * 1000.0).round() as i64);
-        span_end > row.started_at && s.start < end
-    })?;
+    let first = spans.iter().find(|s| s.overlaps(row.started_at, end))?;
     let start = first.start.max(row.started_at - margin);
     let duration = (end + margin - start).num_milliseconds() as f64 / 1000.0;
     Some((start, duration))
 }
 
-/// Adresse de relecture (MP4) d'un enregistrement, relayée par nginx après
-/// contrôle de session.
-pub async fn playback_location(app: &AppState, id: Uuid) -> AppResult<String> {
-    let row: RecordingRow = sqlx::query_as(&format!("SELECT {COLUMNS} FROM recordings WHERE id = $1"))
+/// Vidéo d'un enregistrement.
+pub enum Video {
+    /// Enregistrement terminé : fichier du cache local, avance rapide possible.
+    File(PathBuf),
+    /// Enregistrement en cours : relecture directe par la passerelle (relayée
+    /// par nginx après contrôle de session), sans avance rapide.
+    Redirect(String),
+}
+
+async fn get(db: &PgPool, id: Uuid) -> AppResult<RecordingRow> {
+    sqlx::query_as(&format!("SELECT {COLUMNS} FROM recordings WHERE id = $1"))
         .bind(id)
-        .fetch_optional(&app.db)
+        .fetch_optional(db)
         .await?
-        .ok_or_else(|| AppError::not_found("enregistrement"))?;
-    let client = app
-        .cameras
-        .client
-        .as_ref()
-        .ok_or_else(|| AppError::Unavailable("passerelle vidéo désactivée".into()))?;
+        .ok_or_else(|| AppError::not_found("enregistrement"))
+}
+
+pub async fn video(app: &AppState, id: Uuid) -> AppResult<Video> {
+    let row = get(&app.db, id).await?;
+    let finished = row.status != "recording";
+    let cached = if finished {
+        app.cameras.videos.cached(id).await
+    } else {
+        None
+    };
+    if let Some(file) = cached {
+        return Ok(Video::File(file));
+    }
+    let client = gateway(app)?;
     let margin = chrono::Duration::seconds(PLAYBACK_MARGIN_SECONDS);
     let spans = client
         .recorded_spans(
@@ -344,13 +358,91 @@ pub async fn playback_location(app: &AppState, id: Uuid) -> AppResult<String> {
         .map_err(AppError::Unavailable)?;
     let (start, duration) = playback_window(&row, &spans)
         .ok_or_else(|| AppError::NotFound("aucune vidéo pour cet enregistrement".into()))?;
+    if finished {
+        let file = app
+            .cameras
+            .videos
+            .fetch(client, &row.path_name, id, start, duration)
+            .await
+            .map_err(AppError::Unavailable)?;
+        return Ok(Video::File(file));
+    }
     let query = url::form_urlencoded::Serializer::new(String::new())
         .append_pair("path", &row.path_name)
         .append_pair("start", &start.to_rfc3339_opts(SecondsFormat::Micros, true))
         .append_pair("duration", &format!("{duration:.3}"))
         .append_pair("format", "mp4")
         .finish();
-    Ok(format!("/media/playback/get?{query}"))
+    Ok(Video::Redirect(format!("/media/playback/get?{query}")))
+}
+
+fn gateway(app: &AppState) -> AppResult<&MediaMtxClient> {
+    app.cameras
+        .client
+        .as_ref()
+        .ok_or_else(|| AppError::Unavailable("passerelle vidéo désactivée".into()))
+}
+
+/// Supprime un enregistrement terminé, puis ses morceaux vidéo que plus aucun
+/// enregistrement ne recouvre. La ligne est effacée d'abord : avec
+/// pré-enregistrement, le crochet de fin de morceau relierait de nouveau un
+/// morceau du tampon tant qu'elle existe ([`keeps_segment`]).
+pub async fn delete(app: &AppState, id: Uuid) -> AppResult<RecordingRow> {
+    let deleted: Option<RecordingRow> = sqlx::query_as(&format!(
+        "DELETE FROM recordings WHERE id = $1 AND status <> 'recording' RETURNING {COLUMNS}"
+    ))
+    .bind(id)
+    .fetch_optional(&app.db)
+    .await?;
+    let Some(row) = deleted else {
+        get(&app.db, id).await?;
+        return Err(AppError::Conflict(
+            "enregistrement en cours : arrêtez-le et attendez la fin de sa vérification".into(),
+        ));
+    };
+    app.cameras.videos.remove(id).await;
+    let cleanup = match &app.cameras.client {
+        Some(client) => delete_segments(&app.db, client, &row).await,
+        None => Ok(()),
+    };
+    if let Err(e) = cleanup {
+        let mut event = NewEvent::new(
+            Category::Camera,
+            Severity::Warning,
+            "recording",
+            format!("Vidéo d'un enregistrement supprimé non effacée ({e}) : elle le sera à la fin de sa conservation"),
+        );
+        if let Some(camera_id) = row.camera_id {
+            event = event.camera(camera_id);
+        }
+        app.events.emit(event);
+    }
+    app.hub.publish(
+        "recording",
+        &json!({ "action": "deleted", "id": row.id, "camera_id": row.camera_id }),
+    );
+    Ok(row)
+}
+
+/// Efface les morceaux de la période d'un enregistrement (déjà supprimé en
+/// base) qu'aucun autre enregistrement ne recouvre.
+async fn delete_segments(db: &PgPool, client: &MediaMtxClient, row: &RecordingRow) -> Result<(), String> {
+    let end = row.stopped_at.unwrap_or(row.ends_at);
+    let mut deleted = 0;
+    for segment in client.recording_segments(&row.path_name).await? {
+        if !segment.overlaps(row.started_at, end) {
+            continue;
+        }
+        let shared = keeps_segment(db, &row.path_name, segment.end(), segment.duration)
+            .await
+            .map_err(|e| describe_db_error(&e))?;
+        if !shared {
+            client.delete_segment(&row.path_name, segment.start).await?;
+            deleted += 1;
+        }
+    }
+    tracing::debug!(enregistrement = %row.id, morceaux = deleted, "vidéo effacée");
+    Ok(())
 }
 
 /// Vérifie la présence de vidéo puis clôt l'enregistrement en base.
@@ -412,6 +504,7 @@ async fn finalize(app: AppState, camera_id: Uuid, active: ActiveRecording, stopp
 
 /// Arrête les enregistrements arrivés à échéance ; applique la rétention.
 pub async fn run_recording_watch(app: AppState, shutdown: CancellationToken) {
+    app.cameras.videos.clear().await;
     // Enregistrements interrompus par un redémarrage du backend.
     if let Err(e) = sqlx::query(
         "UPDATE recordings SET status = 'interrupted', stopped_at = COALESCE(stopped_at, now()),
