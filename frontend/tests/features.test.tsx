@@ -183,7 +183,8 @@ describe('vue d’ensemble personnalisable', () => {
     const backward = ids(moveWidget(defaultOverviewLayout, 'events', 'stat-outdoor'));
     expect(backward.slice(0, 2)).toEqual(['events', 'stat-outdoor']);
     expect(moveWidget(defaultOverviewLayout, 'events', 'events')).toBe(defaultOverviewLayout);
-    expect(stepSize('quarter', -1)).toBe('quarter');
+    expect(stepSize('quarter', -1)).toBe('sixth');
+    expect(stepSize('sixth', -1)).toBe('sixth');
     expect(stepSize('third', 1)).toBe('half');
     expect(stepSize('full', 1)).toBe('full');
   });

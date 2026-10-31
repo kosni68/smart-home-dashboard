@@ -34,7 +34,7 @@ export function SwitchesPage() {
           L'envoi de commandes est désactivé (Configuration › Sécurité). Les états restent consultables.
         </p>
       )}
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3 3xl:grid-cols-4 4xl:grid-cols-6">
         {switches.data?.map((sw) => (
           <SwitchCard key={sw.id} sw={sw} roomName={rooms.data?.find((r) => r.id === sw.room_id)?.name} commandsEnabled={commandsEnabled} power={powerOf(sw.id)} />
         ))}

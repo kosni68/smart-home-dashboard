@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Blinds, Gauge, ImagePlus, Power, Thermometer, Video, X, type LucideIcon } from 'lucide-react';
-import { useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
+import { useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react';
 import { errorMessage } from '@/api/client';
 import { api, keys } from '@/api/endpoints';
 import { cameraStatus } from '@/components/status';
@@ -186,6 +186,8 @@ export function PlanCanvas({
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const [dragging, setDragging] = useState<number | null>(null);
+  // Rapport largeur / hauteur de l'image, connu une fois chargée.
+  const [ratio, setRatio] = useState<number | null>(null);
   const [camera, setCamera] = useState<CameraView | null>(null);
   // Identifiant seul : la fenêtre suit l'état en direct du volet.
   const [shutterId, setShutterId] = useState<string | null>(null);
@@ -217,9 +219,23 @@ export function PlanCanvas({
   };
 
   return (
-    <div ref={ref} className="relative w-full select-none overflow-hidden rounded-xl border border-line bg-surface-2">
+    // Sur très grand écran, largeur bornée pour que le plan tienne dans la hauteur de la fenêtre.
+    <div
+      ref={ref}
+      className="relative w-full select-none overflow-hidden rounded-xl border border-line bg-surface-2 2xl:mx-auto 2xl:max-w-[calc((100dvh-12rem)*var(--plan-ratio))]"
+      style={ratio ? ({ '--plan-ratio': ratio } as CSSProperties) : undefined}
+    >
       {plan.image_type ? (
-        <img src={api.floorPlanImageUrl(plan)} alt={`Plan « ${plan.name} »`} className="block w-full" draggable={false} />
+        <img
+          src={api.floorPlanImageUrl(plan)}
+          alt={`Plan « ${plan.name} »`}
+          className="block w-full"
+          draggable={false}
+          onLoad={(e) => {
+            const img = e.currentTarget;
+            if (img.naturalWidth > 0 && img.naturalHeight > 0) setRatio(img.naturalWidth / img.naturalHeight);
+          }}
+        />
       ) : (
         <div className="grid aspect-video place-items-center p-6 text-center text-sm text-muted">
           <span className="flex flex-col items-center gap-2">
