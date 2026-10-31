@@ -5,12 +5,13 @@ import { AdviceContent } from '@/features/comfort/VentilationAdvice';
 import { api } from '@/api/endpoints';
 import { recordingDuration } from '@/features/cameras/Recordings';
 import { isWithin, loadKioskPrefs, saveKioskPrefs, defaultKioskPrefs } from '@/features/kiosk/kiosk';
-import { defaultOverviewLayout, loadOverviewLayout, moveWidget, stepSize, type OverviewLayout } from '@/features/overview/layout';
+import { defaultKioskLayout, defaultOverviewLayout, loadKioskLayout, loadOverviewLayout, moveWidget, stepRows, stepSize, type OverviewLayout } from '@/features/overview/layout';
 import { mergeSeries } from '@/features/sensors/HistoryChart';
 import { SensorCard } from '@/features/sensors/SensorCard';
 import { formatEuro } from '@/lib/format';
 import { AlertsPage } from '@/pages/AlertsPage';
 import { EnergyPage } from '@/pages/EnergyPage';
+import { KioskPage } from '@/pages/KioskPage';
 import { OverviewPage } from '@/pages/OverviewPage';
 import { SettingsPage } from '@/pages/SettingsPage';
 import type { ComfortReport, EnergySummary, HistoryResponse, KindInfo, Overview } from '@/types/api';
@@ -158,14 +159,20 @@ describe('vue d’ensemble personnalisable', () => {
           { id: 'events', size: 'half', hidden: true },
           { id: 'inconnu', size: 'full', hidden: false },
           { id: 'events', size: 'full', hidden: false },
-          { id: 'cameras', size: 'géante', hidden: 'non' },
+          { id: 'cameras', size: 'géante', rows: 9, hidden: 'non' },
+          { id: 'plan', size: 'five-sixths', rows: 3, hidden: false },
+          // Bloc du kiosque : inconnu de la vue d'ensemble.
+          { id: 'house-mode', size: 'third', rows: 1, hidden: false },
         ],
       }),
     );
     const layout = loadOverviewLayout();
     expect(layout).toHaveLength(defaultOverviewLayout.length);
-    expect(layout.find((w) => w.id === 'events')).toEqual({ id: 'events', size: 'half', hidden: true });
-    expect(layout.find((w) => w.id === 'cameras')).toEqual({ id: 'cameras', size: 'two-thirds', hidden: false });
+    // Disposition d'une version antérieure, sans hauteur : une ligne.
+    expect(layout.find((w) => w.id === 'events')).toEqual({ id: 'events', size: 'half', rows: 1, hidden: true });
+    expect(layout.find((w) => w.id === 'cameras')).toEqual({ id: 'cameras', size: 'two-thirds', rows: 1, hidden: false });
+    expect(layout.find((w) => w.id === 'plan')).toEqual({ id: 'plan', size: 'five-sixths', rows: 3, hidden: false });
+    expect(ids(layout)).not.toContain('house-mode');
     expect(ids(layout).indexOf('events')).toBeLessThan(ids(layout).indexOf('cameras'));
     // Un bloc absent reprend sa place après son prédécesseur par défaut.
     expect(ids(layout)[0]).toBe('stat-outdoor');
@@ -186,7 +193,12 @@ describe('vue d’ensemble personnalisable', () => {
     expect(stepSize('quarter', -1)).toBe('sixth');
     expect(stepSize('sixth', -1)).toBe('sixth');
     expect(stepSize('third', 1)).toBe('half');
+    expect(stepSize('two-thirds', 1)).toBe('three-quarters');
+    expect(stepSize('five-sixths', 1)).toBe('full');
     expect(stepSize('full', 1)).toBe('full');
+    expect(stepRows(1, -1)).toBe(1);
+    expect(stepRows(1, 1)).toBe(2);
+    expect(stepRows(4, 1)).toBe(4);
   });
 
   it('masque, élargit et réinitialise les blocs depuis la page', async () => {
@@ -213,10 +225,12 @@ describe('vue d’ensemble personnalisable', () => {
 
     await userEvent.click(screen.getByRole('button', { name: 'Masquer le bloc « Énergie »' }));
     await userEvent.click(screen.getByRole('button', { name: 'Élargir le bloc « Système »' }));
+    expect(screen.getByRole('button', { name: 'Réduire la hauteur du bloc « Système »' })).toBeDisabled();
+    await userEvent.click(screen.getByRole('button', { name: 'Augmenter la hauteur du bloc « Système »' }));
     const tray = screen.getByRole('region', { name: 'Blocs masqués' });
     expect(within(tray).getByRole('button', { name: 'Afficher le bloc « Énergie »' })).toBeInTheDocument();
     expect(loadOverviewLayout().find((w) => w.id === 'energy')?.hidden).toBe(true);
-    expect(loadOverviewLayout().find((w) => w.id === 'system')?.size).toBe('half');
+    expect(loadOverviewLayout().find((w) => w.id === 'system')).toMatchObject({ size: 'half', rows: 2 });
 
     await userEvent.click(screen.getByRole('button', { name: 'Terminer' }));
     expect(screen.queryByRole('heading', { name: 'Énergie' })).not.toBeInTheDocument();
@@ -228,6 +242,54 @@ describe('vue d’ensemble personnalisable', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Terminer' }));
     expect(screen.getByRole('heading', { name: 'Énergie' })).toBeInTheDocument();
     expect(loadOverviewLayout()).toEqual(defaultOverviewLayout);
+  });
+});
+
+describe('kiosque personnalisable', () => {
+  const overview = {
+    server_time: new Date().toISOString(),
+    sensors: [sensor()],
+    mqtt: { state: 'connected', last_message_at: null },
+    cameras: [],
+    weather: { enabled: false, configured: false, location_name: null, refresh_minutes: 15, snapshot: null, status: { last_attempt_at: null, last_error: null, last_error_at: null }, stale: false },
+    energy_configured: false,
+    active_alerts: [],
+    active_alert_count: 0,
+    recent_events: [],
+    gateway: { enabled: false, reachable: false, version: null, last_check_at: null, last_error: null, last_sync_at: null, managed_paths: 0 },
+  } as unknown as Overview;
+
+  it('propose les blocs de la vue d’ensemble, masqués, dans une disposition distincte', () => {
+    expect(loadKioskLayout()).toEqual(defaultKioskLayout);
+    const visible = defaultKioskLayout.filter((w) => !w.hidden).map((w) => w.id);
+    expect(visible).toEqual(['kiosk-rooms', 'house-mode', 'ventilation', 'kiosk-camera']);
+    expect(defaultKioskLayout.find((w) => w.id === 'kiosk-rooms')?.rows).toBe(2);
+    expect(defaultKioskLayout.find((w) => w.id === 'plan')?.hidden).toBe(true);
+    // Chaque bloc de la vue d'ensemble y figure une seule fois.
+    expect(new Set(defaultKioskLayout.map((w) => w.id)).size).toBe(defaultKioskLayout.length);
+    expect(defaultOverviewLayout.every((w) => defaultKioskLayout.some((k) => k.id === w.id))).toBe(true);
+  });
+
+  it('masque et affiche des blocs du kiosque sans toucher à la vue d’ensemble', async () => {
+    localStorage.setItem('shd-kiosk', JSON.stringify({ nightEnabled: false }));
+    mockFetch({ '/overview': overview, '/settings': { meta: {} }, '/measurements/extremes': { items: [] } });
+    renderWithProviders(<KioskPage />, { role: 'viewer' });
+    expect(await screen.findByRole('heading', { name: 'Mode de la maison' })).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: 'Températures' })).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Système' })).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Personnaliser la disposition' }));
+    expect(screen.getByRole('button', { name: /disposition par défaut/i })).toBeDisabled();
+    // Sans caméra choisie, le bloc explique où la sélectionner.
+    expect(screen.getByText(/sélectionnez-la dans les réglages du kiosque/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Masquer le bloc « Mode de la maison »' }));
+    await userEvent.click(within(screen.getByRole('region', { name: 'Blocs masqués' })).getByRole('button', { name: 'Afficher le bloc « Système »' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Terminer' }));
+
+    expect(screen.queryByRole('heading', { name: 'Mode de la maison' })).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Système' })).toBeInTheDocument();
+    expect(loadKioskLayout().find((w) => w.id === 'system')?.hidden).toBe(false);
+    expect(localStorage.getItem('shd-overview-layout')).toBeNull();
   });
 });
 

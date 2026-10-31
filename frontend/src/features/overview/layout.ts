@@ -1,4 +1,7 @@
-/** Disposition de la vue d'ensemble, propre à chaque appareil : ordre, largeur et visibilité des blocs. */
+/**
+ * Dispositions en blocs (vue d'ensemble, mode kiosque), propres à chaque appareil :
+ * ordre, largeur, hauteur et visibilité des blocs.
+ */
 
 export const widgetTitles = {
   'stat-outdoor': 'Indicateur extérieur',
@@ -19,13 +22,19 @@ export const widgetTitles = {
   switches: 'Prises et interrupteurs',
   gates: 'Garage et portail',
   events: 'Derniers événements',
+  // Blocs propres au mode kiosque.
+  'kiosk-rooms': 'Températures en grand',
+  'house-mode': 'Mode de la maison',
+  'kiosk-camera': 'Caméra en direct',
 } as const;
 
 export type WidgetId = keyof typeof widgetTitles;
 
+export type KioskWidgetId = 'kiosk-rooms' | 'house-mode' | 'kiosk-camera';
+
 /**
  * Largeurs proposées, de la plus étroite à la plus large (sur grand écran ; tout passe en pleine largeur sur mobile).
- * Un sixième n'est appliqué qu'à partir de 2xl et vaut un quart en dessous.
+ * Un sixième et cinq sixièmes ne s'appliquent qu'à partir de 2xl ; en dessous, ils valent un quart et trois quarts.
  */
 export const widgetSizes = [
   { id: 'sixth', label: '1/6', name: 'un sixième' },
@@ -33,95 +42,127 @@ export const widgetSizes = [
   { id: 'third', label: '1/3', name: 'un tiers' },
   { id: 'half', label: '1/2', name: 'la moitié' },
   { id: 'two-thirds', label: '2/3', name: 'deux tiers' },
+  { id: 'three-quarters', label: '3/4', name: 'trois quarts' },
+  { id: 'five-sixths', label: '5/6', name: 'cinq sixièmes' },
   { id: 'full', label: '1/1', name: 'toute la largeur' },
 ] as const;
 
 export type WidgetSize = (typeof widgetSizes)[number]['id'];
 
+/** Hauteur en lignes de la grille (sur grand écran) : un bloc haut laisse s'empiler les blocs voisins à côté de lui. */
+export const widgetRows = [1, 2, 3, 4] as const;
+
+export type WidgetRows = (typeof widgetRows)[number];
+
 export interface WidgetLayout {
   id: WidgetId;
   size: WidgetSize;
+  rows: WidgetRows;
   hidden: boolean;
 }
 
 /** Blocs dans l'ordre d'affichage, masqués compris (ils retrouvent leur place quand on les réaffiche). */
 export type OverviewLayout = WidgetLayout[];
 
+const block = (id: WidgetId, size: WidgetSize, { rows = 1, hidden = false }: { rows?: WidgetRows; hidden?: boolean } = {}): WidgetLayout => ({ id, size, rows, hidden });
+
 export const defaultOverviewLayout: OverviewLayout = [
-  { id: 'stat-outdoor', size: 'quarter', hidden: false },
-  { id: 'stat-weather', size: 'quarter', hidden: false },
-  { id: 'stat-sensors', size: 'quarter', hidden: false },
-  { id: 'stat-alerts', size: 'quarter', hidden: false },
-  { id: 'temperatures', size: 'full', hidden: false },
-  { id: 'plan', size: 'full', hidden: false },
-  { id: 'ventilation', size: 'full', hidden: false },
-  { id: 'comfort', size: 'full', hidden: false },
-  { id: 'cameras', size: 'two-thirds', hidden: false },
-  { id: 'alerts', size: 'third', hidden: false },
-  { id: 'system', size: 'third', hidden: false },
-  { id: 'weather', size: 'third', hidden: false },
-  { id: 'pollen', size: 'third', hidden: false },
-  { id: 'energy', size: 'third', hidden: false },
-  { id: 'shutters', size: 'third', hidden: false },
-  { id: 'switches', size: 'third', hidden: false },
-  { id: 'gates', size: 'third', hidden: false },
-  { id: 'events', size: 'full', hidden: false },
+  block('stat-outdoor', 'quarter'),
+  block('stat-weather', 'quarter'),
+  block('stat-sensors', 'quarter'),
+  block('stat-alerts', 'quarter'),
+  block('temperatures', 'full'),
+  block('plan', 'full'),
+  block('ventilation', 'full'),
+  block('comfort', 'full'),
+  block('cameras', 'two-thirds'),
+  block('alerts', 'third'),
+  block('system', 'third'),
+  block('weather', 'third'),
+  block('pollen', 'third'),
+  block('energy', 'third'),
+  block('shutters', 'third'),
+  block('switches', 'third'),
+  block('gates', 'third'),
+  block('events', 'full'),
 ];
 
-const STORAGE_KEY = 'shd-overview-layout';
-const VERSION = 1;
+/** Kiosque : les blocs de la vue d'ensemble sont proposés masqués, à afficher depuis la personnalisation. */
+export const defaultKioskLayout: OverviewLayout = [
+  block('kiosk-rooms', 'two-thirds', { rows: 2 }),
+  block('house-mode', 'third'),
+  block('ventilation', 'third'),
+  block('kiosk-camera', 'full'),
+  ...defaultOverviewLayout.filter((w) => w.id !== 'ventilation').map((w) => ({ ...w, hidden: true })),
+];
 
-function isWidgetId(v: unknown): v is WidgetId {
-  return typeof v === 'string' && Object.hasOwn(widgetTitles, v);
-}
+const VERSION = 1;
 
 function isWidgetSize(v: unknown): v is WidgetSize {
   return widgetSizes.some((s) => s.id === v);
 }
 
+function isWidgetRows(v: unknown): v is WidgetRows {
+  return widgetRows.some((r) => r === v);
+}
+
 /**
- * Valide une disposition enregistrée : entrées inconnues ou en double ignorées,
- * valeurs invalides remplacées par celles par défaut, et blocs absents (ajoutés
- * par une version plus récente) insérés après leur prédécesseur par défaut.
+ * Valide une disposition enregistrée par rapport aux blocs de `defaults` : entrées
+ * inconnues ou en double ignorées, valeurs invalides ou absentes remplacées par celles
+ * par défaut, et blocs absents (ajoutés par une version plus récente) insérés après
+ * leur prédécesseur par défaut.
  */
-export function normalizeLayout(raw: unknown): OverviewLayout {
+export function normalizeLayout(raw: unknown, defaults: OverviewLayout = defaultOverviewLayout): OverviewLayout {
   const items = Array.isArray(raw) ? raw : [];
-  const defaults = new Map(defaultOverviewLayout.map((w) => [w.id, w]));
+  const byId = new Map(defaults.map((w) => [w.id as string, w]));
   const result: OverviewLayout = [];
   for (const item of items) {
     if (typeof item !== 'object' || item === null) continue;
-    const { id, size, hidden } = item as Record<string, unknown>;
-    if (!isWidgetId(id) || result.some((w) => w.id === id)) continue;
-    const fallback = defaults.get(id)!;
-    result.push({ id, size: isWidgetSize(size) ? size : fallback.size, hidden: typeof hidden === 'boolean' ? hidden : fallback.hidden });
+    const { id, size, rows, hidden } = item as Record<string, unknown>;
+    const fallback = typeof id === 'string' ? byId.get(id) : undefined;
+    if (!fallback || result.some((w) => w.id === fallback.id)) continue;
+    result.push({
+      id: fallback.id,
+      size: isWidgetSize(size) ? size : fallback.size,
+      rows: isWidgetRows(rows) ? rows : fallback.rows,
+      hidden: typeof hidden === 'boolean' ? hidden : fallback.hidden,
+    });
   }
-  defaultOverviewLayout.forEach((w, i) => {
+  defaults.forEach((w, i) => {
     if (result.some((r) => r.id === w.id)) return;
-    const previous = defaultOverviewLayout[i - 1];
+    const previous = defaults[i - 1];
     const at = previous ? result.findIndex((r) => r.id === previous.id) + 1 : 0;
     result.splice(at, 0, { ...w });
   });
   return result;
 }
 
-export function loadOverviewLayout(): OverviewLayout {
+function loadLayout(key: string, defaults: OverviewLayout): OverviewLayout {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return defaultOverviewLayout;
+    const raw = localStorage.getItem(key);
+    if (!raw) return defaults;
     const parsed = JSON.parse(raw) as { version?: unknown; widgets?: unknown };
-    return parsed.version === VERSION ? normalizeLayout(parsed.widgets) : defaultOverviewLayout;
+    return parsed.version === VERSION ? normalizeLayout(parsed.widgets, defaults) : defaults;
   } catch {
-    return defaultOverviewLayout;
+    return defaults;
   }
 }
 
-export function saveOverviewLayout(layout: OverviewLayout): void {
+function saveLayout(key: string, layout: OverviewLayout): void {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify({ version: VERSION, widgets: layout }));
+    localStorage.setItem(key, JSON.stringify({ version: VERSION, widgets: layout }));
   } catch {
     // stockage indisponible : disposition conservée le temps de la session
   }
 }
+
+const OVERVIEW_KEY = 'shd-overview-layout';
+const KIOSK_KEY = 'shd-kiosk-layout';
+
+export const loadOverviewLayout = () => loadLayout(OVERVIEW_KEY, defaultOverviewLayout);
+export const saveOverviewLayout = (layout: OverviewLayout) => saveLayout(OVERVIEW_KEY, layout);
+export const loadKioskLayout = () => loadLayout(KIOSK_KEY, defaultKioskLayout);
+export const saveKioskLayout = (layout: OverviewLayout) => saveLayout(KIOSK_KEY, layout);
 
 /** Place `id` à la position de `target` (après lui si on le déplace vers la fin, avant sinon). */
 export function moveWidget(layout: OverviewLayout, id: WidgetId, target: WidgetId): OverviewLayout {
@@ -144,6 +185,17 @@ export function stepSize(size: WidgetSize, step: -1 | 1): WidgetSize {
   return widgetSizes[Math.min(widgetSizes.length - 1, Math.max(0, i + step))]!.id;
 }
 
+/** Hauteur voisine (`step` : -1 plus basse, +1 plus haute), bornée aux extrêmes. */
+export function stepRows(rows: WidgetRows, step: -1 | 1): WidgetRows {
+  const i = widgetRows.indexOf(rows);
+  return widgetRows[Math.min(widgetRows.length - 1, Math.max(0, i + step))]!;
+}
+
 export function sizeInfo(size: WidgetSize) {
   return widgetSizes.find((s) => s.id === size)!;
+}
+
+/** Vrai si la disposition est celle par défaut. */
+export function isDefaultLayout(layout: OverviewLayout, defaults: OverviewLayout): boolean {
+  return JSON.stringify(layout) === JSON.stringify(defaults);
 }
