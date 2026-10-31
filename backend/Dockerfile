@@ -4,6 +4,9 @@
 # --- Compilation -------------------------------------------------------------
 FROM rust:1-slim-bookworm AS builder
 WORKDIR /build
+# Dossier des copies des vidéos des favoris, copié avec son propriétaire dans
+# l'image finale (sans shell) : le volume monté dessus en hérite.
+RUN mkdir -p /out/videos
 
 # Dépendances compilées dans une couche dédiée (cache Docker).
 COPY Cargo.toml Cargo.lock ./
@@ -51,8 +54,10 @@ WORKDIR /app
 COPY --from=builder /build/target/release/smart-home-backend /app/smart-home-backend
 COPY --from=ffmpeg /opt/ffmpeg/bin/ffmpeg /usr/local/bin/ffmpeg
 COPY seed /app/seed
+COPY --from=builder --chown=65532:65532 /out/videos /data/videos
 ENV BIND_ADDR=0.0.0.0:8080 \
     SEED_FILE=/app/seed/initial-setup.json \
+    SAVED_VIDEOS_DIR=/data/videos \
     LOG_FORMAT=json
 EXPOSE 8080
 USER nonroot

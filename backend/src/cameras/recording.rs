@@ -14,7 +14,8 @@
 //! La relecture part d'un instant réellement enregistré ([`playback_window`]) :
 //! le premier morceau peut commencer après le début théorique (connexion à la
 //! caméra, tampon pas encore plein). Un enregistrement terminé est servi
-//! depuis le cache local, qui permet l'avance rapide ([`super::playback`]).
+//! depuis le cache local, qui permet l'avance rapide ([`super::playback`]),
+//! ou depuis sa copie s'il couvre un favori ([`super::saved`]).
 
 use std::{collections::HashSet, path::PathBuf, time::Duration};
 
@@ -28,6 +29,7 @@ use uuid::Uuid;
 use super::{
     get_camera,
     mediamtx::{MediaMtxClient, PRE_HOOK_MARGIN_SECONDS, PRE_SEGMENT_SECONDS, RecordedSpan, recording_path},
+    saved,
     timeline::DetectionRow,
 };
 use crate::{
@@ -62,6 +64,8 @@ pub struct RecordingRow {
     pub reason: String,
     pub source: String,
     pub error: Option<String>,
+    /// Taille de la copie de la vidéo (favoris), absente sans copie.
+    pub saved_bytes: Option<i64>,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -72,7 +76,13 @@ pub struct RecordInput {
     pub reason: Option<String>,
 }
 
-const COLUMNS: &str = "id, camera_id, path_name, started_at, ends_at, stopped_at, status, reason, source, error";
+pub(super) const COLUMNS: &str =
+    "id, camera_id, path_name, started_at, ends_at, stopped_at, status, reason, source, error, saved_bytes";
+
+/// Condition SQL : l'enregistrement `r` couvre le début de la détection `d`
+/// (à 30 s près : la vidéo démarre après l'événement).
+pub(super) const COVERS: &str = "r.camera_id = d.camera_id AND r.started_at - interval '30 seconds' <= d.started_at
+    AND COALESCE(r.stopped_at, r.ends_at) >= d.started_at";
 
 /// Durée effective : valeur demandée (ou par défaut) bornée.
 pub fn clamp_seconds(requested: Option<u32>, default: u32) -> u32 {
@@ -311,10 +321,7 @@ pub async fn covering(db: &PgPool, detections: &[DetectionRow]) -> Result<Vec<Re
     let starts: Vec<DateTime<Utc>> = detections.iter().map(|d| d.started_at).collect();
     sqlx::query_as(&format!(
         "SELECT {COLUMNS} FROM recordings r
-         WHERE EXISTS (
-             SELECT 1 FROM UNNEST($1::uuid[], $2::timestamptz[]) AS d (camera_id, started_at)
-             WHERE r.camera_id = d.camera_id AND r.started_at - interval '30 seconds' <= d.started_at
-               AND COALESCE(r.stopped_at, r.ends_at) >= d.started_at)
+         WHERE EXISTS (SELECT 1 FROM UNNEST($1::uuid[], $2::timestamptz[]) AS d (camera_id, started_at) WHERE {COVERS})
          ORDER BY started_at LIMIT 1000"
     ))
     .bind(cameras)
@@ -343,7 +350,8 @@ pub fn playback_window(row: &RecordingRow, spans: &[RecordedSpan]) -> Option<(Da
 
 /// Vidéo d'un enregistrement.
 pub enum Video {
-    /// Enregistrement terminé : fichier du cache local, avance rapide possible.
+    /// Enregistrement terminé : copie d'un favori ou fichier du cache local,
+    /// avance rapide possible.
     File(PathBuf),
     /// Enregistrement en cours : relecture directe par la passerelle (relayée
     /// par nginx après contrôle de session), sans avance rapide.
@@ -358,8 +366,28 @@ async fn get(db: &PgPool, id: Uuid) -> AppResult<RecordingRow> {
         .ok_or_else(|| AppError::not_found("enregistrement"))
 }
 
+/// Début et durée (s) de la vidéo d'un enregistrement chez la passerelle.
+pub(super) async fn playback_range(client: &MediaMtxClient, row: &RecordingRow) -> AppResult<(DateTime<Utc>, f64)> {
+    let margin = chrono::Duration::seconds(PLAYBACK_MARGIN_SECONDS);
+    let spans = client
+        .recorded_spans(
+            &row.path_name,
+            row.started_at - margin,
+            row.stopped_at.unwrap_or(row.ends_at) + margin,
+        )
+        .await
+        .map_err(AppError::Unavailable)?;
+    playback_window(row, &spans).ok_or_else(|| AppError::NotFound("aucune vidéo pour cet enregistrement".into()))
+}
+
 pub async fn video(app: &AppState, id: Uuid) -> AppResult<Video> {
     let row = get(&app.db, id).await?;
+    if row.saved_bytes.is_some() {
+        let file = saved::file(app, id);
+        if tokio::fs::try_exists(&file).await.unwrap_or(false) {
+            return Ok(Video::File(file));
+        }
+    }
     let finished = row.status != "recording";
     let cached = if finished {
         app.cameras.videos.cached(id).await
@@ -370,17 +398,7 @@ pub async fn video(app: &AppState, id: Uuid) -> AppResult<Video> {
         return Ok(Video::File(file));
     }
     let client = gateway(app)?;
-    let margin = chrono::Duration::seconds(PLAYBACK_MARGIN_SECONDS);
-    let spans = client
-        .recorded_spans(
-            &row.path_name,
-            row.started_at - margin,
-            row.stopped_at.unwrap_or(row.ends_at) + margin,
-        )
-        .await
-        .map_err(AppError::Unavailable)?;
-    let (start, duration) = playback_window(&row, &spans)
-        .ok_or_else(|| AppError::NotFound("aucune vidéo pour cet enregistrement".into()))?;
+    let (start, duration) = playback_range(client, &row).await?;
     if finished {
         let file = app
             .cameras
@@ -399,7 +417,7 @@ pub async fn video(app: &AppState, id: Uuid) -> AppResult<Video> {
     Ok(Video::Redirect(format!("/media/playback/get?{query}")))
 }
 
-fn gateway(app: &AppState) -> AppResult<&MediaMtxClient> {
+pub(super) fn gateway(app: &AppState) -> AppResult<&MediaMtxClient> {
     app.cameras
         .client
         .as_ref()
@@ -424,6 +442,9 @@ pub async fn delete(app: &AppState, id: Uuid) -> AppResult<RecordingRow> {
         ));
     };
     app.cameras.videos.remove(id).await;
+    if row.saved_bytes.is_some() {
+        saved::remove(app, id).await;
+    }
     let cleanup = match &app.cameras.client {
         Some(client) => delete_segments(&app.db, client, &row).await,
         None => Ok(()),
@@ -523,6 +544,22 @@ async fn finalize(app: AppState, camera_id: Uuid, active: ActiveRecording, stopp
         "recording",
         &json!({ "action": "finished", "id": active.id, "camera_id": camera_id, "status": status }),
     );
+    if status == "completed" {
+        saved::request(&app);
+    }
+}
+
+/// Efface les enregistrements terminés plus anciens que la durée de
+/// conservation, sauf ceux dont la vidéo est copiée (favoris).
+pub async fn purge(db: &PgPool, days: u32) -> Result<u64, sqlx::Error> {
+    Ok(sqlx::query(
+        "DELETE FROM recordings
+         WHERE status <> 'recording' AND saved_bytes IS NULL AND started_at < now() - make_interval(days => $1)",
+    )
+    .bind(i32::try_from(days).unwrap_or(i32::MAX))
+    .execute(db)
+    .await?
+    .rows_affected())
 }
 
 /// Arrête les enregistrements arrivés à échéance ; applique la rétention.
@@ -567,19 +604,14 @@ pub async fn run_recording_watch(app: AppState, shutdown: CancellationToken) {
         }
         if last_purge.elapsed() >= Duration::from_secs(3600) {
             last_purge = std::time::Instant::now();
-            let days = i32::try_from(app.settings.get().cameras.recording_retention_days).unwrap_or(i32::MAX);
-            if let Err(e) = sqlx::query(
-                "DELETE FROM recordings WHERE status <> 'recording' AND started_at < now() - make_interval(days => $1)",
-            )
-            .bind(days)
-            .execute(&app.db)
-            .await
-            {
+            if let Err(e) = purge(&app.db, app.settings.get().cameras.recording_retention_days).await {
                 tracing::warn!(erreur = %describe_db_error(&e), "purge des enregistrements impossible");
             }
             if let Err(e) = super::timeline::purge(&app.db, app.settings.get().cameras.recording_retention_days).await {
                 tracing::warn!(erreur = %describe_db_error(&e), "purge des détections impossible");
             }
+            // Copies des favoris en échec (passerelle injoignable) : nouvel essai.
+            saved::request(&app);
         }
     }
 }
@@ -620,6 +652,7 @@ mod tests {
             reason: "Mouvement".into(),
             source: "user:admin".into(),
             error: None,
+            saved_bytes: None,
         };
         // Sans pré-enregistrement : vidéo reçue après la connexion à la caméra.
         assert_eq!(

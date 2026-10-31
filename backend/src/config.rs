@@ -85,6 +85,8 @@ pub struct AppConfig {
     pub matter_bridge_token: Option<Secret>,
     /// Exécutable FFmpeg (détection de mouvement par analyse de l'image).
     pub ffmpeg_path: String,
+    /// Copies des vidéos des favoris (volume persistant en production).
+    pub saved_videos_dir: PathBuf,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -230,6 +232,9 @@ impl AppConfig {
                 .unwrap_or_else(|| "https://geocoding-api.open-meteo.com".into()),
             matter_bridge_token,
             ffmpeg_path: get("FFMPEG_PATH").unwrap_or_else(|| "ffmpeg".into()),
+            saved_videos_dir: get("SAVED_VIDEOS_DIR")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| std::env::temp_dir().join("smart-home-saved-videos")),
         })
     }
 }

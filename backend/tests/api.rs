@@ -60,6 +60,14 @@ fn test_config(extra: &[(&str, &str)]) -> AppConfig {
         ("ADMIN_INITIAL_PASSWORD".into(), ADMIN_PASSWORD.into()),
         ("MQTT_HOST".into(), "192.168.1.171".into()),
         ("MQTT_USERNAME".into(), "ha-mqtt".into()),
+        // Un dossier par test : la synchronisation efface les copies inconnues de sa base.
+        (
+            "SAVED_VIDEOS_DIR".into(),
+            std::env::temp_dir()
+                .join(format!("shd-test-videos-{}", Uuid::new_v4()))
+                .to_string_lossy()
+                .into_owned(),
+        ),
     ];
     for (k, v) in extra {
         vars.retain(|(key, _)| key != k);
@@ -3165,7 +3173,8 @@ async fn timeline_detections_can_be_favorited_and_deleted(pool: PgPool) {
         .await;
     assert_eq!(s, StatusCode::NOT_FOUND, "déjà purgée");
 
-    // Suppression : administrateurs ; la vidéo associée reste.
+    // Suppression : administrateurs ; la vidéo qui ne couvre plus aucune
+    // détection est effacée avec elle, pas l'autre.
     let one = format!("/api/cameras/detections/{person}");
     let (s, _, _) = app.call(Method::DELETE, &one, Some(&viewer), None).await;
     assert_eq!(s, StatusCode::FORBIDDEN);
@@ -3179,7 +3188,187 @@ async fn timeline_detections_can_be_favorited_and_deleted(pool: PgPool) {
         .fetch_one(&app.state.db)
         .await
         .unwrap();
-    assert_eq!(recordings, 2);
+    assert_eq!(recordings, 1);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn favorite_videos_are_copied_and_selections_handled(pool: PgPool) {
+    let app = setup(pool).await;
+    let admin = app.admin().await;
+    let viewer = app.viewer().await;
+    let (_, cam, _) = app
+        .call(
+            Method::POST,
+            "/api/cameras",
+            Some(&admin),
+            Some(json!({"name": "Entrée", "stream_url": "rtsp://192.168.1.196:554/stream1"})),
+        )
+        .await;
+    let camera_id: Uuid = cam["id"].as_str().unwrap().parse().unwrap();
+    use smart_home::cameras::{onvif::Detection, recording, saved, timeline};
+    let old = Utc::now() - chrono::Duration::days(30);
+    // Deux détections couvertes par la même vidéo, une troisième par une autre.
+    for at in [
+        old,
+        old + chrono::Duration::seconds(20),
+        old + chrono::Duration::hours(1),
+    ] {
+        timeline::record_start(app.state.clone(), camera_id, Detection::Person, at).await;
+    }
+    let (shared, single) = (Uuid::new_v4(), Uuid::new_v4());
+    for (id, start) in [
+        (shared, old + chrono::Duration::seconds(10)),
+        (single, old + chrono::Duration::hours(1)),
+    ] {
+        sqlx::query(
+            "INSERT INTO recordings (id, camera_id, path_name, started_at, ends_at, stopped_at, status, reason, source)
+             VALUES ($1, $2, 'cam-rec', $3, $4, $4, 'completed', 'Scénario', 'test')",
+        )
+        .bind(id)
+        .bind(camera_id)
+        .bind(start)
+        .bind(start + chrono::Duration::seconds(60))
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    }
+    let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM camera_detections ORDER BY started_at")
+        .fetch_all(&app.state.db)
+        .await
+        .unwrap();
+    let (first, second, third) = (ids[0], ids[1], ids[2]);
+    let dir = app.state.config.saved_videos_dir.clone();
+    let copy = dir.join(format!("{shared}.mp4"));
+    let saved_bytes = |id: Uuid| {
+        let db = app.state.db.clone();
+        async move {
+            sqlx::query_scalar::<_, Option<i64>>("SELECT saved_bytes FROM recordings WHERE id = $1")
+                .bind(id)
+                .fetch_one(&db)
+                .await
+                .unwrap()
+        }
+    };
+
+    // Copie simulée (pas de passerelle dans les tests), préparée avant toute
+    // synchronisation : celles lancées en tâche de fond la trouvent cohérente.
+    let fake_copy = || {
+        let db = app.state.db.clone();
+        let (dir, copy) = (dir.clone(), copy.clone());
+        async move {
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(&copy, b"\"copie\"").unwrap();
+            sqlx::query("UPDATE recordings SET saved_bytes = 7 WHERE id = $1")
+                .bind(shared)
+                .execute(&db)
+                .await
+                .unwrap();
+        }
+    };
+    fake_copy().await;
+
+    // Favoris groupés : sélection validée, détections inconnues ignorées.
+    let favorite = |ids: Value, favorite: bool| json!({"ids": ids, "favorite": favorite});
+    let uri = "/api/cameras/detections/favorite";
+    let (s, _, _) = app
+        .call(Method::PUT, uri, Some(&viewer), Some(favorite(json!([]), true)))
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+    let too_many: Vec<i64> = (1..=501).collect();
+    let (s, _, _) = app
+        .call(Method::PUT, uri, Some(&viewer), Some(favorite(json!(too_many), true)))
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+    let (s, rows, _) = app
+        .call(
+            Method::PUT,
+            uri,
+            Some(&viewer),
+            Some(favorite(json!([first, 999_999, first]), true)),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{rows}");
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+    assert_eq!(rows[0]["favorite"], true);
+    saved::sync(&app.state).await;
+    assert_eq!(saved_bytes(shared).await, Some(7), "copie d'un favori gardée");
+
+    // Copie servie à la place de la passerelle, jamais purgée.
+    let (s, video, _) = app
+        .call(
+            Method::GET,
+            &format!("/api/recordings/{shared}/video"),
+            Some(&viewer),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(video, "copie");
+    let (_, favorites, _) = app
+        .call(Method::GET, "/api/cameras/favorites", Some(&viewer), None)
+        .await;
+    assert_eq!(favorites["recordings"][0]["saved_bytes"], 7);
+    assert_eq!(
+        recording::purge(&app.state.db, 7).await.unwrap(),
+        1,
+        "seule la vidéo non copiée"
+    );
+    assert_eq!(saved_bytes(shared).await, Some(7));
+
+    // Fichiers inconnus du dossier : seules les copies orphelines sont effacées.
+    let orphan = dir.join(format!("{}.mp4", Uuid::new_v4()));
+    std::fs::write(&orphan, b"x").unwrap();
+    std::fs::write(dir.join("notes.txt"), b"x").unwrap();
+    saved::sync(&app.state).await;
+    assert!(copy.exists() && !orphan.exists() && dir.join("notes.txt").exists());
+
+    // Copie absente (base restaurée sans le volume) : à refaire.
+    std::fs::remove_file(&copy).unwrap();
+    saved::sync(&app.state).await;
+    assert_eq!(saved_bytes(shared).await, None);
+
+    // Plus de favori : copie effacée.
+    fake_copy().await;
+    let (s, _, _) = app
+        .call(Method::PUT, uri, Some(&viewer), Some(favorite(json!([first]), false)))
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    saved::sync(&app.state).await;
+    assert_eq!(saved_bytes(shared).await, None);
+    assert!(!copy.exists());
+
+    // Suppression groupée : administrateurs ; la vidéo partagée reste tant
+    // qu'elle couvre une détection.
+    let delete = |ids: Value| json!({ "ids": ids });
+    let bulk = "/api/cameras/detections/delete";
+    let (s, _, _) = app
+        .call(Method::POST, bulk, Some(&viewer), Some(delete(json!([first]))))
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, body, _) = app
+        .call(Method::POST, bulk, Some(&admin), Some(delete(json!([first]))))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({"deleted": 1, "videos": 0}));
+    let (_, body, _) = app
+        .call(
+            Method::POST,
+            bulk,
+            Some(&admin),
+            Some(delete(json!([second, third, 999_999]))),
+        )
+        .await;
+    assert_eq!(
+        body,
+        json!({"deleted": 2, "videos": 1}),
+        "vidéo partagée effacée, l'autre déjà purgée"
+    );
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM recordings")
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(left, 0);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[sqlx::test(migrations = "./migrations")]

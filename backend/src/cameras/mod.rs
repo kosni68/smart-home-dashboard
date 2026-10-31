@@ -11,6 +11,7 @@ pub mod onvif;
 pub mod playback;
 pub mod probe;
 pub mod recording;
+pub mod saved;
 pub mod timeline;
 
 use std::{
@@ -532,6 +533,8 @@ pub struct CameraService {
     recordings: Mutex<HashMap<Uuid, ActiveRecording>>,
     /// Vidéos des enregistrements terminés, servies avec avance rapide.
     videos: playback::VideoCache,
+    /// Une synchronisation des copies des favoris à la fois ([`saved::sync`]).
+    saving: tokio::sync::Mutex<()>,
     /// Détection ONVIF, par caméra écoutée.
     activity: RwLock<HashMap<Uuid, CameraActivity>>,
     detection_reload: Notify,
@@ -555,6 +558,7 @@ impl CameraService {
             sync_requested: Notify::new(),
             recordings: Mutex::new(HashMap::new()),
             videos: playback::VideoCache::new(std::env::temp_dir().join("smart-home-videos")),
+            saving: tokio::sync::Mutex::new(()),
             activity: RwLock::new(HashMap::new()),
             detection_reload: Notify::new(),
             last_snapshot: Mutex::new(HashMap::new()),

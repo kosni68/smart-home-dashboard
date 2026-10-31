@@ -86,6 +86,11 @@ pub fn router(state: AppState) -> Router {
         .route("/recordings/{id}/video", get(data_routes::recording_video))
         .route("/cameras/timeline", get(data_routes::camera_timeline))
         .route("/cameras/favorites", get(data_routes::camera_favorites))
+        .route(
+            "/cameras/detections/favorite",
+            put(data_routes::set_detections_favorite),
+        )
+        .route("/cameras/detections/delete", post(config_routes::delete_detections))
         .route("/cameras/detections/{id}", delete(config_routes::delete_detection))
         .route(
             "/cameras/detections/{id}/favorite",
