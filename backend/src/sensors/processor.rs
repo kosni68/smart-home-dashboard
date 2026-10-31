@@ -197,9 +197,20 @@ pub async fn process_message(state: &AppState, msg: InboundMessage) {
     let mqtt = state.settings.get().mqtt;
     // Statistiques du broker ($SYS, souscrites par l'explorateur) : jamais des capteurs.
     if !msg.topic.starts_with('$') && (mqtt.auto_discovery || state.discovery.scanning()) {
-        state
+        let probes = state
             .discovery
             .observe(&msg.topic, &msg.payload, &mqtt.ha_discovery_prefix, msg.received_at);
+        if !probes.is_empty() {
+            // Requêtes RPC aux modules Shelly : publiées sans retarder le traitement.
+            let client = state.mqtt.clone();
+            tokio::spawn(async move {
+                for probe in probes {
+                    if let Err(e) = client.publish(&probe.topic, probe.payload, 1, false).await {
+                        tracing::warn!(topic = %probe.topic, erreur = %e, "requête de découverte non envoyée");
+                    }
+                }
+            });
+        }
     }
 }
 

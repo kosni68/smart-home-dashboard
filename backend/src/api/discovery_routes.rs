@@ -42,8 +42,10 @@ pub async fn list(State(state): State<AppState>, Admin(_): Admin) -> AppResult<J
     })))
 }
 
-/// Souscrit `#` pendant la durée du scan, puis revient aux abonnements
-/// habituels.
+/// Souscrit `#` pendant la durée du scan (messages retenus renvoyés même si
+/// l'explorateur l'a déjà souscrit), puis revient aux abonnements habituels.
+/// Les modules Shelly en ligne sont interrogés à la réception de leur topic
+/// `<préfixe>/online`.
 pub async fn scan(State(state): State<AppState>, Admin(user): Admin) -> AppResult<(StatusCode, Json<Value>)> {
     if !state.mqtt.is_connected() {
         return Err(AppError::Unavailable(
@@ -52,7 +54,7 @@ pub async fn scan(State(state): State<AppState>, Admin(user): Admin) -> AppResul
     }
     let running = state.discovery.scanning();
     let ends_at = state.discovery.start_scan();
-    state.mqtt.request_resubscribe();
+    state.mqtt.request_rescan();
     if !running {
         let app = state.clone();
         tokio::spawn(async move {
