@@ -1,7 +1,7 @@
 //! Moteur d'automatisation modulaire.
 //!
 //! Une règle = un déclencheur, des conditions (toutes requises) et une suite
-//! d'actions. Protections :
+//! d'actions, éventuellement ramifiée par des « Si / Sinon ». Protections :
 //! - validation complète avant activation ;
 //! - déclenchement sur front (une mesure qui reste sous le seuil ne relance
 //!   pas la règle) ;
@@ -12,6 +12,7 @@
 
 use std::{
     collections::{HashMap, HashSet},
+    pin::Pin,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -207,6 +208,15 @@ pub enum Action {
     SetHouseMode {
         mode: HouseMode,
     },
+    /// Branche : `then` si toutes les conditions sont remplies au moment où
+    /// l'action est atteinte, `else` sinon ; la suite reprend ensuite.
+    If {
+        conditions: Vec<Condition>,
+        #[serde(default)]
+        then: Vec<Action>,
+        #[serde(default, rename = "else")]
+        otherwise: Vec<Action>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -332,26 +342,42 @@ pub const MAX_SUN_OFFSET_MINUTES: i32 = 180;
 
 const MISSING_LOCATION: &str = "renseignez la position de la maison (Configuration › Météo)";
 
-pub fn validate_definition(def: &Definition, ctx: &ValidationContext) -> Vec<FieldError> {
-    let mut errors = Vec::new();
-    let mut err = |field: String, msg: &str| errors.push(FieldError::new(field, msg));
-    let device_exists = |id: &Uuid| ctx.devices.contains_key(id);
-    const ENABLE_ONVIF: &str = "activez la détection ONVIF de cette caméra (Configuration › Caméras)";
-    const ENABLE_DETECTION: &str =
-        "activez la détection ONVIF ou l'analyse de l'image de cette caméra (Configuration › Caméras)";
-    // Caméra devant détecter le mouvement ou les personnes.
-    let detecting_camera = |id: &Uuid, detection: Detection| match ctx.cameras.get(id) {
+/// Niveaux de « Si / Sinon » imbriqués au plus.
+pub const MAX_BRANCH_DEPTH: usize = 3;
+
+/// Actions d'un scénario au plus, branches comprises.
+pub const MAX_TOTAL_ACTIONS: usize = 40;
+
+/// Actions d'une même suite (scénario ou branche) au plus.
+const MAX_ACTIONS: usize = 10;
+
+const ENABLE_ONVIF: &str = "activez la détection ONVIF de cette caméra (Configuration › Caméras)";
+const ENABLE_DETECTION: &str =
+    "activez la détection ONVIF ou l'analyse de l'image de cette caméra (Configuration › Caméras)";
+
+/// Caméra devant détecter le mouvement ou les personnes.
+fn detecting_camera(ctx: &ValidationContext, id: &Uuid, detection: Detection) -> Option<&'static str> {
+    match ctx.cameras.get(id) {
         None => Some("caméra introuvable"),
         Some(f) if f.detects(detection) => None,
         Some(_) if detection == Detection::Person => Some(ENABLE_ONVIF),
         Some(_) => Some(ENABLE_DETECTION),
-    };
-    // Caméra devant fournir une photo.
-    let photo_camera = |id: &Uuid| match ctx.cameras.get(id) {
+    }
+}
+
+/// Caméra devant fournir une photo.
+fn photo_camera_error(ctx: &ValidationContext, id: &Uuid) -> Option<&'static str> {
+    match ctx.cameras.get(id) {
         None => Some("caméra introuvable"),
         Some(f) if f.photo() => None,
         Some(_) => Some(ENABLE_DETECTION),
-    };
+    }
+}
+
+pub fn validate_definition(def: &Definition, ctx: &ValidationContext) -> Vec<FieldError> {
+    let mut errors = Vec::new();
+    let mut err = |field: String, msg: &str| errors.push(FieldError::new(field, msg));
+    let device_exists = |id: &Uuid| ctx.devices.contains_key(id);
 
     match &def.trigger {
         Trigger::Measurement {
@@ -403,7 +429,7 @@ pub fn validate_definition(def: &Definition, ctx: &ValidationContext) -> Vec<Fie
         }
         Trigger::Camera { camera_id, event } => match (camera_id, event.detection()) {
             (Some(id), Some(detection)) => {
-                if let Some(msg) = detecting_camera(id, detection) {
+                if let Some(msg) = detecting_camera(ctx, id, detection) {
                     err("definition.trigger.camera_id".into(), msg);
                 }
             }
@@ -430,186 +456,251 @@ pub fn validate_definition(def: &Definition, ctx: &ValidationContext) -> Vec<Fie
         Trigger::HouseMode { .. } => {}
     }
 
-    if def.conditions.len() > 10 {
-        err("definition.conditions".into(), "10 conditions maximum");
+    let mut checker = Checker {
+        ctx,
+        trigger: &def.trigger,
+        errors,
+        count: 0,
+    };
+    checker.conditions(&def.conditions, "definition.conditions");
+    if def.actions.is_empty() || def.actions.len() > MAX_ACTIONS {
+        checker.err("definition.actions", "entre 1 et 10 actions");
     }
-    for (i, c) in def.conditions.iter().enumerate() {
-        let p = format!("definition.conditions.{i}");
-        match c {
-            Condition::Measurement {
-                device_id, kind, value, ..
-            } => {
-                if !device_exists(device_id) {
-                    err(format!("{p}.device_id"), "équipement introuvable");
+    let total_delay = checker.actions(&def.actions, "definition.actions", 0);
+    if checker.count > MAX_TOTAL_ACTIONS {
+        checker.err(
+            "definition.actions",
+            &format!("{MAX_TOTAL_ACTIONS} actions au plus, branches comprises"),
+        );
+    }
+    if total_delay > 3600 {
+        checker.err("definition.actions", "durée cumulée des délais limitée à 1 heure");
+    }
+    checker.errors
+}
+
+/// Validation des conditions et des actions, branches comprises.
+struct Checker<'a> {
+    ctx: &'a ValidationContext,
+    trigger: &'a Trigger,
+    errors: Vec<FieldError>,
+    /// Actions rencontrées, branches comprises.
+    count: usize,
+}
+
+impl Checker<'_> {
+    fn err(&mut self, field: impl Into<String>, msg: &str) {
+        self.errors.push(FieldError::new(field, msg));
+    }
+
+    fn conditions(&mut self, conditions: &[Condition], prefix: &str) {
+        let ctx = self.ctx;
+        if conditions.len() > 10 {
+            self.err(prefix, "10 conditions maximum");
+        }
+        for (i, c) in conditions.iter().enumerate() {
+            let p = format!("{prefix}.{i}");
+            match c {
+                Condition::Measurement {
+                    device_id, kind, value, ..
+                } => {
+                    if !ctx.devices.contains_key(device_id) {
+                        self.err(format!("{p}.device_id"), "équipement introuvable");
+                    }
+                    if validate_kind_name(kind).is_err() {
+                        self.err(format!("{p}.kind"), "type de mesure invalide");
+                    }
+                    if !value.is_finite() {
+                        self.err(format!("{p}.value"), "valeur numérique attendue");
+                    }
                 }
-                if validate_kind_name(kind).is_err() {
-                    err(format!("{p}.kind"), "type de mesure invalide");
+                Condition::TimeBetween { start, end } => {
+                    if parse_hhmm(start).is_none() || parse_hhmm(end).is_none() {
+                        self.err(p, "heures au format HH:MM attendues");
+                    }
                 }
-                if !value.is_finite() {
-                    err(format!("{p}.value"), "valeur numérique attendue");
+                Condition::Daylight { .. } => {
+                    if ctx.location.is_none() {
+                        self.err(p, MISSING_LOCATION);
+                    }
                 }
-            }
-            Condition::TimeBetween { start, end } => {
-                if parse_hhmm(start).is_none() || parse_hhmm(end).is_none() {
-                    err(p, "heures au format HH:MM attendues");
+                Condition::Weather { field, value, .. } => {
+                    if !WEATHER_FIELDS.contains(&field.as_str()) && !POLLEN_VARIABLES.contains(&field.as_str()) {
+                        self.err(format!("{p}.field"), "donnée météo inconnue");
+                    }
+                    if !value.is_finite() {
+                        self.err(format!("{p}.value"), "valeur numérique attendue");
+                    }
                 }
-            }
-            Condition::Daylight { .. } => {
-                if ctx.location.is_none() {
-                    err(p, MISSING_LOCATION);
+                Condition::SensorFresh { device_id } => {
+                    if !ctx.devices.contains_key(device_id) {
+                        self.err(format!("{p}.device_id"), "équipement introuvable");
+                    }
                 }
-            }
-            Condition::Weather { field, value, .. } => {
-                if !WEATHER_FIELDS.contains(&field.as_str()) && !POLLEN_VARIABLES.contains(&field.as_str()) {
-                    err(format!("{p}.field"), "donnée météo inconnue");
+                Condition::CameraActivity {
+                    camera_id,
+                    detection,
+                    within_minutes,
+                    ..
+                } => {
+                    if let Some(msg) = detecting_camera(ctx, camera_id, *detection) {
+                        self.err(format!("{p}.camera_id"), msg);
+                    }
+                    if !(1..=1440).contains(within_minutes) {
+                        self.err(format!("{p}.within_minutes"), "entre 1 et 1440 minutes");
+                    }
                 }
-                if !value.is_finite() {
-                    err(format!("{p}.value"), "valeur numérique attendue");
-                }
-            }
-            Condition::SensorFresh { device_id } => {
-                if !device_exists(device_id) {
-                    err(format!("{p}.device_id"), "équipement introuvable");
-                }
-            }
-            Condition::CameraActivity {
-                camera_id,
-                detection,
-                within_minutes,
-                ..
-            } => {
-                if let Some(msg) = detecting_camera(camera_id, *detection) {
-                    err(format!("{p}.camera_id"), msg);
-                }
-                if !(1..=1440).contains(within_minutes) {
-                    err(format!("{p}.within_minutes"), "entre 1 et 1440 minutes");
-                }
-            }
-            Condition::HouseMode { modes } => {
-                if modes.is_empty() {
-                    err(format!("{p}.modes"), "au moins un mode attendu");
+                Condition::HouseMode { modes } => {
+                    if modes.is_empty() {
+                        self.err(format!("{p}.modes"), "au moins un mode attendu");
+                    }
                 }
             }
         }
     }
 
-    if def.actions.is_empty() || def.actions.len() > 10 {
-        err("definition.actions".into(), "entre 1 et 10 actions");
-    }
-    let mut total_delay = 0u32;
-    for (i, a) in def.actions.iter().enumerate() {
-        let p = format!("definition.actions.{i}");
-        match a {
-            Action::Notify {
-                message,
-                severity,
-                photo,
-            } => {
-                if message.trim().is_empty() || message.chars().count() > 500 {
-                    err(format!("{p}.message"), "message de 1 à 500 caractères");
+    /// Valide une suite d'actions de profondeur `depth` (0 : le scénario) et
+    /// renvoie la durée de ses délais, branche la plus longue pour un « Si / Sinon ».
+    fn actions(&mut self, actions: &[Action], prefix: &str, depth: usize) -> u32 {
+        let ctx = self.ctx;
+        self.count += actions.len();
+        let mut total_delay = 0u32;
+        for (i, a) in actions.iter().enumerate() {
+            let p = format!("{prefix}.{i}");
+            match a {
+                Action::Notify {
+                    message,
+                    severity,
+                    photo,
+                } => {
+                    if message.trim().is_empty() || message.chars().count() > 500 {
+                        self.err(format!("{p}.message"), "message de 1 à 500 caractères");
+                    }
+                    if *severity == Severity::Debug {
+                        self.err(format!("{p}.severity"), "gravité trop basse pour une notification");
+                    }
+                    match (photo, self.trigger) {
+                        (Some(PhotoSource::Camera { camera_id }), _) => {
+                            if let Some(msg) = photo_camera_error(ctx, camera_id) {
+                                self.err(format!("{p}.photo.camera_id"), msg);
+                            }
+                        }
+                        (
+                            Some(PhotoSource::Trigger),
+                            Trigger::Camera {
+                                event: CameraEvent::Offline,
+                                ..
+                            },
+                        ) => self.err(
+                            format!("{p}.photo"),
+                            "photo impossible : la caméra du déclencheur est hors ligne",
+                        ),
+                        (Some(PhotoSource::Trigger), Trigger::Camera { .. }) | (None, _) => {}
+                        (Some(PhotoSource::Trigger), _) => self.err(
+                            format!("{p}.photo"),
+                            "« caméra du déclencheur » exige un déclencheur caméra",
+                        ),
+                    }
                 }
-                if *severity == Severity::Debug {
-                    err(format!("{p}.severity"), "gravité trop basse pour une notification");
+                Action::LogEvent { message } => {
+                    if message.trim().is_empty() || message.chars().count() > 500 {
+                        self.err(format!("{p}.message"), "message de 1 à 500 caractères");
+                    }
                 }
-                match (photo, &def.trigger) {
-                    (Some(PhotoSource::Camera { camera_id }), _) => {
-                        if let Some(msg) = photo_camera(camera_id) {
-                            err(format!("{p}.photo.camera_id"), msg);
+                Action::DeviceCommand {
+                    device_id,
+                    command,
+                    value,
+                } => match (ctx.devices.get(device_id), command) {
+                    (None, _) => self.err(format!("{p}.device_id"), "équipement introuvable"),
+                    (Some((kind, caps)), DeviceCommand::Shutter(command)) if kind == "shutter" => {
+                        let supported = match command {
+                            ShutterCommand::Open => caps.open,
+                            ShutterCommand::Close => caps.close,
+                            ShutterCommand::Stop => caps.stop,
+                            ShutterCommand::SetPosition => caps.position,
+                        };
+                        if !supported {
+                            self.err(format!("{p}.command"), "commande non prise en charge par l'équipement");
+                        }
+                        if *command == ShutterCommand::SetPosition && !value.is_some_and(|v| (0.0..=100.0).contains(&v))
+                        {
+                            self.err(format!("{p}.value"), "position de 0 à 100 requise");
                         }
                     }
-                    (
-                        Some(PhotoSource::Trigger),
-                        Trigger::Camera {
-                            event: CameraEvent::Offline,
-                            ..
-                        },
-                    ) => err(
-                        format!("{p}.photo"),
-                        "photo impossible : la caméra du déclencheur est hors ligne",
-                    ),
-                    (Some(PhotoSource::Trigger), Trigger::Camera { .. }) | (None, _) => {}
-                    (Some(PhotoSource::Trigger), _) => err(
-                        format!("{p}.photo"),
-                        "« caméra du déclencheur » exige un déclencheur caméra",
-                    ),
-                }
-            }
-            Action::LogEvent { message } => {
-                if message.trim().is_empty() || message.chars().count() > 500 {
-                    err(format!("{p}.message"), "message de 1 à 500 caractères");
-                }
-            }
-            Action::DeviceCommand {
-                device_id,
-                command,
-                value,
-            } => match (ctx.devices.get(device_id), command) {
-                (None, _) => err(format!("{p}.device_id"), "équipement introuvable"),
-                (Some((kind, caps)), DeviceCommand::Shutter(command)) if kind == "shutter" => {
-                    let supported = match command {
-                        ShutterCommand::Open => caps.open,
-                        ShutterCommand::Close => caps.close,
-                        ShutterCommand::Stop => caps.stop,
-                        ShutterCommand::SetPosition => caps.position,
-                    };
-                    if !supported {
-                        err(format!("{p}.command"), "commande non prise en charge par l'équipement");
-                    }
-                    if *command == ShutterCommand::SetPosition && !value.is_some_and(|v| (0.0..=100.0).contains(&v)) {
-                        err(format!("{p}.value"), "position de 0 à 100 requise");
-                    }
-                }
-                (Some((kind, _)), DeviceCommand::Switch(_)) if kind == "switch" => {}
-                // L'effet d'une impulsion dépend de l'état de la motorisation :
-                // seuls « ouvrir », « fermer » et « arrêter » sont sûrs sans
-                // personne pour regarder.
-                (Some((kind, _)), command) if gate::is_gate_kind(kind) => match command.as_gate() {
-                    Some(GateCommand::Open | GateCommand::Close | GateCommand::Stop) => {}
-                    Some(GateCommand::Pulse | GateCommand::Pedestrian) => err(
-                        format!("{p}.command"),
-                        "commande réservée à l'interface : effet selon l'état de la motorisation",
-                    ),
-                    None => err(
+                    (Some((kind, _)), DeviceCommand::Switch(_)) if kind == "switch" => {}
+                    // L'effet d'une impulsion dépend de l'état de la motorisation :
+                    // seuls « ouvrir », « fermer » et « arrêter » sont sûrs sans
+                    // personne pour regarder.
+                    (Some((kind, _)), command) if gate::is_gate_kind(kind) => match command.as_gate() {
+                        Some(GateCommand::Open | GateCommand::Close | GateCommand::Stop) => {}
+                        Some(GateCommand::Pulse | GateCommand::Pedestrian) => self.err(
+                            format!("{p}.command"),
+                            "commande réservée à l'interface : effet selon l'état de la motorisation",
+                        ),
+                        None => self.err(
+                            format!("{p}.command"),
+                            "commande incompatible avec ce type d'équipement",
+                        ),
+                    },
+                    (Some((kind, _)), _) if kind == "shutter" || kind == "switch" => self.err(
                         format!("{p}.command"),
                         "commande incompatible avec ce type d'équipement",
                     ),
+                    (Some(_), _) => self.err(
+                        format!("{p}.device_id"),
+                        "seuls les volets, portes de garage, portails, prises et interrupteurs sont commandables",
+                    ),
                 },
-                (Some((kind, _)), _) if kind == "shutter" || kind == "switch" => err(
-                    format!("{p}.command"),
-                    "commande incompatible avec ce type d'équipement",
-                ),
-                (Some(_), _) => err(
-                    format!("{p}.device_id"),
-                    "seuls les volets, portes de garage, portails, prises et interrupteurs sont commandables",
-                ),
-            },
-            Action::Delay { seconds } => {
-                if !(1..=3600).contains(seconds) {
-                    err(format!("{p}.seconds"), "entre 1 et 3600 secondes");
+                Action::Delay { seconds } => {
+                    if !(1..=3600).contains(seconds) {
+                        self.err(format!("{p}.seconds"), "entre 1 et 3600 secondes");
+                    }
+                    total_delay = total_delay.saturating_add(*seconds);
                 }
-                total_delay = total_delay.saturating_add(*seconds);
+                Action::RecordCamera { camera_id, seconds } => {
+                    if !ctx.cameras.contains_key(camera_id) {
+                        self.err(format!("{p}.camera_id"), "caméra introuvable");
+                    }
+                    if seconds.is_some_and(|s| !(MIN_RECORDING_SECONDS..=MAX_RECORDING_SECONDS).contains(&s)) {
+                        self.err(
+                            format!("{p}.seconds"),
+                            &format!("entre {MIN_RECORDING_SECONDS} et {MAX_RECORDING_SECONDS} secondes"),
+                        );
+                    }
+                }
+                Action::SetHouseMode { .. } => {}
+                Action::If {
+                    conditions,
+                    then,
+                    otherwise,
+                } => {
+                    if depth >= MAX_BRANCH_DEPTH {
+                        self.err(
+                            p.clone(),
+                            &format!("{MAX_BRANCH_DEPTH} niveaux de « Si / Sinon » imbriqués au plus"),
+                        );
+                    }
+                    if conditions.is_empty() {
+                        self.err(format!("{p}.conditions"), "au moins une condition attendue");
+                    }
+                    self.conditions(conditions, &format!("{p}.conditions"));
+                    if then.is_empty() && otherwise.is_empty() {
+                        self.err(p.clone(), "au moins une action, si la condition est remplie ou sinon");
+                    }
+                    for (branch, key) in [(then, "then"), (otherwise, "else")] {
+                        if branch.len() > MAX_ACTIONS {
+                            self.err(format!("{p}.{key}"), "10 actions maximum");
+                        }
+                    }
+                    let then_delay = self.actions(then, &format!("{p}.then"), depth + 1);
+                    let else_delay = self.actions(otherwise, &format!("{p}.else"), depth + 1);
+                    total_delay = total_delay.saturating_add(then_delay.max(else_delay));
+                }
             }
-            Action::RecordCamera { camera_id, seconds } => {
-                if !ctx.cameras.contains_key(camera_id) {
-                    err(format!("{p}.camera_id"), "caméra introuvable");
-                }
-                if seconds.is_some_and(|s| !(MIN_RECORDING_SECONDS..=MAX_RECORDING_SECONDS).contains(&s)) {
-                    err(
-                        format!("{p}.seconds"),
-                        &format!("entre {MIN_RECORDING_SECONDS} et {MAX_RECORDING_SECONDS} secondes"),
-                    );
-                }
-            }
-            Action::SetHouseMode { .. } => {}
         }
+        total_delay
     }
-    if total_delay > 3600 {
-        err(
-            "definition.actions".into(),
-            "durée cumulée des délais limitée à 1 heure",
-        );
-    }
-    errors
 }
 
 pub async fn validate_input(db: &PgPool, input: &RuleInput) -> AppResult<()> {
@@ -1158,13 +1249,13 @@ fn photo_camera(from: PhotoSource, trigger_info: &Value) -> Option<Uuid> {
     }
 }
 
-/// Exécute une règle : conditions puis actions, avec journal détaillé.
-pub async fn execute(app: &AppState, rule_id: Uuid, name: &str, def: &Definition, trigger_info: Value) {
-    let started = Utc::now();
+/// Évalue des conditions dans l'ordre, jusqu'à la première non remplie, avec
+/// l'heure, les mesures et le mode de la maison du moment.
+fn check_conditions(app: &AppState, conditions: &[Condition]) -> (Vec<Value>, Result<bool, String>) {
+    let now = Utc::now();
     let local_date_time = local_now(app);
-    let local = local_date_time.time();
     let daylight = sun::Location::from_settings(&app.settings.get().weather)
-        .map(|location| sun::is_daylight(local_date_time.date(), location, started));
+        .map(|location| sun::is_daylight(local_date_time.date(), location, now));
     let measurement = |device_id: Uuid, kind: &str| {
         let r = app.sensors.current(device_id, kind)?;
         let view = app.sensors.view(device_id, Utc::now());
@@ -1179,8 +1270,8 @@ pub async fn execute(app: &AppState, rule_id: Uuid, name: &str, def: &Definition
     let weather = |field: &str| app.weather.current_value(field);
     let camera = |id: Uuid| app.cameras.activity(id);
     let ctx = EvalContext {
-        now: Utc::now(),
-        local_time: local,
+        now,
+        local_time: local_date_time.time(),
         measurement: &measurement,
         weather: &weather,
         camera: &camera,
@@ -1188,179 +1279,55 @@ pub async fn execute(app: &AppState, rule_id: Uuid, name: &str, def: &Definition
         daylight,
     };
 
-    let mut condition_results = Vec::new();
-    for c in &def.conditions {
+    let mut results = Vec::new();
+    for c in conditions {
         match eval_condition(c, &ctx) {
-            Ok(true) => condition_results.push(json!({"ok": true})),
+            Ok(true) => results.push(json!({"ok": true})),
             Ok(false) => {
-                condition_results.push(json!({"ok": false}));
-                record_run(
-                    app,
-                    rule_id,
-                    started,
-                    "skipped",
-                    &trigger_info,
-                    json!({"conditions": condition_results}),
-                    None,
-                )
-                .await;
-                return;
+                results.push(json!({"ok": false}));
+                return (results, Ok(false));
             }
             Err(e) => {
-                condition_results.push(json!({"ok": false, "error": e}));
-                record_run(
-                    app,
-                    rule_id,
-                    started,
-                    "skipped",
-                    &trigger_info,
-                    json!({"conditions": condition_results}),
-                    Some(&e),
-                )
-                .await;
-                return;
+                results.push(json!({"ok": false, "error": e}));
+                return (results, Err(e));
             }
         }
+    }
+    (results, Ok(true))
+}
+
+/// Exécute une règle : conditions puis actions, avec journal détaillé.
+pub async fn execute(app: &AppState, rule_id: Uuid, name: &str, def: &Definition, trigger_info: Value) {
+    let started = Utc::now();
+    let (condition_results, outcome) = check_conditions(app, &def.conditions);
+    if outcome != Ok(true) {
+        record_run(
+            app,
+            rule_id,
+            started,
+            "skipped",
+            &trigger_info,
+            json!({"conditions": condition_results}),
+            outcome.err().as_deref(),
+        )
+        .await;
+        return;
     }
 
     let source = format!("automation:{rule_id}");
-    let mut results = Vec::new();
-    let (mut ok, mut failed, mut blocked) = (0, 0, 0);
-    for action in &def.actions {
-        match action {
-            Action::Notify {
-                severity,
-                message,
-                photo,
-            } => {
-                let message = render_message(message, &trigger_info);
-                app.events.emit(NewEvent::new(
-                    Category::Automation,
-                    *severity,
-                    &source,
-                    format!("{name} : {message}"),
-                ));
-                let (image, photo_error) = match photo {
-                    None => (None, None),
-                    Some(from) => match photo_camera(*from, &trigger_info) {
-                        Some(id) => match detection::snapshot(app, id).await {
-                            Ok(bytes) => (Some(Arc::<[u8]>::from(bytes)), None),
-                            Err(e) => (None, Some(e)),
-                        },
-                        None => (None, Some("caméra du déclencheur inconnue".to_string())),
-                    },
-                };
-                let attached = image.is_some();
-                dispatch(
-                    app,
-                    Notification {
-                        kind: NotificationKind::Automation,
-                        title: name.to_string(),
-                        message,
-                        severity: *severity,
-                        alert_id: None,
-                        ts: Utc::now(),
-                        image,
-                    },
-                );
-                ok += 1;
-                match photo_error {
-                    // Notification envoyée sans photo : exécution partielle.
-                    Some(e) => {
-                        failed += 1;
-                        results.push(json!({"action": "notify", "status": "ok", "photo": "failed", "error": e}));
-                    }
-                    None if attached => results.push(json!({"action": "notify", "status": "ok", "photo": "attached"})),
-                    None => results.push(json!({"action": "notify", "status": "ok"})),
-                }
-            }
-            Action::LogEvent { message } => {
-                let message = render_message(message, &trigger_info);
-                app.events.emit(NewEvent::new(
-                    Category::Automation,
-                    Severity::Info,
-                    &source,
-                    format!("{name} : {message}"),
-                ));
-                results.push(json!({"action": "log_event", "status": "ok"}));
-                ok += 1;
-            }
-            Action::DeviceCommand {
-                device_id,
-                command,
-                value,
-            } => {
-                if app.settings.get().automation.emergency_stop {
-                    blocked += 1;
-                    results.push(
-                        json!({"action": "device_command", "status": "blocked", "reason": "arrêt d'urgence actif"}),
-                    );
-                    app.events.emit(
-                        NewEvent::new(
-                            Category::Automation,
-                            Severity::Warning,
-                            &source,
-                            format!(
-                                "{name} : commande « {} » bloquée par l'arrêt d'urgence",
-                                command.label()
-                            ),
-                        )
-                        .device(*device_id),
-                    );
-                    continue;
-                }
-                // « Fermer le garage à 22 h » alors qu'il est déjà fermé : rien
-                // à envoyer, ce n'est pas un échec.
-                if app.devices.gate_target_reached(*device_id, *command) {
-                    ok += 1;
-                    results.push(json!({"action": "device_command", "status": "unchanged", "reason": "état déjà atteint d'après le dernier état rapporté"}));
-                    continue;
-                }
-                match app
-                    .devices
-                    .send_command(app, *device_id, *command, *value, &source)
-                    .await
-                {
-                    Ok(record) => {
-                        ok += 1;
-                        results.push(
-                            json!({"action": "device_command", "status": record.status, "command_id": record.id}),
-                        );
-                    }
-                    Err(e) => {
-                        failed += 1;
-                        results.push(json!({"action": "device_command", "status": "failed", "error": e.to_string()}));
-                    }
-                }
-            }
-            Action::Delay { seconds } => {
-                tokio::time::sleep(Duration::from_secs((*seconds).into())).await;
-                results.push(json!({"action": "delay", "status": "ok"}));
-            }
-            Action::RecordCamera { camera_id, seconds } => {
-                match recording::start(app, *camera_id, *seconds, &format!("Scénario « {name} »"), &source).await {
-                    Ok(row) => {
-                        ok += 1;
-                        results.push(json!({"action": "record_camera", "status": "ok", "recording_id": row.id}));
-                    }
-                    Err(e) => {
-                        failed += 1;
-                        results.push(json!({"action": "record_camera", "status": "failed", "error": e.to_string()}));
-                    }
-                }
-            }
-            Action::SetHouseMode { mode } => match house::set_mode(app, *mode, &source).await {
-                Ok(_) => {
-                    ok += 1;
-                    results.push(json!({"action": "set_house_mode", "status": "ok", "mode": mode}));
-                }
-                Err(e) => {
-                    failed += 1;
-                    results.push(json!({"action": "set_house_mode", "status": "failed", "error": e.to_string()}));
-                }
-            },
-        }
-    }
+    let mut run = Run {
+        app,
+        name,
+        source: &source,
+        trigger_info: &trigger_info,
+        ok: 0,
+        failed: 0,
+        blocked: 0,
+    };
+    let results = run_actions(&mut run, &def.actions).await;
+    let Run {
+        ok, failed, blocked, ..
+    } = run;
     let status = match (ok, failed, blocked) {
         (_, 0, 0) => "success",
         (0, _, b) if b > 0 && failed == 0 => "blocked",
@@ -1387,6 +1354,200 @@ pub async fn execute(app: &AppState, rule_id: Uuid, name: &str, def: &Definition
         None,
     )
     .await;
+}
+
+/// Exécution en cours d'une règle : identité et bilan des actions.
+struct Run<'a> {
+    app: &'a AppState,
+    name: &'a str,
+    source: &'a str,
+    trigger_info: &'a Value,
+    ok: u32,
+    failed: u32,
+    blocked: u32,
+}
+
+type ActionsFuture<'a> = Pin<Box<dyn Future<Output = Vec<Value>> + Send + 'a>>;
+
+/// Exécute une suite d'actions dans l'ordre et renvoie leur compte rendu. Un
+/// « Si / Sinon » évalue ses conditions quand il est atteint, après les délais
+/// qui le précèdent ; son compte rendu contient celui de la branche suivie.
+fn run_actions<'a>(run: &'a mut Run<'_>, actions: &'a [Action]) -> ActionsFuture<'a> {
+    Box::pin(async move {
+        let Run {
+            app,
+            name,
+            source,
+            trigger_info,
+            ..
+        } = *run;
+        let mut results = Vec::new();
+        for action in actions {
+            match action {
+                Action::Notify {
+                    severity,
+                    message,
+                    photo,
+                } => {
+                    let message = render_message(message, trigger_info);
+                    app.events.emit(NewEvent::new(
+                        Category::Automation,
+                        *severity,
+                        source,
+                        format!("{name} : {message}"),
+                    ));
+                    let (image, photo_error) = match photo {
+                        None => (None, None),
+                        Some(from) => match photo_camera(*from, trigger_info) {
+                            Some(id) => match detection::snapshot(app, id).await {
+                                Ok(bytes) => (Some(Arc::<[u8]>::from(bytes)), None),
+                                Err(e) => (None, Some(e)),
+                            },
+                            None => (None, Some("caméra du déclencheur inconnue".to_string())),
+                        },
+                    };
+                    let attached = image.is_some();
+                    dispatch(
+                        app,
+                        Notification {
+                            kind: NotificationKind::Automation,
+                            title: name.to_string(),
+                            message,
+                            severity: *severity,
+                            alert_id: None,
+                            ts: Utc::now(),
+                            image,
+                        },
+                    );
+                    run.ok += 1;
+                    match photo_error {
+                        // Notification envoyée sans photo : exécution partielle.
+                        Some(e) => {
+                            run.failed += 1;
+                            results.push(json!({"action": "notify", "status": "ok", "photo": "failed", "error": e}));
+                        }
+                        None if attached => {
+                            results.push(json!({"action": "notify", "status": "ok", "photo": "attached"}))
+                        }
+                        None => results.push(json!({"action": "notify", "status": "ok"})),
+                    }
+                }
+                Action::LogEvent { message } => {
+                    let message = render_message(message, trigger_info);
+                    app.events.emit(NewEvent::new(
+                        Category::Automation,
+                        Severity::Info,
+                        source,
+                        format!("{name} : {message}"),
+                    ));
+                    results.push(json!({"action": "log_event", "status": "ok"}));
+                    run.ok += 1;
+                }
+                Action::DeviceCommand {
+                    device_id,
+                    command,
+                    value,
+                } => {
+                    if app.settings.get().automation.emergency_stop {
+                        run.blocked += 1;
+                        results.push(
+                            json!({"action": "device_command", "status": "blocked", "reason": "arrêt d'urgence actif"}),
+                        );
+                        app.events.emit(
+                            NewEvent::new(
+                                Category::Automation,
+                                Severity::Warning,
+                                source,
+                                format!(
+                                    "{name} : commande « {} » bloquée par l'arrêt d'urgence",
+                                    command.label()
+                                ),
+                            )
+                            .device(*device_id),
+                        );
+                        continue;
+                    }
+                    // « Fermer le garage à 22 h » alors qu'il est déjà fermé : rien
+                    // à envoyer, ce n'est pas un échec.
+                    if app.devices.gate_target_reached(*device_id, *command) {
+                        run.ok += 1;
+                        results.push(json!({"action": "device_command", "status": "unchanged", "reason": "état déjà atteint d'après le dernier état rapporté"}));
+                        continue;
+                    }
+                    match app
+                        .devices
+                        .send_command(app, *device_id, *command, *value, source)
+                        .await
+                    {
+                        Ok(record) => {
+                            run.ok += 1;
+                            results.push(
+                                json!({"action": "device_command", "status": record.status, "command_id": record.id}),
+                            );
+                        }
+                        Err(e) => {
+                            run.failed += 1;
+                            results
+                                .push(json!({"action": "device_command", "status": "failed", "error": e.to_string()}));
+                        }
+                    }
+                }
+                Action::Delay { seconds } => {
+                    tokio::time::sleep(Duration::from_secs((*seconds).into())).await;
+                    results.push(json!({"action": "delay", "status": "ok"}));
+                }
+                Action::RecordCamera { camera_id, seconds } => {
+                    match recording::start(app, *camera_id, *seconds, &format!("Scénario « {name} »"), source).await
+                    {
+                        Ok(row) => {
+                            run.ok += 1;
+                            results.push(json!({"action": "record_camera", "status": "ok", "recording_id": row.id}));
+                        }
+                        Err(e) => {
+                            run.failed += 1;
+                            results
+                                .push(json!({"action": "record_camera", "status": "failed", "error": e.to_string()}));
+                        }
+                    }
+                }
+                Action::SetHouseMode { mode } => match house::set_mode(app, *mode, source).await {
+                    Ok(_) => {
+                        run.ok += 1;
+                        results.push(json!({"action": "set_house_mode", "status": "ok", "mode": mode}));
+                    }
+                    Err(e) => {
+                        run.failed += 1;
+                        results.push(json!({"action": "set_house_mode", "status": "failed", "error": e.to_string()}));
+                    }
+                },
+                Action::If {
+                    conditions,
+                    then,
+                    otherwise,
+                } => {
+                    let (checks, outcome) = check_conditions(app, conditions);
+                    match outcome {
+                        Ok(met) => {
+                            let branch = run_actions(run, if met { then } else { otherwise }).await;
+                            results.push(json!({
+                                "action": "if",
+                                "status": "ok",
+                                "branch": if met { "then" } else { "else" },
+                                "conditions": checks,
+                                "actions": branch,
+                            }));
+                        }
+                        // Donnée indisponible : aucune des deux branches n'est sûre.
+                        Err(e) => {
+                            run.failed += 1;
+                            results.push(json!({"action": "if", "status": "failed", "error": e, "conditions": checks}));
+                        }
+                    }
+                }
+            }
+        }
+        results
+    })
 }
 
 #[cfg(test)]
@@ -1673,6 +1834,120 @@ mod tests {
             actions: vec![Action::Delay { seconds: 3000 }, Action::Delay { seconds: 1000 }],
         };
         assert!(!validate_definition(&def, &ValidationContext::default()).is_empty());
+    }
+
+    fn away() -> Condition {
+        Condition::HouseMode {
+            modes: vec![HouseMode::Away],
+        }
+    }
+
+    fn log(message: &str) -> Action {
+        Action::LogEvent {
+            message: message.into(),
+        }
+    }
+
+    fn branch(then: Vec<Action>, otherwise: Vec<Action>) -> Action {
+        Action::If {
+            conditions: vec![away()],
+            then,
+            otherwise,
+        }
+    }
+
+    fn fields(def: &Definition) -> Vec<String> {
+        validate_definition(def, &ValidationContext::default())
+            .into_iter()
+            .map(|e| e.field)
+            .collect()
+    }
+
+    #[test]
+    fn branches_are_parsed_and_validated_recursively() {
+        let def: Definition = serde_json::from_value(json!({
+            "trigger": {"type": "interval", "minutes": 10},
+            "actions": [
+                {"type": "if", "conditions": [{"type": "house_mode", "modes": ["away"]}],
+                 "then": [{"type": "log_event", "message": "absents"}],
+                 "else": [{"type": "log_event", "message": " "}, {"type": "notify", "message": "photo", "photo": {"from": "trigger"}}]},
+                {"type": "log_event", "message": "suite"}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(&def).unwrap()["actions"][0]["else"][0]["type"],
+            "log_event"
+        );
+        assert_eq!(
+            fields(&def),
+            [
+                "definition.actions.0.else.0.message",
+                "definition.actions.0.else.1.photo"
+            ]
+        );
+        // Branche « sinon » facultative.
+        let only_then: Definition = serde_json::from_value(json!({
+            "trigger": {"type": "interval", "minutes": 10},
+            "actions": [{"type": "if", "conditions": [{"type": "house_mode", "modes": ["away"]}], "then": [{"type": "log_event", "message": "absents"}]}]
+        }))
+        .unwrap();
+        assert!(fields(&only_then).is_empty());
+    }
+
+    #[test]
+    fn branches_need_conditions_and_an_action() {
+        let def = Definition {
+            trigger: Trigger::Interval { minutes: 10 },
+            conditions: vec![],
+            actions: vec![Action::If {
+                conditions: vec![Condition::HouseMode { modes: vec![] }],
+                then: vec![],
+                otherwise: vec![],
+            }],
+        };
+        assert_eq!(
+            fields(&def),
+            ["definition.actions.0.conditions.0.modes", "definition.actions.0"]
+        );
+        let mut no_condition = def.clone();
+        no_condition.actions = vec![Action::If {
+            conditions: vec![],
+            then: vec![log("ok")],
+            otherwise: vec![],
+        }];
+        assert_eq!(fields(&no_condition), ["definition.actions.0.conditions"]);
+    }
+
+    #[test]
+    fn branch_depth_size_and_delays_are_bounded() {
+        let nested = |levels: usize| (0..levels).fold(log("fond"), |inner, _| branch(vec![inner], vec![]));
+        let def = |actions| Definition {
+            trigger: Trigger::Interval { minutes: 10 },
+            conditions: vec![],
+            actions,
+        };
+        assert!(fields(&def(vec![nested(MAX_BRANCH_DEPTH)])).is_empty());
+        assert_eq!(
+            fields(&def(vec![nested(MAX_BRANCH_DEPTH + 1)])),
+            ["definition.actions.0.then.0.then.0.then.0"]
+        );
+
+        let many = |n| (0..n).map(|_| log("ok")).collect::<Vec<_>>();
+        assert_eq!(
+            fields(&def(vec![branch(many(11), vec![])])),
+            ["definition.actions.0.then"]
+        );
+        let big = (0..4).map(|_| branch(many(10), vec![])).collect();
+        assert_eq!(fields(&def(big)), ["definition.actions"]);
+
+        // Délais : seule la branche la plus longue compte.
+        let wait = |seconds| Action::Delay { seconds };
+        assert!(fields(&def(vec![branch(vec![wait(3000)], vec![wait(3000)])])).is_empty());
+        assert_eq!(
+            fields(&def(vec![branch(vec![wait(3000)], vec![wait(10)]), wait(1000)])),
+            ["definition.actions"]
+        );
     }
 
     #[test]
