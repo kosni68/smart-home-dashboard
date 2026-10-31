@@ -97,7 +97,7 @@ export function RoomsPage() {
         <EmptyState icon={<Home className="size-6" />} title="Aucune pièce" description="Commencez par créer les pièces de la maison." />
       )}
 
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 3xl:grid-cols-3 4xl:grid-cols-4">
         {groups.map(({ room, devices: list }) => {
           const roomCameras = (cameras.data ?? []).filter((c) => c.room_id === (room?.id ?? null) && room);
           return (

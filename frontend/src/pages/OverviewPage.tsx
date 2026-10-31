@@ -203,7 +203,7 @@ function OverviewContent({
         {data.sensors.length === 0 ? (
           <NotConfigured description="Aucun capteur n'est configuré." link={{ to: '/rooms', label: 'Ajouter un capteur' }} />
         ) : (
-          <div className="grid grid-cols-1 gap-3 @xl:grid-cols-2 @4xl:grid-cols-3">
+          <div className="grid grid-cols-1 gap-3 @xl:grid-cols-2 @4xl:grid-cols-3 @7xl:grid-cols-4 @[100rem]:grid-cols-5 @[120rem]:grid-cols-6">
             {[...indoor, ...(outdoor ? [outdoor] : [])].map((s) => (
               <SensorCard
                 key={s.device_id}

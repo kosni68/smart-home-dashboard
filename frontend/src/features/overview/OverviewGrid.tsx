@@ -21,6 +21,7 @@ import { moveWidget, sizeInfo, stepSize, updateWidget, widgetSizes, widgetTitles
 
 /** Colonnes occupées sur une grille de 12 : moitié sur mobile pour les plus petits blocs, puis largeur demandée sur grand écran. */
 const sizeClass: Record<WidgetSize, string> = {
+  sixth: 'col-span-6 lg:col-span-3 2xl:col-span-2',
   quarter: 'col-span-6 lg:col-span-3',
   third: 'col-span-12 sm:col-span-6 lg:col-span-4',
   half: 'col-span-12 sm:col-span-6',

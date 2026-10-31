@@ -23,8 +23,12 @@ export const widgetTitles = {
 
 export type WidgetId = keyof typeof widgetTitles;
 
-/** Largeurs proposées, de la plus étroite à la plus large (sur grand écran ; tout passe en pleine largeur sur mobile). */
+/**
+ * Largeurs proposées, de la plus étroite à la plus large (sur grand écran ; tout passe en pleine largeur sur mobile).
+ * Un sixième n'est appliqué qu'à partir de 2xl et vaut un quart en dessous.
+ */
 export const widgetSizes = [
+  { id: 'sixth', label: '1/6', name: 'un sixième' },
   { id: 'quarter', label: '1/4', name: 'un quart' },
   { id: 'third', label: '1/3', name: 'un tiers' },
   { id: 'half', label: '1/2', name: 'la moitié' },
