@@ -3,7 +3,8 @@
 //! Chaque début de détection est enregistré avec le mode de la maison ; une
 //! photo instantanée réduite (vignette JPEG) y est jointe si l'option est
 //! activée, au plus une toutes les [`SNAPSHOT_INTERVAL`] par caméra. Les
-//! détections sont conservées aussi longtemps que les enregistrements vidéo.
+//! détections sont conservées aussi longtemps que les enregistrements vidéo,
+//! sauf celles mises en favoris, gardées jusqu'à leur suppression.
 
 use std::time::{Duration, Instant};
 
@@ -27,6 +28,11 @@ pub const SNAPSHOT_INTERVAL: Duration = Duration::from_secs(20);
 pub const THUMBNAIL_SIZE: u32 = 480;
 /// Détections renvoyées au plus pour une journée.
 const MAX_PER_DAY: i64 = 2000;
+/// Favoris renvoyés au plus (les plus récents).
+const MAX_FAVORITES: i64 = 500;
+
+const COLUMNS: &str =
+    "id, camera_id, detection, started_at, ended_at, house_mode, snapshot IS NOT NULL AS has_snapshot, favorite";
 
 #[derive(Debug, Clone, Serialize, FromRow)]
 pub struct DetectionRow {
@@ -37,6 +43,7 @@ pub struct DetectionRow {
     pub ended_at: Option<DateTime<Utc>>,
     pub house_mode: Option<String>,
     pub has_snapshot: bool,
+    pub favorite: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -44,6 +51,13 @@ pub struct Timeline {
     pub date: NaiveDate,
     pub from: DateTime<Utc>,
     pub to: DateTime<Utc>,
+    pub detections: Vec<DetectionRow>,
+    pub recordings: Vec<RecordingRow>,
+}
+
+/// Détections en favoris, tous jours confondus, et enregistrements qui les couvrent.
+#[derive(Debug, Clone, Serialize)]
+pub struct Favorites {
     pub detections: Vec<DetectionRow>,
     pub recordings: Vec<RecordingRow>,
 }
@@ -170,12 +184,11 @@ pub async fn day(
     camera_id: Option<Uuid>,
 ) -> Result<Timeline, sqlx::Error> {
     let (from, to) = day_bounds(tz, date);
-    let detections = sqlx::query_as(
-        "SELECT id, camera_id, detection, started_at, ended_at, house_mode, snapshot IS NOT NULL AS has_snapshot
-         FROM camera_detections
+    let detections = sqlx::query_as(&format!(
+        "SELECT {COLUMNS} FROM camera_detections
          WHERE started_at >= $1 AND started_at < $2 AND ($3::uuid IS NULL OR camera_id = $3)
-         ORDER BY started_at DESC LIMIT $4",
-    )
+         ORDER BY started_at DESC LIMIT $4"
+    ))
     .bind(from)
     .bind(to)
     .bind(camera_id)
@@ -191,6 +204,43 @@ pub async fn day(
     })
 }
 
+/// Favoris (les plus récents d'abord) et enregistrements qui les couvrent.
+pub async fn favorites(db: &PgPool, camera_id: Option<Uuid>) -> Result<Favorites, sqlx::Error> {
+    let detections: Vec<DetectionRow> = sqlx::query_as(&format!(
+        "SELECT {COLUMNS} FROM camera_detections
+         WHERE favorite AND ($1::uuid IS NULL OR camera_id = $1)
+         ORDER BY started_at DESC LIMIT $2"
+    ))
+    .bind(camera_id)
+    .bind(MAX_FAVORITES)
+    .fetch_all(db)
+    .await?;
+    let recordings = recording::covering(db, &detections).await?;
+    Ok(Favorites { detections, recordings })
+}
+
+/// Met une détection en favoris ou l'en retire (`None` si elle n'existe pas).
+pub async fn set_favorite(db: &PgPool, id: i64, favorite: bool) -> Result<Option<DetectionRow>, sqlx::Error> {
+    sqlx::query_as(&format!(
+        "UPDATE camera_detections SET favorite = $2 WHERE id = $1 RETURNING {COLUMNS}"
+    ))
+    .bind(id)
+    .bind(favorite)
+    .fetch_optional(db)
+    .await
+}
+
+/// Supprime une détection et sa photo (`None` si elle n'existe pas). Les
+/// enregistrements vidéo, qui peuvent couvrir d'autres détections, restent.
+pub async fn delete(db: &PgPool, id: i64) -> Result<Option<DetectionRow>, sqlx::Error> {
+    sqlx::query_as(&format!(
+        "DELETE FROM camera_detections WHERE id = $1 RETURNING {COLUMNS}"
+    ))
+    .bind(id)
+    .fetch_optional(db)
+    .await
+}
+
 pub async fn snapshot_of(db: &PgPool, id: i64) -> Result<Option<Vec<u8>>, sqlx::Error> {
     Ok(
         sqlx::query_scalar::<_, Option<Vec<u8>>>("SELECT snapshot FROM camera_detections WHERE id = $1")
@@ -202,13 +252,13 @@ pub async fn snapshot_of(db: &PgPool, id: i64) -> Result<Option<Vec<u8>>, sqlx::
 }
 
 pub async fn purge(db: &PgPool, days: u32) -> Result<u64, sqlx::Error> {
-    Ok(
-        sqlx::query("DELETE FROM camera_detections WHERE started_at < now() - make_interval(days => $1)")
-            .bind(i32::try_from(days).unwrap_or(i32::MAX))
-            .execute(db)
-            .await?
-            .rows_affected(),
+    Ok(sqlx::query(
+        "DELETE FROM camera_detections WHERE NOT favorite AND started_at < now() - make_interval(days => $1)",
     )
+    .bind(i32::try_from(days).unwrap_or(i32::MAX))
+    .execute(db)
+    .await?
+    .rows_affected())
 }
 
 #[cfg(test)]

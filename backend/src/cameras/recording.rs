@@ -28,6 +28,7 @@ use uuid::Uuid;
 use super::{
     get_camera,
     mediamtx::{MediaMtxClient, PRE_HOOK_MARGIN_SECONDS, PRE_SEGMENT_SECONDS, RecordedSpan, recording_path},
+    timeline::DetectionRow,
 };
 use crate::{
     error::{AppError, AppResult},
@@ -296,6 +297,28 @@ pub async fn between(
     .bind(from)
     .bind(to)
     .bind(camera_id)
+    .fetch_all(db)
+    .await
+}
+
+/// Enregistrements de la caméra d'une détection qui couvrent son début (à
+/// 30 s près : la vidéo démarre après l'événement), du plus ancien au plus récent.
+pub async fn covering(db: &PgPool, detections: &[DetectionRow]) -> Result<Vec<RecordingRow>, sqlx::Error> {
+    if detections.is_empty() {
+        return Ok(Vec::new());
+    }
+    let cameras: Vec<Uuid> = detections.iter().map(|d| d.camera_id).collect();
+    let starts: Vec<DateTime<Utc>> = detections.iter().map(|d| d.started_at).collect();
+    sqlx::query_as(&format!(
+        "SELECT {COLUMNS} FROM recordings r
+         WHERE EXISTS (
+             SELECT 1 FROM UNNEST($1::uuid[], $2::timestamptz[]) AS d (camera_id, started_at)
+             WHERE r.camera_id = d.camera_id AND r.started_at - interval '30 seconds' <= d.started_at
+               AND COALESCE(r.stopped_at, r.ends_at) >= d.started_at)
+         ORDER BY started_at LIMIT 1000"
+    ))
+    .bind(cameras)
+    .bind(starts)
     .fetch_all(db)
     .await
 }

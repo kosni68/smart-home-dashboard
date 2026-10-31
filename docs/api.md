@@ -68,7 +68,10 @@ Base : `/api` (servie par le backend, relayée par nginx). Réponses JSON, dates
 | GET | `/recordings?camera_id&limit&offset` | 👁 | Enregistrements vidéo (`status` ∈ `recording, completed, failed, interrupted`) |
 | DELETE | `/recordings/{id}` | 🛠 | Supprime un enregistrement (409 tant qu'il est en cours ou en vérification) et efface ses morceaux vidéo qu'aucun autre enregistrement ne recouvre ; 204 |
 | GET | `/recordings/{id}/video` | 👁 | Vidéo MP4 à partir du premier instant réellement enregistré (marge de 2 s avant/après). Enregistrement terminé : fichier mis en cache par le backend (1 Gio au plus, effacé après 1 h sans relecture) et servi avec requêtes partielles (`Range`) pour l'avance rapide. En cours : redirection (307) vers `/media/playback/get?path&start&duration&format=mp4`, sans avance rapide. 404 sans vidéo, 503 sans passerelle |
-| GET | `/cameras/timeline?date=AAAA-MM-JJ&camera_id` | 👁 | Journée locale (aujourd'hui par défaut) : `{date, from, to, detections, recordings}` ; détection : `{id, camera_id, detection ∈ motion, person, started_at, ended_at?, house_mode?, has_snapshot}` |
+| GET | `/cameras/timeline?date=AAAA-MM-JJ&camera_id` | 👁 | Journée locale (aujourd'hui par défaut) : `{date, from, to, detections, recordings}` ; détection : `{id, camera_id, detection ∈ motion, person, started_at, ended_at?, house_mode?, has_snapshot, favorite}` |
+| GET | `/cameras/favorites?camera_id` | 👁 | Détections en favoris, tous jours confondus (500 plus récentes) : `{detections, recordings}`, `recordings` limités aux vidéos qui couvrent un favori (à 30 s près) |
+| PUT | `/cameras/detections/{id}/favorite` | 🔑 | `{favorite}` → détection. Un favori n'est pas effacé à la fin de la durée de conservation (sa photo non plus ; la vidéo, gérée par la passerelle, l'est) |
+| DELETE | `/cameras/detections/{id}` | 🛠 | Supprime la détection et sa photo, pas la vidéo associée ; 204 |
 | GET | `/cameras/detections/{id}/snapshot` | 👁 | Vignette JPEG de la détection (404 sans photo) |
 | GET | `/events?category&min_severity&device_id&camera_id&from&to&search&limit&offset` | 👁 | Journal paginé (`has_more`) |
 | GET | `/alerts?status=active\|resolved\|all&limit&offset` | 👁 | Alertes |
@@ -223,7 +226,7 @@ Authentifié par le cookie de session, origine contrôlée, session revérifiée
 | `notification` | `{kind, title, message, severity, alert_id, ts}` |
 | `camera_status` | `{camera_id, status}` (`status.recording_until` pendant un enregistrement ; `status.activity` : `{listening, motion, person, last_motion_at, last_person_at, error}` si la détection ONVIF ou l'analyse de l'image est activée) |
 | `recording` | `{action: started\|extended\|finished, …}` |
-| `camera_detection` | `{id, camera_id, detection, started_at, has_snapshot}` : nouvelle détection de la chronologie |
+| `camera_detection` | `{id, camera_id, detection, started_at, has_snapshot}` : nouvelle détection de la chronologie ; `{action: favorite\|deleted, id, camera_id, …}` : favori modifié ou détection supprimée |
 | `device_state`, `device_command` | état rapporté / commande |
 | `house_mode` | `{mode, since, changed_by}` |
 | `matter_status` | `{commissioned}` : compte rendu du pont Matter modifié |

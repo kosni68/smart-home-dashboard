@@ -19,7 +19,7 @@ use crate::{
     cameras::{
         self, CameraView, GatewayStatus,
         recording::{self, RecordingRow, Video},
-        timeline::{self, Timeline},
+        timeline::{self, DetectionRow, Favorites, Timeline},
     },
     comfort::{self, ComfortReport, insights::ComfortInsights},
     devices::{
@@ -271,6 +271,43 @@ pub async fn detection_snapshot(
         .await?
         .ok_or_else(|| AppError::not_found("photo"))?;
     Ok(([(header::CONTENT_TYPE, "image/jpeg")], bytes).into_response())
+}
+
+#[derive(Debug, Deserialize)]
+pub struct FavoritesQuery {
+    #[serde(default)]
+    pub camera_id: Option<Uuid>,
+}
+
+pub async fn camera_favorites(
+    State(state): State<AppState>,
+    Viewer(_): Viewer,
+    ApiQuery(q): ApiQuery<FavoritesQuery>,
+) -> AppResult<Json<Favorites>> {
+    Ok(Json(timeline::favorites(&state.db, q.camera_id).await?))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct FavoriteInput {
+    pub favorite: bool,
+}
+
+/// Met une détection en favoris (tout utilisateur connecté, comme
+/// l'acquittement des alertes).
+pub async fn set_detection_favorite(
+    State(state): State<AppState>,
+    Authenticated(_): Authenticated,
+    ApiPath(id): ApiPath<i64>,
+    ApiJson(input): ApiJson<FavoriteInput>,
+) -> AppResult<Json<DetectionRow>> {
+    let row = timeline::set_favorite(&state.db, id, input.favorite)
+        .await?
+        .ok_or_else(|| AppError::not_found("détection"))?;
+    state.hub.publish(
+        "camera_detection",
+        &json!({ "action": "favorite", "id": row.id, "camera_id": row.camera_id, "favorite": row.favorite }),
+    );
+    Ok(Json(row))
 }
 
 pub async fn events(

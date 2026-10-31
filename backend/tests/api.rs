@@ -3061,6 +3061,128 @@ async fn camera_timeline_lists_detections_and_recordings(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn timeline_detections_can_be_favorited_and_deleted(pool: PgPool) {
+    let app = setup(pool).await;
+    let admin = app.admin().await;
+    let viewer = app.viewer().await;
+    let (_, cam, _) = app
+        .call(
+            Method::POST,
+            "/api/cameras",
+            Some(&admin),
+            Some(json!({"name": "Entrée", "stream_url": "rtsp://192.168.1.196:554/stream1"})),
+        )
+        .await;
+    let camera_id: Uuid = cam["id"].as_str().unwrap().parse().unwrap();
+    use smart_home::cameras::{onvif::Detection, timeline};
+    let old = Utc::now() - chrono::Duration::days(30);
+    timeline::record_start(app.state.clone(), camera_id, Detection::Person, old).await;
+    timeline::record_start(
+        app.state.clone(),
+        camera_id,
+        Detection::Motion,
+        old + chrono::Duration::hours(2),
+    )
+    .await;
+    // Vidéo démarrée 10 s après la première détection, et une autre sans rapport.
+    for start in [old + chrono::Duration::seconds(10), old + chrono::Duration::hours(5)] {
+        sqlx::query(
+            "INSERT INTO recordings (id, camera_id, path_name, started_at, ends_at, stopped_at, status, reason, source)
+             VALUES ($1, $2, 'cam-rec', $3, $4, $4, 'completed', 'Scénario', 'test')",
+        )
+        .bind(Uuid::new_v4())
+        .bind(camera_id)
+        .bind(start)
+        .bind(start + chrono::Duration::seconds(60))
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    }
+    let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM camera_detections ORDER BY started_at")
+        .fetch_all(&app.state.db)
+        .await
+        .unwrap();
+    let (person, motion) = (ids[0], ids[1]);
+
+    // Favoris : tout utilisateur connecté, pas l'invité du mode kiosque.
+    let favorite = format!("/api/cameras/detections/{person}/favorite");
+    let (s, _, _) = app
+        .call(Method::PUT, &favorite, None, Some(json!({"favorite": true})))
+        .await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    let (s, _, _) = app
+        .call(
+            Method::PUT,
+            "/api/cameras/detections/999999/favorite",
+            Some(&viewer),
+            Some(json!({"favorite": true})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    let (s, row, _) = app
+        .call(Method::PUT, &favorite, Some(&viewer), Some(json!({"favorite": true})))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{row}");
+    assert_eq!(row["favorite"], true);
+    assert_eq!(row["detection"], "person");
+
+    let (s, favorites, _) = app
+        .call(Method::GET, "/api/cameras/favorites", Some(&viewer), None)
+        .await;
+    assert_eq!(s, StatusCode::OK, "{favorites}");
+    let detections = favorites["detections"].as_array().unwrap();
+    assert_eq!(detections.len(), 1);
+    assert_eq!(detections[0]["id"], person);
+    assert_eq!(
+        favorites["recordings"].as_array().unwrap().len(),
+        1,
+        "seule la vidéo qui couvre le favori : {favorites}"
+    );
+    let (_, other, _) = app
+        .call(
+            Method::GET,
+            &format!("/api/cameras/favorites?camera_id={}", Uuid::new_v4()),
+            Some(&viewer),
+            None,
+        )
+        .await;
+    assert!(other["detections"].as_array().unwrap().is_empty());
+
+    // La purge de la durée de conservation épargne les favoris.
+    assert_eq!(timeline::purge(&app.state.db, 7).await.unwrap(), 1);
+    let left: Vec<i64> = sqlx::query_scalar("SELECT id FROM camera_detections")
+        .fetch_all(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(left, vec![person]);
+    let (s, _, _) = app
+        .call(
+            Method::DELETE,
+            &format!("/api/cameras/detections/{motion}"),
+            Some(&admin),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "déjà purgée");
+
+    // Suppression : administrateurs ; la vidéo associée reste.
+    let one = format!("/api/cameras/detections/{person}");
+    let (s, _, _) = app.call(Method::DELETE, &one, Some(&viewer), None).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, _, _) = app.call(Method::DELETE, &one, Some(&admin), None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (_, favorites, _) = app
+        .call(Method::GET, "/api/cameras/favorites", Some(&viewer), None)
+        .await;
+    assert!(favorites["detections"].as_array().unwrap().is_empty());
+    let recordings: i64 = sqlx::query_scalar("SELECT count(*) FROM recordings")
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(recordings, 2);
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn floor_plans_store_an_image_and_item_positions(pool: PgPool) {
     let app = setup(pool).await;
     let admin = app.admin().await;
