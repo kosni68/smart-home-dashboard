@@ -10,6 +10,7 @@ import type {
   AutomationRule,
   AutomationRun,
   Binding,
+  BrokerAccount,
   BindingInput,
   CameraDetection,
   CameraFavorites,
@@ -106,6 +107,7 @@ export const keys = {
   networkScan: ['network-scan'] as const,
   matter: ['matter'] as const,
   mqttStatus: ['mqtt-status'] as const,
+  brokerAccounts: ['mqtt-broker-accounts'] as const,
   explorerTopics: ['mqtt-explorer'] as const,
   explorerTopic: (topic: string, rev: number) => ['mqtt-explorer-topic', topic, rev] as const,
   shutters: ['shutters'] as const,
@@ -246,8 +248,13 @@ export const api = {
   cancelNetworkScan: () => http.del('/network/scan'),
   setMqttPassword: (password: string) => http.put<void>('/mqtt/password', { password }),
   clearMqttPassword: () => http.del('/mqtt/password'),
-  testMqtt: (body: { host?: string; port?: number; username?: string; password?: string }) =>
+  /** `internal` : broker intégré (compte du tableau de bord) au lieu du broker existant. */
+  testMqtt: (body: { host?: string; port?: number; username?: string; password?: string; internal?: boolean }) =>
     http.post<{ ok: boolean; message: string }>('/mqtt/test', body),
+  brokerAccounts: () => http.get<BrokerAccount[]>('/mqtt/broker/accounts'),
+  /** Crée le compte du module, ou remplace son mot de passe. */
+  putBrokerAccount: (username: string, password: string) => http.put<void>(`/mqtt/broker/accounts/${encodeURIComponent(username)}`, { password }),
+  deleteBrokerAccount: (username: string) => http.del(`/mqtt/broker/accounts/${encodeURIComponent(username)}`),
   /** Vide la mémoire des messages (explorateur compris). */
   clearDiagnostics: () => http.del('/mqtt/diagnostics'),
   /** Sans `since`, liste complète ; sinon, topics modifiés depuis cette révision. */
