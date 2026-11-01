@@ -186,6 +186,11 @@ pub fn router(state: AppState) -> Router {
             put(config_routes::set_mqtt_password).delete(config_routes::clear_mqtt_password),
         )
         .route("/mqtt/test", post(config_routes::test_mqtt))
+        .route("/mqtt/broker/accounts", get(config_routes::list_broker_accounts))
+        .route(
+            "/mqtt/broker/accounts/{username}",
+            put(config_routes::put_broker_account).delete(config_routes::delete_broker_account),
+        )
         .route("/discovery", get(discovery_routes::list))
         .route("/discovery/scan", post(discovery_routes::scan))
         .route("/discovery/{key}/adopt", post(discovery_routes::adopt))

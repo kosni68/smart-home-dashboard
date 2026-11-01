@@ -1368,6 +1368,171 @@ async fn mqtt_test_accepts_the_env_host_outside_allowed_networks(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn integrated_broker_files_follow_the_mode_and_accounts(pool: PgPool) {
+    let dir = std::env::temp_dir().join(format!("shd-test-broker-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let app = setup_with(
+        pool,
+        &[
+            ("MQTT_BROKER_CONFIG_DIR", dir.to_str().unwrap()),
+            ("MQTT_PASSWORD", "mot de:passe externe"),
+        ],
+    )
+    .await;
+    let admin = app.admin().await;
+    let passwd = dir.join("passwd");
+    let bridge = dir.join("bridge.conf");
+    let mqtt_settings = |mode: &str, host: &str| {
+        let mut value = serde_json::to_value(app.state.settings.get().mqtt).unwrap();
+        value["mode"] = json!(mode);
+        value["host"] = json!(host);
+        value
+    };
+
+    // Mode externe (par défaut) : rien pour le conteneur Mosquitto.
+    mqtt::broker::sync(&app.state).await.unwrap();
+    assert!(!passwd.exists());
+
+    // Mode interne : compte du tableau de bord, puis celui d'un module.
+    let internal = mqtt_settings("internal", "");
+    let (s, body, _) = app
+        .call(Method::PUT, "/api/settings/mqtt", Some(&admin), Some(internal))
+        .await;
+    assert_eq!(s, StatusCode::OK, "hôte facultatif en mode interne : {body}");
+    let (s, body, _) = app
+        .call(
+            Method::PUT,
+            "/api/mqtt/broker/accounts/shelly-salon",
+            Some(&admin),
+            Some(json!({ "password": "secret-module" })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{body}");
+    let content = std::fs::read_to_string(&passwd).unwrap();
+    assert!(content.starts_with("smart-home-dashboard:$7$1000$"), "{content}");
+    assert!(content.contains("\nshelly-salon:$7$1000$"), "{content}");
+    assert!(!content.contains("secret-module"), "empreintes uniquement");
+    assert!(!bridge.exists());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&passwd).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o640, "lisible par le groupe du conteneur Mosquitto");
+    }
+
+    let (s, body, _) = app
+        .call(Method::GET, "/api/mqtt/broker/accounts", Some(&admin), None)
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(body[0]["username"], "shelly-salon");
+    assert!(body[0].get("password_hash").is_none(), "{body}");
+
+    for (username, password) in [
+        ("smart-home-dashboard", "assez long"),
+        ("avec espace", "assez long"),
+        ("module", "court"),
+    ] {
+        let (s, body, _) = app
+            .call(
+                Method::PUT,
+                &format!("/api/mqtt/broker/accounts/{}", username.replace(' ', "%20")),
+                Some(&admin),
+                Some(json!({ "password": password })),
+            )
+            .await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{username} : {body}");
+    }
+    let viewer = app.viewer().await;
+    let (s, _, _) = app
+        .call(Method::GET, "/api/mqtt/broker/accounts", Some(&viewer), None)
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+
+    // Le tableau de bord joint le broker intégré avec son compte généré.
+    let cfg = mqtt::effective_config(&app.state).await;
+    assert_eq!(cfg.broker(), "mosquitto:1883");
+    assert_eq!(cfg.username.as_deref(), Some("smart-home-dashboard"));
+    assert!(cfg.readiness().is_ok(), "{:?}", cfg.readiness());
+    let again = mqtt::effective_config(&app.state).await;
+    assert_eq!(
+        cfg.password.as_ref().map(|p| p.expose().to_string()),
+        again.password.as_ref().map(|p| p.expose().to_string()),
+        "mot de passe généré une seule fois"
+    );
+
+    // Mode mixte : pont vers le broker existant, hôte obligatoire.
+    let without_host = mqtt_settings("mixed", "");
+    let (s, _, _) = app
+        .call(Method::PUT, "/api/settings/mqtt", Some(&admin), Some(without_host))
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+    let mixed = mqtt_settings("mixed", "192.168.1.171");
+    let (s, body, _) = app
+        .call(Method::PUT, "/api/settings/mqtt", Some(&admin), Some(mixed))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    mqtt::broker::sync(&app.state).await.unwrap();
+    let conf = std::fs::read_to_string(&bridge).unwrap();
+    assert!(conf.contains("\naddress 192.168.1.171:1883\n"), "{conf}");
+    assert!(conf.contains("\nremote_username ha-mqtt\nremote_password mot de:passe externe\n"));
+    assert!(mqtt::desired_filters(&app.state).contains("$SYS/broker/connection/smart-home-dashboard-bridge/state"));
+    assert_eq!(
+        mqtt::effective_config(&app.state).await.bridge_state_topic.as_deref(),
+        Some("$SYS/broker/connection/smart-home-dashboard-bridge/state")
+    );
+
+    // Suppression du compte, puis retour au mode externe.
+    let (s, _, _) = app
+        .call(
+            Method::DELETE,
+            "/api/mqtt/broker/accounts/shelly-salon",
+            Some(&admin),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    assert!(!std::fs::read_to_string(&passwd).unwrap().contains("shelly-salon"));
+    let (s, _, _) = app
+        .call(
+            Method::DELETE,
+            "/api/mqtt/broker/accounts/shelly-salon",
+            Some(&admin),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    let external = mqtt_settings("external", "192.168.1.171");
+    let (s, _, _) = app
+        .call(Method::PUT, "/api/settings/mqtt", Some(&admin), Some(external))
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    mqtt::broker::sync(&app.state).await.unwrap();
+    assert!(!passwd.exists() && !bridge.exists(), "broker arrêté en mode externe");
+    assert_eq!(mqtt::effective_config(&app.state).await.broker(), "192.168.1.171:1883");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn mqtt_test_of_the_integrated_broker_requires_docker(pool: PgPool) {
+    let app = setup(pool).await;
+    let admin = app.admin().await;
+    let (s, body, _) = app
+        .call(
+            Method::POST,
+            "/api/mqtt/test",
+            Some(&admin),
+            Some(json!({ "internal": true })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    assert_eq!(body["ok"], false);
+    assert!(
+        body["message"].as_str().unwrap().contains("MQTT_BROKER_CONFIG_DIR"),
+        "{body}"
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn initial_seed_is_applied_once(pool: PgPool) {
     let seed_path = concat!(env!("CARGO_MANIFEST_DIR"), "/seed/initial-setup.json");
     let app = setup_with(pool, &[("SEED_FILE", seed_path)]).await;

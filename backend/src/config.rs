@@ -45,6 +45,13 @@ pub struct MqttEnvConfig {
     pub username: Option<String>,
     pub password: Option<Secret>,
     pub client_id: String,
+    /// Broker intégré : nom du service sur le réseau Docker (port 1883).
+    pub broker_host: String,
+    /// Broker intégré : port publié aux modules du réseau local (affichage).
+    pub broker_public_port: u16,
+    /// Broker intégré : volume partagé avec le conteneur Mosquitto, où sont
+    /// écrits les comptes et le pont. `None` hors Docker : broker indisponible.
+    pub broker_config_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone)]
@@ -199,6 +206,9 @@ impl AppConfig {
                 username: get("MQTT_USERNAME"),
                 password: get("MQTT_PASSWORD").map(Secret::new),
                 client_id: get("MQTT_CLIENT_ID").unwrap_or_else(|| "smart-home-dashboard".into()),
+                broker_host: get("MQTT_BROKER_HOST").unwrap_or_else(|| "mosquitto".into()),
+                broker_public_port: parse_or(&get, "MQTT_BROKER_PORT", "1883")?,
+                broker_config_dir: get("MQTT_BROKER_CONFIG_DIR").map(PathBuf::from),
             },
             mediamtx: MediaMtxConfig {
                 enabled: parse_bool(&get, "MEDIAMTX_ENABLED", true)?,

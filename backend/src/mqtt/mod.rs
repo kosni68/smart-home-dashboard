@@ -1,5 +1,6 @@
-//! Service MQTT : connexion au broker existant, reconnexion progressive,
-//! abonnements dynamiques et transmission des messages au pipeline capteurs.
+//! Service MQTT : connexion au broker (existant ou intégré selon le mode),
+//! reconnexion progressive, abonnements dynamiques et transmission des
+//! messages au pipeline capteurs.
 //!
 //! Les messages reçus sont placés dans une file bornée (`INBOUND_CAPACITY`).
 //! Si le traitement ne suit pas, les nouveaux messages sont **abandonnés** et
@@ -7,6 +8,7 @@
 //! mémoire reste bornée.
 
 pub mod backoff;
+pub mod broker;
 pub mod diagnostics;
 pub mod discovery;
 pub mod topic;
@@ -31,6 +33,7 @@ use crate::{
     config::Secret,
     crypto,
     events::{Category, NewEvent, Severity},
+    settings::MqttMode,
     state::AppState,
 };
 
@@ -57,6 +60,8 @@ pub enum PasswordSource {
     None,
     Environment,
     Interface,
+    /// Compte du tableau de bord sur le broker intégré.
+    Generated,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -77,6 +82,9 @@ pub struct MqttStatus {
     pub messages_dropped: u64,
     pub last_message_at: Option<DateTime<Utc>>,
     pub subscriptions: Vec<String>,
+    /// Mode mixte : pont du broker intégré vers le broker externe connecté
+    /// (`None` tant que son état n'est pas connu).
+    pub bridge_connected: Option<bool>,
 }
 
 impl Default for MqttStatus {
@@ -98,6 +106,7 @@ impl Default for MqttStatus {
             messages_dropped: 0,
             last_message_at: None,
             subscriptions: Vec::new(),
+            bridge_connected: None,
         }
     }
 }
@@ -209,6 +218,10 @@ pub struct EffectiveConfig {
     pub keep_alive: u16,
     pub reconnect_min: Duration,
     pub reconnect_max: Duration,
+    /// Broker intégré inutilisable (hors Docker) : raison affichée.
+    pub unavailable: Option<String>,
+    /// Mode mixte : topic de l'état du pont vers le broker externe.
+    pub bridge_state_topic: Option<String>,
 }
 
 impl EffectiveConfig {
@@ -220,6 +233,9 @@ impl EffectiveConfig {
     pub fn readiness(&self) -> Result<(), String> {
         if !self.enabled {
             return Err("connexion MQTT désactivée dans la configuration".into());
+        }
+        if let Some(reason) = &self.unavailable {
+            return Err(reason.clone());
         }
         if self.host.trim().is_empty() {
             return Err("hôte du broker non configuré (MQTT_HOST ou page Configuration)".into());
@@ -235,16 +251,19 @@ impl EffectiveConfig {
     }
 }
 
+/// Broker du tableau de bord selon le mode : existant, ou intégré (modes
+/// interne et mixte).
 pub async fn effective_config(state: &AppState) -> EffectiveConfig {
+    match state.settings.get().mqtt.mode {
+        MqttMode::External => external_config(state).await,
+        MqttMode::Internal | MqttMode::Mixed => internal_config(state).await,
+    }
+}
+
+/// Broker existant : paramètres de Configuration › MQTT.
+pub async fn external_config(state: &AppState) -> EffectiveConfig {
     let s = state.settings.get().mqtt;
-    let (password, password_source) = match crypto::get_secret(&state.db, &state.crypto, PASSWORD_SECRET_KEY).await {
-        Ok(Some(p)) => (Some(Secret::new(p)), PasswordSource::Interface),
-        Ok(None) => env_password(state),
-        Err(err) => {
-            tracing::warn!(error = %err, "mot de passe MQTT enregistré illisible, utilisation de MQTT_PASSWORD");
-            env_password(state)
-        }
-    };
+    let (password, password_source) = external_password(state).await;
     EffectiveConfig {
         enabled: s.enabled,
         host: s.host,
@@ -256,6 +275,49 @@ pub async fn effective_config(state: &AppState) -> EffectiveConfig {
         keep_alive: s.keep_alive_seconds,
         reconnect_min: Duration::from_secs(s.reconnect_min_seconds.into()),
         reconnect_max: Duration::from_secs(s.reconnect_max_seconds.into()),
+        unavailable: None,
+        bridge_state_topic: None,
+    }
+}
+
+/// Broker intégré, joint sur le réseau Docker avec le compte généré.
+pub async fn internal_config(state: &AppState) -> EffectiveConfig {
+    let s = state.settings.get().mqtt;
+    let env = &state.config.mqtt;
+    let password = match broker::dashboard_password(state).await {
+        Ok(p) => Some(p),
+        Err(err) => {
+            tracing::warn!(error = %err, "mot de passe du broker intégré illisible");
+            None
+        }
+    };
+    EffectiveConfig {
+        enabled: s.enabled,
+        host: env.broker_host.clone(),
+        port: broker::INTERNAL_PORT,
+        username: Some(broker::DASHBOARD_USERNAME.into()),
+        password,
+        password_source: PasswordSource::Generated,
+        unavailable: env.broker_config_dir.is_none().then(|| {
+            "broker intégré indisponible : MQTT_BROKER_CONFIG_DIR non défini (déploiement Docker requis)".into()
+        }),
+        bridge_state_topic: (s.mode == MqttMode::Mixed).then(|| broker::bridge_state_topic(&s)),
+        client_id: s.client_id,
+        keep_alive: s.keep_alive_seconds,
+        reconnect_min: Duration::from_secs(s.reconnect_min_seconds.into()),
+        reconnect_max: Duration::from_secs(s.reconnect_max_seconds.into()),
+    }
+}
+
+/// Mot de passe du broker existant : saisi dans l'interface, sinon MQTT_PASSWORD.
+pub async fn external_password(state: &AppState) -> (Option<Secret>, PasswordSource) {
+    match crypto::get_secret(&state.db, &state.crypto, PASSWORD_SECRET_KEY).await {
+        Ok(Some(p)) => (Some(Secret::new(p)), PasswordSource::Interface),
+        Ok(None) => env_password(state),
+        Err(err) => {
+            tracing::warn!(error = %err, "mot de passe MQTT enregistré illisible, utilisation de MQTT_PASSWORD");
+            env_password(state)
+        }
     }
 }
 
@@ -317,10 +379,14 @@ pub fn describe_error(err: &ConnectionError) -> (MqttState, String) {
 
 /// Filtres à souscrire : liaisons des capteurs, topics d'état des
 /// équipements, filtres de diagnostic et découverte automatique (`#` le
-/// temps d'un scan, `#` et `$SYS/#` tant que l'explorateur est ouvert).
+/// temps d'un scan, `#` et `$SYS/#` tant que l'explorateur est ouvert), état
+/// du pont en mode mixte.
 pub fn desired_filters(state: &AppState) -> BTreeSet<String> {
     let mqtt = state.settings.get().mqtt;
     let mut filters: BTreeSet<String> = state.sensors.subscription_filters().into_iter().collect();
+    if mqtt.mode == MqttMode::Mixed {
+        filters.insert(broker::bridge_state_topic(&mqtt));
+    }
     filters.extend(state.devices.state_topics());
     filters.extend(mqtt.discovery_filters);
     if mqtt.auto_discovery {
@@ -349,6 +415,15 @@ pub async fn run_mqtt_service(
 ) {
     let mut last_reason: Option<String> = None;
     loop {
+        // Comptes et pont du broker intégré, à jour avant la connexion.
+        if let Err(err) = broker::sync(&state).await {
+            tracing::warn!(erreur = %format!("{err:#}"), "configuration du broker MQTT intégré impossible");
+            state.events.warn(
+                Category::Mqtt,
+                "mqtt",
+                format!("Configuration du broker MQTT intégré impossible : {err:#}"),
+            );
+        }
         let cfg = effective_config(&state).await;
         if let Err(reason) = cfg.readiness() {
             state.mqtt.update(|s| {
@@ -410,6 +485,7 @@ async fn run_connection(
         s.reconnect_attempts = 0;
         s.next_retry_at = None;
         s.subscriptions.clear();
+        s.bridge_connected = None;
     });
     state.hub.publish("mqtt_status", &handle.status());
     tracing::info!(broker = %cfg.broker(), "connexion au broker MQTT");
@@ -470,6 +546,9 @@ async fn run_connection(
                 }
                 Ok(Event::Incoming(Packet::Publish(p))) => {
                     handle.received.fetch_add(1, Ordering::Relaxed);
+                    if cfg.bridge_state_topic.as_deref() == Some(p.topic.as_str()) {
+                        report_bridge_state(state, p.payload.as_ref() == b"1");
+                    }
                     let received_at = Utc::now();
                     let msg = InboundMessage {
                         topic: p.topic.clone(),
@@ -518,6 +597,7 @@ async fn run_connection(
                         s.reconnect_attempts = backoff.attempts();
                         s.next_retry_at = chrono::Duration::from_std(delay).ok().map(|d| now + d);
                         s.subscriptions.clear();
+                        s.bridge_connected = None;
                     });
                     state.hub.publish("mqtt_status", &handle.status());
                     tracing::warn!(erreur = %message, délai_s = delay.as_secs_f32(), "nouvelle tentative MQTT programmée");
@@ -552,6 +632,25 @@ async fn run_connection(
             .info(Category::Mqtt, "mqtt", "Déconnexion volontaire du broker MQTT");
     }
     outcome
+}
+
+/// État du pont du mode mixte, annoncé par Mosquitto. Journalisé à la perte
+/// du pont et à son rétablissement, pas à chaque reconnexion du tableau de bord.
+fn report_bridge_state(state: &AppState, connected: bool) {
+    let previous = state.mqtt.status.read().expect("verrou MQTT").bridge_connected;
+    state.mqtt.update(|s| s.bridge_connected = Some(connected));
+    state.hub.publish("mqtt_status", &state.mqtt.status());
+    if connected && previous == Some(false) {
+        state
+            .events
+            .info(Category::Mqtt, "mqtt", "Pont vers le broker MQTT externe rétabli");
+    } else if !connected && previous != Some(false) {
+        state.events.warn(
+            Category::Mqtt,
+            "mqtt",
+            "Pont vers le broker MQTT externe déconnecté : ses modules ne sont plus relayés",
+        );
+    }
 }
 
 async fn sync_subscriptions(state: &AppState, client: &AsyncClient, current: &mut BTreeSet<String>) {
@@ -623,6 +722,8 @@ mod tests {
             keep_alive: 30,
             reconnect_min: Duration::from_secs(1),
             reconnect_max: Duration::from_secs(5),
+            unavailable: None,
+            bridge_state_topic: None,
         }
     }
 
