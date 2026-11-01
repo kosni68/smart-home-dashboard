@@ -12,6 +12,7 @@ mod auth_routes;
 mod config_routes;
 mod data_routes;
 mod discovery_routes;
+mod display_device_routes;
 mod explorer_routes;
 mod internal_routes;
 mod matter_routes;
@@ -180,6 +181,14 @@ pub fn router(state: AppState) -> Router {
         .route("/notifications/web-push/test", post(web_push_routes::test))
         .route("/settings", get(config_routes::get_settings))
         .route("/settings/{section}", put(config_routes::put_settings))
+        // Personnalisation de chaque appareil d'affichage
+        .route("/display-devices", get(display_device_routes::list))
+        .route(
+            "/display-devices/{id}",
+            get(display_device_routes::get)
+                .put(display_device_routes::save)
+                .delete(display_device_routes::delete),
+        )
         .route("/mqtt/status", get(config_routes::mqtt_status))
         .route(
             "/mqtt/password",

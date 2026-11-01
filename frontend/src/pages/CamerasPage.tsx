@@ -14,18 +14,11 @@ import { CameraPlayer } from '@/features/cameras/CameraPlayer';
 import { ActivityBadges } from '@/features/cameras/Detection';
 import { RecordButton, RecordingBadge } from '@/features/cameras/Recordings';
 import { CameraTimelinePanel } from '@/features/cameras/Timeline';
+import { readPref, writePref } from '@/features/personalization/devicePrefs';
 import { cn } from '@/lib/cn';
 import type { CameraView } from '@/types/api';
 
 const LAYOUT_KEY = 'shd-camera-layout';
-
-function readLayout(): string | null {
-  try {
-    return localStorage.getItem(LAYOUT_KEY);
-  } catch {
-    return null;
-  }
-}
 
 const gridClasses: Record<string, string> = {
   '1': 'grid-cols-1',
@@ -43,7 +36,7 @@ function autoLayout(count: number): string {
 export function CamerasPage() {
   const cameras = useQuery({ queryKey: keys.cameras, queryFn: api.cameras, refetchInterval: 30_000 });
   const settings = useQuery({ queryKey: keys.settings, queryFn: api.settings, staleTime: 60_000 });
-  const [layout, setLayout] = useState<string>(() => readLayout() ?? 'default');
+  const [layout, setLayout] = useState<string>(() => readPref(LAYOUT_KEY) ?? 'default');
   const [focused, setFocused] = useState<string | null>(null);
 
   const display = settings.data?.cameras;
@@ -58,11 +51,7 @@ export function CamerasPage() {
 
   const changeLayout = (value: string) => {
     setLayout(value);
-    try {
-      localStorage.setItem(LAYOUT_KEY, value);
-    } catch {
-      // préférence locale non conservée
-    }
+    writePref(LAYOUT_KEY, value);
   };
 
   return (

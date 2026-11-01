@@ -9,6 +9,7 @@ import { Button } from '@/components/ui/button';
 import { ConfirmDialog, Dialog } from '@/components/ui/dialog';
 import { Input, Select } from '@/components/ui/form';
 import { houseModes } from '@/features/house/HouseMode';
+import { readPref, writePref } from '@/features/personalization/devicePrefs';
 import { useAuth } from '@/hooks/useAuth';
 import { useToast } from '@/hooks/useToast';
 import { cn } from '@/lib/cn';
@@ -107,12 +108,8 @@ export const columnClasses: Record<string, string> = {
 const COLUMN_CHOICES = ['auto', '1', '2', '3', '4', '5', '6', '8'];
 
 function readColumns(): string {
-  try {
-    const value = localStorage.getItem(COLUMNS_KEY);
-    return value && value in columnClasses ? value : 'auto';
-  } catch {
-    return 'auto';
-  }
+  const value = readPref(COLUMNS_KEY);
+  return value && value in columnClasses ? value : 'auto';
 }
 
 /** Vitesse de l'aperçu au survol, et délai avant son lancement (survol bref ignoré). */
@@ -363,11 +360,7 @@ export function CameraTimelinePanel({ cameras }: { cameras: CameraView[] }) {
   };
   const changeColumns = (value: string) => {
     setColumns(value);
-    try {
-      localStorage.setItem(COLUMNS_KEY, value);
-    } catch {
-      // préférence locale non conservée
-    }
+    writePref(COLUMNS_KEY, value);
   };
   const favorite = useMutation({
     mutationFn: (d: CameraDetection) => api.setDetectionFavorite(d.id, !d.favorite),

@@ -1,3 +1,5 @@
+import { readPref, writePref, type DevicePrefKey } from '@/features/personalization/devicePrefs';
+
 /**
  * Dispositions en blocs (vue d'ensemble, mode kiosque), propres à chaque appareil :
  * ordre, largeur, hauteur et visibilité des blocs.
@@ -137,9 +139,9 @@ export function normalizeLayout(raw: unknown, defaults: OverviewLayout = default
   return result;
 }
 
-function loadLayout(key: string, defaults: OverviewLayout): OverviewLayout {
+function loadLayout(key: DevicePrefKey, defaults: OverviewLayout): OverviewLayout {
   try {
-    const raw = localStorage.getItem(key);
+    const raw = readPref(key);
     if (!raw) return defaults;
     const parsed = JSON.parse(raw) as { version?: unknown; widgets?: unknown };
     return parsed.version === VERSION ? normalizeLayout(parsed.widgets, defaults) : defaults;
@@ -148,12 +150,8 @@ function loadLayout(key: string, defaults: OverviewLayout): OverviewLayout {
   }
 }
 
-function saveLayout(key: string, layout: OverviewLayout): void {
-  try {
-    localStorage.setItem(key, JSON.stringify({ version: VERSION, widgets: layout }));
-  } catch {
-    // stockage indisponible : disposition conservée le temps de la session
-  }
+function saveLayout(key: DevicePrefKey, layout: OverviewLayout): void {
+  writePref(key, JSON.stringify({ version: VERSION, widgets: layout }));
 }
 
 const OVERVIEW_KEY = 'shd-overview-layout';

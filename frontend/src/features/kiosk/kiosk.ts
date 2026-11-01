@@ -1,3 +1,5 @@
+import { readPref, writePref } from '@/features/personalization/devicePrefs';
+
 /** Préférences du mode kiosque, propres à chaque appareil (tablette murale). */
 export interface KioskPrefs {
   /** Caméra affichée en direct (aucune par défaut). */
@@ -23,7 +25,7 @@ const HHMM = /^([01]\d|2[0-3]):([0-5]\d)$/;
 
 export function loadKioskPrefs(): KioskPrefs {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = readPref(STORAGE_KEY);
     if (!raw) return defaultKioskPrefs;
     const parsed = JSON.parse(raw) as Partial<KioskPrefs>;
     return {
@@ -39,11 +41,7 @@ export function loadKioskPrefs(): KioskPrefs {
 }
 
 export function saveKioskPrefs(prefs: KioskPrefs): void {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(prefs));
-  } catch {
-    // stockage indisponible : préférences conservées le temps de la session
-  }
+  writePref(STORAGE_KEY, JSON.stringify(prefs));
 }
 
 function minutesOf(hhmm: string): number | null {

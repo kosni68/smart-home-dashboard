@@ -3,6 +3,7 @@ import { lazy, Suspense, type ComponentType, type ReactNode } from 'react';
 import { Navigate, Outlet, RouterProvider, createBrowserRouter, useLocation } from 'react-router';
 import { AppShell } from '@/components/layout/AppShell';
 import { ErrorState, LoadingState } from '@/components/states';
+import { useDevicePrefsSync } from '@/features/personalization/devicePrefs';
 import { useAuth } from '@/hooks/useAuth';
 import { RealtimeProvider } from '@/hooks/useRealtime';
 import { LoginPage } from '@/pages/LoginPage';
@@ -22,9 +23,11 @@ function FullPage({ children }: { children: ReactNode }) {
 
 /** Pages authentifiées ; `shell` : navigation et en-tête (absents en mode kiosque). */
 function ProtectedLayout({ shell = true }: { shell?: boolean }) {
-  const { loading, error, canView, me } = useAuth();
+  const { loading, error, canView, me, user } = useAuth();
   const location = useLocation();
-  if (loading) {
+  // Personnalisation de l'appareil restaurée avant d'afficher les pages, qui la lisent à leur ouverture.
+  const prefsReady = useDevicePrefsSync(canView ? (user?.id ?? 'invité') : null, Boolean(user));
+  if (loading || (canView && !prefsReady)) {
     return (
       <FullPage>
         <Loader2 className="size-8 animate-spin text-accent" aria-label="Chargement" />
