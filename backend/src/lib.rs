@@ -16,6 +16,7 @@ pub mod config;
 pub mod config_transfer;
 pub mod crypto;
 pub mod devices;
+pub mod display_devices;
 pub mod energy;
 pub mod error;
 pub mod events;

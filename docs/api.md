@@ -116,6 +116,10 @@ Base : `/api` (servie par le backend, relayée par nginx). Réponses JSON, dates
 | POST | `/notifications/web-push/subscriptions` | 🔑 | `PushSubscription.toJSON()` (`{endpoint, keys: {p256dh, auth}}`, adresse HTTPS) → 201 ; un abonnement existant (même adresse) est rattaché au compte ; 20 appareils par compte |
 | DELETE | `/notifications/web-push/subscriptions/{id}` | 🔑 | Désabonne un appareil du compte (tout appareil pour un administrateur) |
 | POST | `/notifications/web-push/test` | 🔑 | Notification de test aux appareils du compte → `{ok, message}` |
+| GET | `/display-devices` | 🔑 | Appareils d'affichage `{id, name, user_agent, created_at, updated_at, last_seen_at}`, du plus récemment utilisé au plus ancien |
+| GET | `/display-devices/{id}?seen=` | 👁 | Personnalisation de l'appareil (mêmes champs et `prefs`) ; 404 tant qu'il n'a rien enregistré ; `seen=true` : lue par l'appareil lui-même à l'ouverture (`last_seen_at`) |
+| PUT | `/display-devices/{id}` | 🔑 | `{name, prefs}` : enregistre l'appareil (identifiant tiré au hasard par le navigateur) et remplace toute sa personnalisation ; `prefs` : valeurs texte du stockage du navigateur par clé `shd-…` (32 clés, 16 384 caractères chacune), opaques pour le serveur ; `updated_at` sert de révision ; 200 appareils au plus (409) |
+| DELETE | `/display-devices/{id}` | 🛠 | Oublie un appareil et sa personnalisation |
 | GET | `/mqtt/status` | 👁 | État de connexion ; `bridge_connected` : pont du mode mixte connecté (`null` : inconnu ou autre mode) |
 | PUT / DELETE | `/mqtt/password` | 🛠 | `{password}` (chiffré) / retour à `MQTT_PASSWORD` (broker existant) |
 | POST | `/mqtt/test` | 🛠 | `{host?, port?, username?, password?}` → `{ok, message}` : broker existant (réseaux autorisés uniquement) ; `{internal: true}` : broker intégré, avec le compte du tableau de bord |

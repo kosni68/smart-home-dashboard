@@ -4656,3 +4656,104 @@ async fn configuration_is_exported_and_imported(pool: PgPool) {
         .await;
     assert_eq!(s, StatusCode::FORBIDDEN);
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn display_device_personalization_is_saved_per_device(pool: PgPool) {
+    let app = setup(pool).await;
+    let admin = app.admin().await;
+    let viewer = app.viewer().await;
+    let id = Uuid::new_v4();
+    let uri = format!("/api/display-devices/{id}");
+
+    // Inconnu tant que l'appareil n'a rien enregistré.
+    let (s, _, _) = app.call(Method::GET, &uri, Some(&viewer), None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+
+    // Un lecteur enregistre la personnalisation de son appareil...
+    let prefs = json!({"shd-theme": "dark", "shd-overview-layout": "{\"version\":1,\"widgets\":[]}"});
+    let (s, body, _) = app
+        .call(
+            Method::PUT,
+            &uri,
+            Some(&viewer),
+            Some(json!({"name": " Tablette cuisine ", "prefs": prefs})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    assert_eq!(body["name"], "Tablette cuisine");
+    assert_eq!(body["prefs"], prefs);
+    let revision = body["updated_at"].clone();
+
+    // ... retrouvée telle quelle (à l'ouverture : dernière utilisation), puis remplacée entièrement.
+    let (_, saved, _) = app.call(Method::GET, &uri, Some(&viewer), None).await;
+    let (s, body, _) = app
+        .call(Method::GET, &format!("{uri}?seen=true"), Some(&viewer), None)
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!((&body["prefs"], &body["updated_at"]), (&prefs, &revision));
+    assert_eq!(saved["last_seen_at"], revision, "simple lecture");
+    assert_ne!(body["last_seen_at"], revision);
+    let (s, body, _) = app
+        .call(
+            Method::PUT,
+            &uri,
+            Some(&viewer),
+            Some(json!({"name": "Tablette cuisine", "prefs": {"shd-style": "geek"}})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    assert_eq!(body["prefs"], json!({"shd-style": "geek"}));
+    assert_ne!(body["updated_at"], revision);
+
+    // Liste des appareils, sans leurs préférences.
+    let (s, list, _) = app.call(Method::GET, "/api/display-devices", Some(&viewer), None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(list.as_array().unwrap().len(), 1);
+    assert_eq!(list[0]["id"], id.to_string());
+    assert!(list[0].get("prefs").is_none());
+
+    // Clés du stockage du navigateur seulement.
+    let (s, body, _) = app
+        .call(
+            Method::PUT,
+            &uri,
+            Some(&viewer),
+            Some(json!({"name": "Tablette cuisine", "prefs": {"token": "x"}})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["error"]["fields"][0]["field"], "prefs");
+
+    // Mode kiosque sans compte : lecture seule.
+    let (s, _, _) = app
+        .call(
+            Method::PUT,
+            "/api/settings/security",
+            Some(&admin),
+            Some(json!({"anonymous_read": true})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, body, _) = app.call(Method::GET, &uri, None, None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(body["prefs"], json!({"shd-style": "geek"}));
+    let (s, _, _) = app
+        .call(
+            Method::PUT,
+            &uri,
+            None,
+            Some(json!({"name": "Tablette cuisine", "prefs": {}})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    let (s, _, _) = app.call(Method::GET, "/api/display-devices", None, None).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+
+    // Suppression réservée aux administrateurs.
+    let (s, _, _) = app.call(Method::DELETE, &uri, Some(&viewer), None).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, _, _) = app.call(Method::DELETE, &uri, Some(&admin), None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (s, _, _) = app.call(Method::GET, &uri, Some(&admin), None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+}
