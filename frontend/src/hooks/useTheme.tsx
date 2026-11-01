@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { onDevicePrefsApplied, readPref, writePref } from '@/features/personalization/devicePrefs';
 
 export type ThemePreference = 'system' | 'light' | 'dark';
 const STORAGE_KEY = 'shd-theme';
@@ -39,33 +40,17 @@ export const themeStyles: readonly { id: ThemeStyle; label: string; description:
 ];
 
 function readPreference(): ThemePreference {
-  try {
-    const v = localStorage.getItem(STORAGE_KEY);
-    return v === 'light' || v === 'dark' ? v : 'system';
-  } catch {
-    return 'system';
-  }
+  const v = readPref(STORAGE_KEY);
+  return v === 'light' || v === 'dark' ? v : 'system';
 }
 
 function readStyle(): ThemeStyle {
-  try {
-    const v = localStorage.getItem(STYLE_KEY);
-    return themeStyles.find((s) => s.id === v)?.id ?? 'classic';
-  } catch {
-    return 'classic';
-  }
+  const v = readPref(STYLE_KEY);
+  return themeStyles.find((s) => s.id === v)?.id ?? 'classic';
 }
 
 function systemDark(): boolean {
   return typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(prefers-color-scheme: dark)').matches;
-}
-
-function store(key: string, value: string) {
-  try {
-    localStorage.setItem(key, value);
-  } catch {
-    // stockage indisponible (navigation privée) : préférence non conservée
-  }
 }
 
 interface ThemeContextValue {
@@ -95,6 +80,16 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     return () => mq.removeEventListener('change', onChange);
   }, []);
 
+  // Personnalisation de l'appareil restaurée depuis le serveur ou copiée d'un autre appareil.
+  useEffect(
+    () =>
+      onDevicePrefsApplied(() => {
+        setPref(readPreference());
+        setStyleState(readStyle());
+      }),
+    [],
+  );
+
   const lockedScheme = themeStyles.find((s) => s.id === style)?.scheme ?? null;
   const preferredScheme: 'light' | 'dark' = preference === 'system' ? (osDark ? 'dark' : 'light') : preference;
   const resolved = lockedScheme ?? preferredScheme;
@@ -106,12 +101,12 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 
   const setPreference = useCallback((p: ThemePreference) => {
     setPref(p);
-    store(STORAGE_KEY, p);
+    writePref(STORAGE_KEY, p);
   }, []);
 
   const setStyle = useCallback((s: ThemeStyle) => {
     setStyleState(s);
-    store(STYLE_KEY, s);
+    writePref(STYLE_KEY, s);
   }, []);
 
   const value = useMemo(

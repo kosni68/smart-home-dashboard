@@ -18,6 +18,7 @@ import { TwoFactorCard } from '@/features/account/TwoFactorCard';
 import { CameraSettings } from '@/features/settings/CameraSettings';
 import { ConfigTransfer } from '@/features/settings/ConfigTransfer';
 import { ThisDeviceCard } from '@/features/notifications/ThisDeviceCard';
+import { DevicePersonalizationCard } from '@/features/personalization/DevicePersonalizationCard';
 import { MqttSettings } from '@/features/settings/MqttSettings';
 import { SectionCard } from '@/features/settings/SectionCard';
 import { useSection } from '@/features/settings/useSection';
@@ -57,6 +58,7 @@ export function SettingsPage() {
         <div className="flex flex-col gap-4">
           <AdminNotice />
           <ThemeCard />
+          {user && <DevicePersonalizationCard />}
           {user && <AccountCard />}
           {user && <TwoFactorCard />}
           {user && <ThisDeviceCard />}
@@ -79,6 +81,7 @@ export function SettingsPage() {
         <TabsContent value="general">
           <div className="flex flex-col gap-4">
             <ThemeCard />
+            <DevicePersonalizationCard />
             <GeneralSettings />
             <ComfortSettings />
           </div>
@@ -141,7 +144,7 @@ function ThemeCard() {
   const current = themeStyles.find((s) => s.id === style);
   return (
     <Card>
-      <CardHeader title="Thème de cet appareil" description="Préférences enregistrées dans ce navigateur." />
+      <CardHeader title="Thème de cet appareil" description="Enregistré avec la personnalisation de cet appareil." />
       <CardBody className="flex flex-col gap-5">
         <div className="flex flex-col gap-1.5">
           <span id={styleId} className="text-sm font-medium text-ink">

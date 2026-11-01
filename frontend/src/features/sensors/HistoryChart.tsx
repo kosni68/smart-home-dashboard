@@ -5,6 +5,7 @@ import { Area, CartesianGrid, ComposedChart, Line, ReferenceArea, ReferenceDot, 
 import { api, keys } from '@/api/endpoints';
 import { EmptyState, ErrorState, Skeleton } from '@/components/states';
 import { Button } from '@/components/ui/button';
+import { readPref, writePref } from '@/features/personalization/devicePrefs';
 import { cn } from '@/lib/cn';
 import { celsiusToFahrenheit, formatNumber, kindLabel } from '@/lib/format';
 import type { HistoryResponse } from '@/types/api';
@@ -262,12 +263,8 @@ export const CURVE_SHAPES: { value: CurveShape; label: string; title: string; cu
 const CURVE_KEY = 'shd-history-curve';
 
 function readCurve(): CurveShape {
-  try {
-    const value = localStorage.getItem(CURVE_KEY);
-    return CURVE_SHAPES.find((c) => c.value === value)?.value ?? 'smooth';
-  } catch {
-    return 'smooth';
-  }
+  const value = readPref(CURVE_KEY);
+  return CURVE_SHAPES.find((c) => c.value === value)?.value ?? 'smooth';
 }
 
 /** Pictogramme de chaque forme, tracé sur les quatre mêmes mesures. */
@@ -428,11 +425,7 @@ export function HistoryChart({ kind, range, series, temperatureUnit = 'celsius',
   const panBy = (fraction: number) => setView(panWindow(domain, span * fraction, extent));
   const changeCurve = (value: CurveShape) => {
     setCurve(value);
-    try {
-      localStorage.setItem(CURVE_KEY, value);
-    } catch {
-      // préférence locale non conservée
-    }
+    writePref(CURVE_KEY, value);
   };
 
   const CustomTooltip = ({ active, label, payload }: TooltipLikeProps) => {

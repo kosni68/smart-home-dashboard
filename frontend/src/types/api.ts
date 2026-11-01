@@ -1349,6 +1349,27 @@ export interface WebPushInfo {
   subscriptions: WebPushSubscription[];
 }
 
+/** Appareil d'affichage (navigateur, tablette murale, application installée), sans sa personnalisation. */
+export interface DisplayDeviceSummary {
+  id: Uuid;
+  name: string;
+  user_agent: string | null;
+  created_at: IsoDate;
+  /** Dernier enregistrement de la personnalisation (sa révision). */
+  updated_at: IsoDate;
+  last_seen_at: IsoDate;
+}
+
+export interface DisplayDevice extends DisplayDeviceSummary {
+  /** Valeurs du stockage du navigateur, par clé (`shd-…`). */
+  prefs: Record<string, string>;
+}
+
+export interface DisplayDeviceInput {
+  name: string;
+  prefs: Record<string, string>;
+}
+
 export interface AutomationSettings {
   emergency_stop: boolean;
   max_runs_per_minute: number;
