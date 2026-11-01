@@ -10,6 +10,7 @@ pub mod api;
 pub mod app;
 pub mod auth;
 pub mod automation;
+pub mod babyphone;
 pub mod cameras;
 pub mod comfort;
 pub mod config;

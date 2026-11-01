@@ -68,6 +68,7 @@ const router = createBrowserRouter([
     children: [
       { index: true, element: page(() => import('@/pages/OverviewPage'), 'OverviewPage') },
       { path: 'cameras', element: page(() => import('@/pages/CamerasPage'), 'CamerasPage') },
+      { path: 'babyphone', element: page(() => import('@/pages/BabyphonePage'), 'BabyphonePage') },
       { path: 'temperatures', element: page(() => import('@/pages/TemperaturesPage'), 'TemperaturesPage') },
       { path: 'plan', element: page(() => import('@/pages/FloorPlanPage'), 'FloorPlanPage') },
       { path: 'rooms', element: page(() => import('@/pages/RoomsPage'), 'RoomsPage') },

@@ -8,6 +8,8 @@ import { StatusBadge, TimeAgo, cameraStatus, mqttStatus, sensorHealthStatus, sev
 import { Card, CardBody, CardHeader } from '@/components/ui/card';
 import { CameraPlayer } from '@/features/cameras/CameraPlayer';
 import { PollenNow } from '@/features/allergies/Pollen';
+import { useBabyphone, useBabyphoneSettings } from '@/features/babyphone/babyphone';
+import { BabyphoneCard } from '@/features/babyphone/BabyphoneStatus';
 import { ComfortInsightsPanel } from '@/features/comfort/ComfortInsights';
 import { VentilationAdvice } from '@/features/comfort/VentilationAdvice';
 import { ShutterGroupControls, ShutterRow } from '@/features/devices/ShutterControls';
@@ -52,8 +54,18 @@ export function useOverviewWidgets({ data, unit, showHumidity, previews, outdoor
   const weather = data.weather.snapshot?.data.current;
   const pollen = data.weather.snapshot?.data.pollen;
   const cameras = data.cameras.filter((c) => c.enabled).slice(0, previews);
+  const babyphoneSettings = useBabyphoneSettings();
+  const babyphone = useBabyphone(babyphoneSettings.enabled);
 
   return {
+    babyphone: babyphoneSettings.settings?.enabled ? (
+      <BabyphoneCard
+        data={babyphone.data}
+        settings={babyphoneSettings.settings}
+        sensor={data.sensors.find((s) => s.device_id === babyphoneSettings.settings?.sensor_device_id)}
+        unit={unit}
+      />
+    ) : null,
     'stat-outdoor': (
       <StatTile
         icon={<Thermometer className="size-4" aria-hidden />}

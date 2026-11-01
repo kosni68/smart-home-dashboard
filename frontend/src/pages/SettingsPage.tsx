@@ -15,6 +15,7 @@ import { Field, FormError, Input, Select } from '@/components/ui/form';
 import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { TwoFactorCard } from '@/features/account/TwoFactorCard';
+import { BabyphoneSettings } from '@/features/settings/BabyphoneSettings';
 import { CameraSettings } from '@/features/settings/CameraSettings';
 import { ConfigTransfer } from '@/features/settings/ConfigTransfer';
 import { ThisDeviceCard } from '@/features/notifications/ThisDeviceCard';
@@ -35,6 +36,7 @@ const adminTabs = [
   ['weather', 'Météo'],
   ['mqtt', 'MQTT'],
   ['cameras', 'Caméras'],
+  ['babyphone', 'Babyphone'],
   ['devices', 'Pièces et équipements'],
   ['energy', 'Énergie'],
   ['retention', 'Rétention'],
@@ -94,6 +96,9 @@ export function SettingsPage() {
         </TabsContent>
         <TabsContent value="cameras">
           <CameraSettings />
+        </TabsContent>
+        <TabsContent value="babyphone">
+          <BabyphoneSettings />
         </TabsContent>
         <TabsContent value="devices">
           <Card>

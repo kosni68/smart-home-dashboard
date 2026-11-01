@@ -10,7 +10,7 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use tracing_subscriber::{EnvFilter, fmt, prelude::*};
 
 use crate::{
-    alerts, api, auth, automation, cameras,
+    alerts, api, auth, automation, babyphone, cameras,
     config::{AppConfig, LogFormat},
     events::{self, Category, NewEvent, Severity},
     mqtt::{self, INBOUND_CAPACITY},
@@ -97,6 +97,7 @@ pub fn spawn_background(state: &AppState, rx: Receivers, tracker: &TaskTracker) 
     tracker.spawn(cameras::run_camera_monitor(state.clone(), token.clone()));
     tracker.spawn(cameras::recording::run_recording_watch(state.clone(), token.clone()));
     tracker.spawn(cameras::detection::run_detection(state.clone(), token.clone()));
+    tracker.spawn(babyphone::run_babyphone(state.clone(), token.clone()));
     tracker.spawn(push::run_push_sender(state.clone(), rx.push, token.clone()));
     tracker.spawn(webpush::run_web_push_sender(state.clone(), rx.web_push, token.clone()));
     tracker.spawn(alerts::run_alert_evaluator(state.clone(), token.clone()));

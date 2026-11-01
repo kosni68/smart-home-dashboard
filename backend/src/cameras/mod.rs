@@ -12,6 +12,7 @@ pub mod playback;
 pub mod probe;
 pub mod recording;
 pub mod saved;
+pub mod sound;
 pub mod timeline;
 
 use std::{

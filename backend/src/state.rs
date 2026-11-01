@@ -11,6 +11,7 @@ use crate::{
     alerts::{Notification, Notifier, UiNotifier},
     auth::LoginLimiter,
     automation::{AutomationHandle, Signal},
+    babyphone::BabyphoneService,
     cameras::{CameraService, mediamtx::MediaMtxClient},
     config::AppConfig,
     crypto::SecretBox,
@@ -49,6 +50,7 @@ pub struct AppStateInner {
     pub devices: DeviceService,
     pub automation: AutomationHandle,
     pub house: HouseService,
+    pub babyphone: BabyphoneService,
     pub weather: WeatherService,
     pub push: Arc<PushService>,
     pub web_push: Arc<WebPushService>,
@@ -97,6 +99,7 @@ impl AppState {
         let (events, events_rx) = EventSink::new(hub.clone(), 2_000);
         let settings = SettingsStore::load(&db, &config).await?;
         let house = HouseService::load(&db).await?;
+        let babyphone = BabyphoneService::load(&db).await?;
         let (mqtt, mqtt_rx) = MqttHandle::new();
         let (persister, measurements_rx) = Persister::new();
         let (automation, automation_rx) = AutomationHandle::new();
@@ -145,6 +148,7 @@ impl AppState {
             devices: DeviceService::new(publisher),
             automation,
             house,
+            babyphone,
             weather: WeatherService::new(weather_provider, http, &config.geocoding_api_base),
             login_limiter: LoginLimiter::default(),
             matter: MatterService::default(),

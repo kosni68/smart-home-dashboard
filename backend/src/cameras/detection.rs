@@ -195,6 +195,7 @@ pub(super) fn detection_started(
         .camera(cam.id),
     );
     app.automation.notify_camera(cam.id, &cam.name, kind);
+    crate::babyphone::camera_detection(app, cam, detection);
     tokio::spawn(timeline::record_start(app.clone(), cam.id, detection, at));
 }
 

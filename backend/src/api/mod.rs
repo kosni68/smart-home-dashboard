@@ -9,6 +9,7 @@
 
 mod allergy_routes;
 mod auth_routes;
+mod babyphone_routes;
 mod config_routes;
 mod data_routes;
 mod discovery_routes;
@@ -76,6 +77,8 @@ pub fn router(state: AppState) -> Router {
         .route("/system/health", get(data_routes::system_health))
         .route("/overview", get(data_routes::overview))
         .route("/house", get(data_routes::house_mode).put(data_routes::set_house_mode))
+        .route("/babyphone", get(babyphone_routes::get))
+        .route("/babyphone/armed", put(babyphone_routes::set_armed))
         .route("/sensors", get(data_routes::sensors))
         .route("/measurements/kinds", get(data_routes::kinds))
         .route("/measurements/history", get(data_routes::history))
