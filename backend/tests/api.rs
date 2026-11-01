@@ -1336,6 +1336,38 @@ async fn mqtt_without_password_is_not_attempted(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn mqtt_test_accepts_the_env_host_outside_allowed_networks(pool: PgPool) {
+    // Broker intégré : MQTT_HOST désigne une adresse hors ALLOWED_NETWORKS
+    // (réseau Docker), ici la boucle locale.
+    let app = setup_with(pool, &[("MQTT_HOST", "127.0.0.1")]).await;
+    let admin = app.admin().await;
+    let (s, body, _) = app
+        .call(
+            Method::POST,
+            "/api/mqtt/test",
+            Some(&admin),
+            Some(json!({ "host": "127.0.0.1", "port": 1, "password": "secret" })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    assert_eq!(body["ok"], false, "connexion tentée sur un port fermé : {body}");
+
+    let (s, body, _) = app
+        .call(
+            Method::POST,
+            "/api/mqtt/test",
+            Some(&admin),
+            Some(json!({ "host": "127.0.0.2", "port": 1, "password": "secret" })),
+        )
+        .await;
+    assert_eq!(
+        s,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "autre hôte toujours contrôlé : {body}"
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn initial_seed_is_applied_once(pool: PgPool) {
     let seed_path = concat!(env!("CARGO_MANIFEST_DIR"), "/seed/initial-setup.json");
     let app = setup_with(pool, &[("SEED_FILE", seed_path)]).await;

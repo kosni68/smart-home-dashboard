@@ -775,11 +775,15 @@ pub async fn test_mqtt(
     if let Some(password) = input.password.filter(|p| !p.is_empty()) {
         cfg.password = Some(Secret::new(password));
     }
-    state
-        .network
-        .resolve_and_check(&cfg.host, cfg.port)
-        .await
-        .map_err(|e| AppError::field("host", e))?;
+    // Hôte de MQTT_HOST accepté tel quel, comme à l'enregistrement : le broker
+    // intégré (« mosquitto ») a une adresse du réseau Docker.
+    if cfg.host != state.config.mqtt.host {
+        state
+            .network
+            .resolve_and_check(&cfg.host, cfg.port)
+            .await
+            .map_err(|e| AppError::field("host", e))?;
+    }
     let result = mqtt::test_connection(&cfg, Duration::from_secs(6)).await;
     Ok(Json(match result {
         Ok(message) => json!({ "ok": true, "message": message }),
