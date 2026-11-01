@@ -368,6 +368,7 @@ pub struct Settings {
     pub energy: EnergySettings,
     pub comfort: ComfortSettings,
     pub matter: crate::matter::MatterSettings,
+    pub babyphone: crate::babyphone::BabyphoneSettings,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -384,10 +385,11 @@ pub enum Section {
     Energy,
     Comfort,
     Matter,
+    Babyphone,
 }
 
 impl Section {
-    pub const ALL: [Section; 11] = [
+    pub const ALL: [Section; 12] = [
         Self::General,
         Self::Weather,
         Self::Retention,
@@ -399,6 +401,7 @@ impl Section {
         Self::Energy,
         Self::Comfort,
         Self::Matter,
+        Self::Babyphone,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -414,6 +417,7 @@ impl Section {
             Self::Energy => "energy",
             Self::Comfort => "comfort",
             Self::Matter => "matter",
+            Self::Babyphone => "babyphone",
         }
     }
 }
@@ -441,6 +445,7 @@ pub fn section_value(settings: &Settings, section: Section) -> Value {
         Section::Energy => serde_json::to_value(&settings.energy),
         Section::Comfort => serde_json::to_value(&settings.comfort),
         Section::Matter => serde_json::to_value(&settings.matter),
+        Section::Babyphone => serde_json::to_value(&settings.babyphone),
     };
     value.unwrap_or(Value::Null)
 }
@@ -458,6 +463,7 @@ pub fn apply_section(settings: &mut Settings, section: Section, value: Value) ->
         Section::Energy => settings.energy = serde_json::from_value(value)?,
         Section::Comfort => settings.comfort = serde_json::from_value(value)?,
         Section::Matter => settings.matter = serde_json::from_value(value)?,
+        Section::Babyphone => settings.babyphone = serde_json::from_value(value)?,
     }
     Ok(())
 }
@@ -664,6 +670,9 @@ pub fn validate_section(settings: &Settings, section: Section) -> AppResult<()> 
         }
         Section::Matter => {
             v.extend(crate::matter::validate_settings(&settings.matter));
+        }
+        Section::Babyphone => {
+            v.extend(crate::babyphone::validate_settings(&settings.babyphone));
         }
         Section::Comfort => {
             let c = &settings.comfort;

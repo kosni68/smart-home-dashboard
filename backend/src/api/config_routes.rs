@@ -13,6 +13,7 @@ use crate::{
     alerts::{self, AlertRule, AlertRuleInput, Notification, NotificationKind},
     auth::{self, Admin, Viewer},
     automation::{self, RuleInput, RuleRow, RunRow},
+    babyphone,
     cameras::{
         self, CameraInput, CameraView, onvif, probe,
         recording::{self, RecordInput, RecordingRow},
@@ -537,6 +538,7 @@ pub async fn get_settings(
                 "general": s.general,
                 "cameras": s.cameras,
                 "comfort": s.comfort,
+                "babyphone": s.babyphone,
                 "security": { "anonymous_read": s.security.anonymous_read, "device_commands_enabled": s.security.device_commands_enabled },
                 "automation": { "emergency_stop": s.automation.emergency_stop },
             }),
@@ -595,6 +597,11 @@ pub async fn put_settings(
             let parsed: matter::MatterSettings = serde_json::from_value(value.clone())
                 .map_err(|e| AppError::BadRequest(format!("paramètres Matter invalides : {e}")))?;
             matter::check_devices(&state, &parsed).await?;
+        }
+        Section::Babyphone => {
+            let parsed: babyphone::BabyphoneSettings = serde_json::from_value(value.clone())
+                .map_err(|e| AppError::BadRequest(format!("paramètres du babyphone invalides : {e}")))?;
+            babyphone::check_references(&state, &parsed).await?;
         }
         _ => {}
     }

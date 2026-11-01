@@ -977,6 +977,21 @@ async fn check_settings(
             next.general.outdoor_device_id = None;
         }
     }
+    if sections.contains(&Section::Babyphone) {
+        let b = &mut next.babyphone;
+        if let Some(id) = b.camera_id.filter(|id| !ctx.cameras.contains_key(id)) {
+            checks
+                .warnings
+                .push(format!("Babyphone : caméra introuvable ({id}), à choisir de nouveau."));
+            b.camera_id = None;
+        }
+        if let Some(id) = b.sensor_device_id.filter(|id| !final_devices.contains(id)) {
+            checks
+                .warnings
+                .push(format!("Babyphone : capteur introuvable ({id}), à choisir de nouveau."));
+            b.sensor_device_id = None;
+        }
+    }
     if sections.contains(&Section::Energy) {
         for (role, metric) in next.energy.roles.entries_mut() {
             let Some(m) = metric.as_ref() else { continue };

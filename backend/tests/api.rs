@@ -2793,6 +2793,143 @@ async fn house_mode_is_persisted_and_drives_scenarios(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn babyphone_can_be_hidden_configured_and_armed(pool: PgPool) {
+    let mut app = setup(pool.clone()).await;
+    let _writer = app.spawn_persister();
+    let admin = app.admin().await;
+    let viewer = app.viewer().await;
+
+    // Masqué par défaut : visible des lecteurs comme tel, sans journal ni armement.
+    let (s, state, _) = app.call(Method::GET, "/api/babyphone", Some(&viewer), None).await;
+    assert_eq!(s, StatusCode::OK, "{state}");
+    assert_eq!(state["enabled"], false);
+    assert_eq!(state["journal"], json!([]));
+    let (_, settings, _) = app.call(Method::GET, "/api/settings", Some(&viewer), None).await;
+    assert_eq!(settings["babyphone"]["enabled"], false);
+    let (s, _, _) = app
+        .call(
+            Method::PUT,
+            "/api/babyphone/armed",
+            Some(&viewer),
+            Some(json!({"armed": true})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "module masqué");
+    let (s, _, _) = app
+        .call(Method::PUT, "/api/babyphone/armed", None, Some(json!({"armed": true})))
+        .await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+
+    // Réglages : administrateurs uniquement, références et bornes vérifiées.
+    let (s, _, _) = app
+        .call(
+            Method::PUT,
+            "/api/settings/babyphone",
+            Some(&viewer),
+            Some(json!({"enabled": true})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, body, _) = app
+        .call(
+            Method::PUT,
+            "/api/settings/babyphone",
+            Some(&admin),
+            Some(json!({"enabled": true, "camera_id": Uuid::new_v4()})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(body["error"]["fields"][0]["field"], "camera_id");
+    let (s, cam, _) = app
+        .call(
+            Method::POST,
+            "/api/cameras",
+            Some(&admin),
+            Some(json!({"name": "Chambre", "stream_url": "rtsp://192.168.1.196:554/stream1"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{cam}");
+    let mut babyphone = json!({
+        "enabled": true,
+        "name": "Chambre des jumeaux",
+        "camera_id": cam["id"],
+        "monitoring": "manual",
+        "sound_threshold_db": 3,
+    });
+    let (s, body, _) = app
+        .call(
+            Method::PUT,
+            "/api/settings/babyphone",
+            Some(&admin),
+            Some(babyphone.clone()),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(body["error"]["fields"][0]["field"], "sound_threshold_db");
+    babyphone["sound_threshold_db"] = json!(-45);
+    let (s, saved, _) = app
+        .call(Method::PUT, "/api/settings/babyphone", Some(&admin), Some(babyphone))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{saved}");
+    assert_eq!(saved["sound_trigger_seconds"], 3, "valeurs par défaut complétées");
+
+    // Armement manuel par un lecteur connecté, conservé au redémarrage et journalisé.
+    let (_, state, _) = app.call(Method::GET, "/api/babyphone", Some(&viewer), None).await;
+    assert_eq!(state["enabled"], true);
+    assert_eq!(state["monitoring_active"], false, "désarmé");
+    let (s, state, _) = app
+        .call(
+            Method::PUT,
+            "/api/babyphone/armed",
+            Some(&viewer),
+            Some(json!({"armed": true})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{state}");
+    assert_eq!(state["arm"]["armed"], true);
+    assert_eq!(state["arm"]["changed_by"], "user:lecteur");
+    assert_eq!(state["monitoring_active"], true);
+    let reloaded = smart_home::babyphone::BabyphoneService::load(&pool).await.unwrap();
+    assert!(reloaded.arm_state().armed, "armement conservé au redémarrage");
+    let mut journal = Value::Null;
+    for _ in 0..50 {
+        journal = app.call(Method::GET, "/api/babyphone", Some(&viewer), None).await.1["journal"].clone();
+        if journal.as_array().is_some_and(|j| !j.is_empty()) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        journal[0]["message"], "Chambre des jumeaux : surveillance armée",
+        "{journal}"
+    );
+
+    // Masqué de nouveau : plus de surveillance ni d'armement, l'état est conservé.
+    let (s, _, _) = app
+        .call(
+            Method::PUT,
+            "/api/settings/babyphone",
+            Some(&admin),
+            Some(json!({"enabled": false})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let (_, state, _) = app.call(Method::GET, "/api/babyphone", Some(&viewer), None).await;
+    assert_eq!(state["enabled"], false);
+    assert_eq!(state["monitoring_active"], false);
+    assert_eq!(state["arm"]["armed"], true);
+    let (s, _, _) = app
+        .call(
+            Method::PUT,
+            "/api/babyphone/armed",
+            Some(&viewer),
+            Some(json!({"armed": false})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT);
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn branches_follow_conditions_at_execution_time(pool: PgPool) {
     let app = setup(pool).await;
     let admin = app.admin().await;

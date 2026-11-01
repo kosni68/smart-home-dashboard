@@ -340,7 +340,7 @@ fn clean_error(line: &str) -> String {
 }
 
 /// Lit les erreurs de FFmpeg ; renvoie la dernière à la fermeture du flux.
-fn capture_errors(child: &mut Child) -> JoinHandle<Option<String>> {
+pub(super) fn capture_errors(child: &mut Child) -> JoinHandle<Option<String>> {
     let stderr = child.stderr.take();
     tokio::spawn(async move {
         let mut last = None;
@@ -357,7 +357,7 @@ fn capture_errors(child: &mut Child) -> JoinHandle<Option<String>> {
 }
 
 /// Motif de l'arrêt de FFmpeg (dernière erreur affichée).
-async fn stopped(child: &mut Child, errors: JoinHandle<Option<String>>) -> String {
+pub(super) async fn stopped(child: &mut Child, errors: JoinHandle<Option<String>>) -> String {
     let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
     match tokio::time::timeout(Duration::from_secs(2), errors).await {
         Ok(Ok(Some(line))) => format!("lecture du flux impossible : {}", clean_error(&line)),
@@ -376,12 +376,79 @@ pub async fn snapshot(app: &AppState, camera_id: Uuid) -> Result<Vec<u8>, String
         .map_err(|e| e.to_string())?
 }
 
+/// Arguments FFmpeg : une seule image du flux, encodée en JPEG sur la sortie standard.
+fn grab_args(url: &str) -> Vec<String> {
+    [
+        "-hide_banner",
+        "-nostdin",
+        "-loglevel",
+        "error",
+        "-rtsp_transport",
+        "tcp",
+        "-timeout",
+        "15000000",
+        "-i",
+        url,
+        "-an",
+        "-sn",
+        "-dn",
+        "-frames:v",
+        "1",
+        "-vf",
+        "scale='min(1280,iw)':-2",
+        "-f",
+        "image2pipe",
+        "-c:v",
+        "mjpeg",
+        "-q:v",
+        "4",
+        "-",
+    ]
+    .into_iter()
+    .map(str::to_string)
+    .collect()
+}
+
+/// Photo prise directement sur le flux relayé, pour une caméra sans ONVIF ni
+/// analyse de l'image (flux secondaire de préférence).
+pub async fn grab_jpeg(app: &AppState, cam: &CameraRow) -> Result<Vec<u8>, String> {
+    let client = app
+        .cameras
+        .client
+        .clone()
+        .ok_or("passerelle vidéo désactivée : photo impossible")?;
+    let path = analysis_path(&cam.path_name, cam.substream_url.is_some(), &cam.transcode);
+    let ffmpeg = &app.config.ffmpeg_path;
+    let output = Command::new(ffmpeg)
+        .args(grab_args(&client.rtsp_url(&path)))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .output();
+    let output = tokio::time::timeout(Duration::from_secs(30), output)
+        .await
+        .map_err(|_| "la caméra n'a pas fourni d'image à temps".to_string())?
+        .map_err(|e| match e.kind() {
+            io::ErrorKind::NotFound => format!("FFmpeg introuvable ({ffmpeg})"),
+            _ => format!("lancement de FFmpeg impossible : {e}"),
+        })?;
+    if output.status.success() && !output.stdout.is_empty() {
+        return Ok(output.stdout);
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    Err(match stderr.lines().rev().find(|l| !l.trim().is_empty()) {
+        Some(line) => format!("photo impossible : {}", clean_error(line)),
+        None => "photo impossible : flux vidéo indisponible".into(),
+    })
+}
+
 /// Attend que la passerelle serve le chemin analysé ; faux si l'arrêt est
 /// demandé entre-temps. Avec `fresh_sync`, attend aussi une synchronisation
 /// postérieure à l'appel : celle qui suit l'ajout ou la modification de la
 /// caméra, sans quoi FFmpeg lirait un chemin absent ou sur le point d'être
 /// reconfiguré.
-async fn path_served(
+pub(super) async fn path_served(
     app: &AppState,
     client: &MediaMtxClient,
     path: &str,
