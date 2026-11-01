@@ -860,6 +860,69 @@ export interface HouseState {
   changed_by: string;
 }
 
+// --- Babyphone --------------------------------------------------------------
+
+/** Quand les alertes sont envoyées : en permanence, sur une plage horaire ou après armement. */
+export type BabyphoneMonitoring = 'always' | 'schedule' | 'manual';
+
+export interface BabyphoneSettings {
+  /** Module affiché ; masqué : absent du menu, des blocs et du kiosque, écoute arrêtée. */
+  enabled: boolean;
+  name: string;
+  camera_id: Uuid | null;
+  use_substream: boolean;
+  sensor_device_id: Uuid | null;
+  temperature_min: number;
+  temperature_max: number;
+  humidity_min: number;
+  humidity_max: number;
+  sound_detection: boolean;
+  sound_stream: 'main' | 'sub';
+  /** Seuil du bruit en dBFS (-90 à -5). */
+  sound_threshold_db: number;
+  sound_trigger_seconds: number;
+  sound_calm_seconds: number;
+  motion_alerts: boolean;
+  temperature_alerts: boolean;
+  monitoring: BabyphoneMonitoring;
+  schedule_start: string;
+  schedule_end: string;
+  notifications: boolean;
+  notification_severity: Exclude<Severity, 'debug'>;
+  notification_photo: boolean;
+  notification_interval_minutes: number;
+  record_on_sound: boolean;
+  record_seconds: number;
+}
+
+export interface BabyphoneSound {
+  listening: boolean;
+  /** Niveau le plus fort de la dernière seconde (dBFS). */
+  level_db: number | null;
+  /** Épisode de bruit (pleurs) en cours. */
+  noise: boolean;
+  noise_since: IsoDate | null;
+  last_noise_at: IsoDate | null;
+  error: string | null;
+}
+
+export type BabyphoneZone = 'ok' | 'low' | 'high';
+
+export interface BabyphoneStatus {
+  enabled: boolean;
+  arm: { armed: boolean; since: IsoDate; changed_by: string };
+  /** Surveillance en cours : les alertes sont envoyées. */
+  monitoring_active: boolean;
+  sound: BabyphoneSound;
+  temperature_zone: BabyphoneZone;
+  humidity_zone: BabyphoneZone;
+}
+
+export interface BabyphoneView extends BabyphoneStatus {
+  /** Événements des dernières 24 h, du plus récent au plus ancien. */
+  journal: EventRecord[];
+}
+
 // --- Automatisations --------------------------------------------------------
 
 export type CompareOp = '<' | '<=' | '>' | '>=';
@@ -1387,6 +1450,7 @@ export interface Settings {
   energy: EnergySettings;
   comfort: ComfortSettings;
   matter: MatterSettings;
+  babyphone: BabyphoneSettings;
 }
 
 export interface SettingsResponse extends Partial<Settings> {

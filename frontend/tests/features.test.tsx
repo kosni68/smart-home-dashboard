@@ -262,7 +262,8 @@ describe('kiosque personnalisable', () => {
   it('propose les blocs de la vue d’ensemble, masqués, dans une disposition distincte', () => {
     expect(loadKioskLayout()).toEqual(defaultKioskLayout);
     const visible = defaultKioskLayout.filter((w) => !w.hidden).map((w) => w.id);
-    expect(visible).toEqual(['kiosk-rooms', 'house-mode', 'ventilation', 'kiosk-camera']);
+    // Le babyphone n'apparaît que si le module est affiché (exclu sinon).
+    expect(visible).toEqual(['kiosk-rooms', 'house-mode', 'ventilation', 'kiosk-camera', 'babyphone']);
     expect(defaultKioskLayout.find((w) => w.id === 'kiosk-rooms')?.rows).toBe(2);
     expect(defaultKioskLayout.find((w) => w.id === 'plan')?.hidden).toBe(true);
     // Chaque bloc de la vue d'ensemble y figure une seule fois.

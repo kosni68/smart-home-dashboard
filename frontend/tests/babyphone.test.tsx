@@ -1,0 +1,270 @@
+import { screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { keys } from '@/api/endpoints';
+import { AppShell } from '@/components/layout/AppShell';
+import { defaultBabyphonePrefs, loadBabyphonePrefs, meterPercent, saveBabyphonePrefs } from '@/features/babyphone/babyphone';
+import { OverviewGrid } from '@/features/overview/OverviewGrid';
+import { defaultOverviewLayout } from '@/features/overview/layout';
+import { BabyphoneSettings as BabyphoneSettingsCard } from '@/features/settings/BabyphoneSettings';
+import { handleRealtimeMessage } from '@/hooks/useRealtime';
+import { BabyphonePage } from '@/pages/BabyphonePage';
+import type { BabyphoneSettings, BabyphoneView, CameraView } from '@/types/api';
+import { createClient, mockFetch, renderWithProviders, sensor } from './utils';
+
+const settings: BabyphoneSettings = {
+  enabled: true,
+  name: 'Chambre des jumeaux',
+  camera_id: 'cam-1',
+  use_substream: false,
+  sensor_device_id: 'dev-jumeaux',
+  temperature_min: 18,
+  temperature_max: 21,
+  humidity_min: 40,
+  humidity_max: 60,
+  sound_detection: true,
+  sound_stream: 'sub',
+  sound_threshold_db: -40,
+  sound_trigger_seconds: 3,
+  sound_calm_seconds: 30,
+  motion_alerts: false,
+  temperature_alerts: true,
+  monitoring: 'manual',
+  schedule_start: '19:30',
+  schedule_end: '07:30',
+  notifications: true,
+  notification_severity: 'warning',
+  notification_photo: true,
+  notification_interval_minutes: 5,
+  record_on_sound: false,
+  record_seconds: 60,
+};
+
+const view: BabyphoneView = {
+  enabled: true,
+  arm: { armed: false, since: '2026-11-01T19:00:00Z', changed_by: 'system' },
+  monitoring_active: false,
+  sound: { listening: true, level_db: -32, noise: true, noise_since: new Date(Date.now() - 90_000).toISOString(), last_noise_at: null, error: null },
+  temperature_zone: 'high',
+  humidity_zone: 'ok',
+  journal: [
+    {
+      id: 2,
+      ts: '2026-11-01T22:14:00Z',
+      category: 'camera',
+      severity: 'info',
+      source: 'babyphone',
+      device_id: null,
+      camera_id: 'cam-1',
+      message: 'Chambre des jumeaux : pleurs ou bruit détectés',
+      details: { kind: 'sound', level_db: -30 },
+    },
+    {
+      id: 1,
+      ts: '2026-11-01T21:00:00Z',
+      category: 'sensor',
+      severity: 'warning',
+      source: 'babyphone',
+      device_id: 'dev-jumeaux',
+      camera_id: null,
+      message: 'Chambre des jumeaux : Température trop haute dans la chambre : 21,6 °C (maximum 21 °C)',
+      details: { kind: 'temperature', zone: 'high' },
+    },
+  ],
+};
+
+const camera = {
+  id: 'cam-1',
+  name: 'Caméra chambre',
+  location: null,
+  enabled: true,
+  protocol: 'auto',
+  path_name: 'cam-1',
+  sub_path_name: null,
+  onvif_enabled: false,
+  motion_detection: false,
+  status: { state: 'online', tracks: ['H264', 'G711'] },
+} as unknown as CameraView;
+
+const twinsSensor = sensor({
+  device_id: 'dev-jumeaux',
+  name: 'Capteur jumeaux',
+  room_name: 'Chambre des jumeaux',
+  readings: [
+    { kind: 'temperature', value: 21.6, unit: '°C', ts: new Date().toISOString(), ts_source: 'reception', received_at: new Date().toISOString(), binding_id: 'b1', topic: 't' },
+    { kind: 'humidity', value: 50, unit: '%', ts: new Date().toISOString(), ts_source: 'reception', received_at: new Date().toISOString(), binding_id: 'b1', topic: 't' },
+  ],
+});
+
+function routes(babyphone: BabyphoneSettings = settings) {
+  return {
+    'GET /settings': { babyphone, general: { temperature_unit: 'celsius' }, cameras: { recording_enabled: false }, meta: {} },
+    'GET /babyphone': babyphone.enabled ? view : { ...view, enabled: false, journal: [] },
+    'GET /cameras': [camera],
+    'GET /sensors': [twinsSensor],
+    'GET /alerts': { items: [], limit: 50, offset: 0, has_more: false },
+    'GET /house': { mode: 'home', since: '2026-11-01T08:00:00Z', changed_by: 'system' },
+  };
+}
+
+afterEach(() => {
+  localStorage.removeItem('shd-babyphone');
+});
+
+describe('babyphone : masquer ou afficher le module', () => {
+  it('n’apparaît dans le menu que lorsque le module est affiché', async () => {
+    mockFetch(routes({ ...settings, enabled: false }));
+    const { unmount } = renderWithProviders(
+      <AppShell>
+        <p>contenu</p>
+      </AppShell>,
+    );
+    await screen.findAllByRole('link', { name: /caméras/i });
+    await waitFor(() => expect(screen.queryByRole('link', { name: 'Babyphone' })).not.toBeInTheDocument());
+    unmount();
+
+    mockFetch(routes());
+    renderWithProviders(
+      <AppShell>
+        <p>contenu</p>
+      </AppShell>,
+    );
+    expect(await screen.findByRole('link', { name: 'Babyphone' })).toHaveAttribute('href', '/babyphone');
+  });
+
+  it('propose à un administrateur de réafficher le module masqué', async () => {
+    const fetch = mockFetch({ ...routes({ ...settings, enabled: false }), 'PUT /settings/babyphone': (init?: RequestInit) => JSON.parse(String(init?.body)) });
+    renderWithProviders(<BabyphonePage />);
+    expect(await screen.findByText('Module babyphone masqué')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: /afficher le module/i }));
+    await waitFor(() => expect(fetch.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(true));
+    const put = fetch.mock.calls.find(([, init]) => init?.method === 'PUT');
+    expect(JSON.parse(String(put?.[1]?.body))).toMatchObject({ enabled: true, name: 'Chambre des jumeaux' });
+    // Aucune donnée du babyphone n'est demandée tant qu'il est masqué.
+    expect(fetch.mock.calls.some(([url]) => String(url).includes('/api/babyphone'))).toBe(false);
+  });
+
+  it('indique seulement à un lecteur que le module est masqué', async () => {
+    mockFetch(routes({ ...settings, enabled: false }));
+    renderWithProviders(<BabyphonePage />, { role: 'viewer' });
+    expect(await screen.findByText(/un administrateur peut l'afficher/i)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /afficher le module/i })).not.toBeInTheDocument();
+  });
+
+  it('masque le module après confirmation', async () => {
+    const fetch = mockFetch({ ...routes(), 'PUT /settings/babyphone': (init?: RequestInit) => JSON.parse(String(init?.body)) });
+    renderWithProviders(<BabyphonePage />);
+    await userEvent.click(await screen.findByRole('button', { name: /masquer le module/i }));
+    const dialog = await screen.findByRole('alertdialog');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Masquer' }));
+    await waitFor(() => expect(fetch.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(true));
+    const put = fetch.mock.calls.find(([, init]) => init?.method === 'PUT');
+    expect(JSON.parse(String(put?.[1]?.body))).toMatchObject({ enabled: false, camera_id: 'cam-1' });
+  });
+
+  it('retire le bloc de la vue d’ensemble, y compris de la liste des blocs masqués', () => {
+    const layout = defaultOverviewLayout.map((w) => (w.id === 'babyphone' || w.id === 'plan' ? { ...w, hidden: true } : w));
+    renderWithProviders(<OverviewGrid layout={layout} widgets={{}} editing onChange={vi.fn()} exclude={['babyphone']} />);
+    expect(screen.getByRole('button', { name: 'Afficher le bloc « Plan de la maison »' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Afficher le bloc « Babyphone »' })).not.toBeInTheDocument();
+  });
+});
+
+describe('babyphone : page de surveillance', () => {
+  it('affiche les pleurs en cours, le niveau sonore, la température et le journal', async () => {
+    mockFetch(routes());
+    renderWithProviders(<BabyphonePage />);
+    expect(await screen.findByRole('heading', { name: 'Chambre des jumeaux' })).toBeInTheDocument();
+    expect(await screen.findByText(/pleurs ou bruit depuis 1 min/i)).toBeInTheDocument();
+    const meter = screen.getByRole('meter', { name: 'Niveau sonore de la chambre' });
+    expect(meter).toHaveAttribute('aria-valuetext', '-32 dB');
+    expect(await screen.findByText('trop haute')).toBeInTheDocument();
+    expect(screen.getByText('1 épisode de pleurs ou de bruit.')).toBeInTheDocument();
+    expect(screen.getByText('Chambre des jumeaux : pleurs ou bruit détectés')).toBeInTheDocument();
+    expect(screen.getByText(/surveillance en pause \(désarmée\)/i)).toBeInTheDocument();
+  });
+
+  it('arme la surveillance manuelle pour un lecteur connecté', async () => {
+    const fetch = mockFetch({
+      ...routes(),
+      'PUT /babyphone/armed': (init?: RequestInit) => ({ ...view, arm: { ...view.arm, armed: JSON.parse(String(init?.body)).armed }, monitoring_active: true }),
+    });
+    renderWithProviders(<BabyphonePage />, { role: 'viewer' });
+    await userEvent.click(await screen.findByRole('button', { name: /armer la surveillance/i }));
+    await waitFor(() => expect(screen.getByRole('button', { name: /désarmer/i })).toBeInTheDocument());
+    const put = fetch.mock.calls.find(([, init]) => init?.method === 'PUT');
+    expect(JSON.parse(String(put?.[1]?.body))).toEqual({ armed: true });
+    expect(screen.queryByRole('button', { name: /masquer le module/i })).not.toBeInTheDocument();
+  });
+
+  it('mémorise les réglages de l’appareil (son, écran noir)', async () => {
+    mockFetch(routes());
+    renderWithProviders(<BabyphonePage />);
+    await userEvent.click(await screen.findByRole('button', { name: /écran noir/i }));
+    expect(screen.getByRole('button', { name: /écran noir : toucher pour afficher l'image/i })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: /son activé/i }));
+    expect(screen.getByRole('button', { name: /son coupé/i })).toHaveAttribute('aria-pressed', 'false');
+    expect(loadBabyphonePrefs().audioOnly).toBe(true);
+  });
+
+  it('invite à choisir une caméra', async () => {
+    mockFetch(routes({ ...settings, camera_id: null }));
+    renderWithProviders(<BabyphonePage />);
+    expect(await screen.findByText(/choisissez la caméra de la chambre/i)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /configurer le babyphone/i })).toHaveAttribute('href', '/settings?tab=babyphone');
+  });
+});
+
+describe('babyphone : configuration', () => {
+  it('affiche le module et enregistre les réglages', async () => {
+    const fetch = mockFetch({
+      ...routes({ ...settings, enabled: false }),
+      'PUT /settings/babyphone': (init?: RequestInit) => JSON.parse(String(init?.body)),
+    });
+    renderWithProviders(<BabyphoneSettingsCard />);
+    await userEvent.click(await screen.findByRole('switch', { name: /afficher le module babyphone/i }));
+    const start = screen.queryByLabelText('Début');
+    expect(start).not.toBeInTheDocument();
+    await userEvent.selectOptions(screen.getByLabelText('Surveillance'), 'schedule');
+    expect(screen.getByLabelText('Début')).toHaveValue('19:30');
+    await userEvent.click(screen.getByRole('button', { name: 'Enregistrer' }));
+    await waitFor(() => expect(fetch.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(true));
+    const put = fetch.mock.calls.find(([, init]) => init?.method === 'PUT');
+    expect(JSON.parse(String(put?.[1]?.body))).toMatchObject({ enabled: true, monitoring: 'schedule', camera_id: 'cam-1' });
+  });
+
+  it('signale l’enregistrement vidéo désactivé', async () => {
+    mockFetch(routes({ ...settings, record_on_sound: true }));
+    renderWithProviders(<BabyphoneSettingsCard />);
+    expect(await screen.findByText(/l'enregistrement vidéo est désactivé/i)).toBeInTheDocument();
+  });
+});
+
+describe('babyphone : temps réel et préférences', () => {
+  it('met à jour le niveau sonore sans recharger', () => {
+    const qc = createClient();
+    qc.setQueryData(keys.babyphone, view);
+    const invalidate = vi.fn();
+    const sound = { ...view.sound, level_db: -55, noise: false };
+    handleRealtimeMessage(qc, { type: 'babyphone_sound', data: sound }, invalidate, vi.fn());
+    expect(qc.getQueryData<BabyphoneView>(keys.babyphone)?.sound.level_db).toBe(-55);
+    expect(invalidate).not.toHaveBeenCalled();
+    handleRealtimeMessage(qc, { type: 'babyphone', data: { ...view, arm: { ...view.arm, armed: true } } }, invalidate, vi.fn());
+    expect(qc.getQueryData<BabyphoneView>(keys.babyphone)?.arm.armed).toBe(true);
+    expect(invalidate).toHaveBeenCalledWith(keys.babyphone);
+  });
+
+  it('place le niveau sur l’indicateur', () => {
+    expect(meterPercent(null)).toBe(0);
+    expect(meterPercent(-80)).toBe(0);
+    expect(meterPercent(-45)).toBe(50);
+    expect(meterPercent(0)).toBe(100);
+  });
+
+  it('ignore les préférences invalides', () => {
+    localStorage.setItem('shd-babyphone', JSON.stringify({ volume: 3, chime: 'oui', audioOnly: true }));
+    expect(loadBabyphonePrefs()).toEqual({ ...defaultBabyphonePrefs, audioOnly: true });
+    saveBabyphonePrefs({ ...defaultBabyphonePrefs, volume: 0.5 });
+    expect(loadBabyphonePrefs().volume).toBe(0.5);
+  });
+});

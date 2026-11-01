@@ -16,7 +16,9 @@ import { isWithin, loadKioskPrefs, saveKioskPrefs, type KioskPrefs } from '@/fea
 import { OverviewGrid } from '@/features/overview/OverviewGrid';
 import { defaultKioskLayout, isDefaultLayout, loadKioskLayout, saveKioskLayout, type OverviewLayout } from '@/features/overview/layout';
 import { useOverviewWidgets } from '@/features/overview/widgets';
+import { useBabyphoneSettings } from '@/features/babyphone/babyphone';
 import { useNow } from '@/hooks/useNow';
+import { useWakeLock } from '@/hooks/useWakeLock';
 import { cn } from '@/lib/cn';
 import { formatNumber, formatTemperature, formatTime, freshnessOf } from '@/lib/format';
 import { describeWeather } from '@/lib/weather';
@@ -24,33 +26,6 @@ import type { Extremes, Overview, SensorView, SettingsResponse } from '@/types/a
 
 /** Durée d'affichage après un toucher pendant la veille de nuit. */
 const WAKE_MS = 60_000;
-
-/** Garde l'écran allumé tant que la page est visible (si le navigateur le permet). */
-function useWakeLock(enabled: boolean) {
-  useEffect(() => {
-    const nav = navigator as Navigator & { wakeLock?: { request: (type: 'screen') => Promise<{ release: () => Promise<void> }> } };
-    if (!enabled || !nav.wakeLock) return;
-    let lock: { release: () => Promise<void> } | null = null;
-    let cancelled = false;
-    const acquire = () => {
-      if (document.visibilityState !== 'visible') return;
-      nav.wakeLock
-        ?.request('screen')
-        .then((l) => {
-          if (cancelled) void l.release();
-          else lock = l;
-        })
-        .catch(() => undefined);
-    };
-    acquire();
-    document.addEventListener('visibilitychange', acquire);
-    return () => {
-      cancelled = true;
-      document.removeEventListener('visibilitychange', acquire);
-      void lock?.release().catch(() => undefined);
-    };
-  }, [enabled]);
-}
 
 function useFullscreen() {
   const [active, setActive] = useState(() => typeof document !== 'undefined' && Boolean(document.fullscreenElement));
@@ -264,6 +239,7 @@ function KioskBoard({
     outdoorId: general?.outdoor_device_id ?? null,
     commandsEnabled: settings?.security?.device_commands_enabled ?? false,
   });
+  const babyphone = useBabyphoneSettings();
   const rooms = data.sensors.filter((s) => s.enabled);
   const camera = data.cameras.find((c) => c.id === cameraId && c.enabled);
 
@@ -303,6 +279,7 @@ function KioskBoard({
       widgets={widgets}
       editing={editing}
       onChange={onLayoutChange}
+      exclude={babyphone.enabled ? undefined : ['babyphone']}
       placeholders={{ 'kiosk-camera': 'Aucune caméra choisie : sélectionnez-la dans les réglages du kiosque, en haut à droite.' }}
     />
   );

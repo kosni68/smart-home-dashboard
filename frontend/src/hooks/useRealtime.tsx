@@ -1,7 +1,7 @@
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { keys } from '@/api/endpoints';
-import type { HouseState, MqttStatus, NotificationMessage, Overview, Reading, SensorView } from '@/types/api';
+import type { BabyphoneSound, BabyphoneStatus, BabyphoneView, HouseState, MqttStatus, NotificationMessage, Overview, Reading, SensorView } from '@/types/api';
 import { useToast, type ToastTone } from './useToast';
 
 export type ConnectionState = 'connecting' | 'open' | 'closed';
@@ -90,9 +90,22 @@ export function handleRealtimeMessage(
       qc.setQueryData<Overview>(keys.overview, (old) => (old ? { ...old, house } : old));
       break;
     }
+    case 'babyphone': {
+      const status = msg.data as BabyphoneStatus;
+      qc.setQueryData<BabyphoneView>(keys.babyphone, (old) => (old ? { ...old, ...status } : old));
+      invalidate(keys.babyphone);
+      break;
+    }
+    case 'babyphone_sound': {
+      // Niveau sonore publié chaque seconde : mise à jour directe, sans rechargement.
+      const sound = msg.data as BabyphoneSound;
+      qc.setQueryData<BabyphoneView>(keys.babyphone, (old) => (old ? { ...old, sound } : old));
+      break;
+    }
     case 'event':
       invalidate(keys.eventsAll);
       invalidate(keys.overview);
+      if ((msg.data as { source?: string } | null)?.source === 'babyphone') invalidate(keys.babyphone);
       break;
     case 'alert': {
       const { action, alert } = msg.data as { action: string; alert: { message: string; severity: string } };
@@ -147,7 +160,7 @@ export function handleRealtimeMessage(
         devices: [keys.devices, keys.sensors, keys.shutters, keys.switches, keys.gates, keys.discovery],
         bindings: [keys.bindings, keys.sensors, keys.discovery],
         cameras: [keys.cameras],
-        settings: [keys.settings, keys.weather, keys.energy, keys.emergency, keys.comfort, keys.comfortInsights, keys.webPush],
+        settings: [keys.settings, keys.weather, keys.energy, keys.emergency, keys.comfort, keys.comfortInsights, keys.webPush, keys.babyphone],
         alert_rules: [keys.alertRules],
         automations: [keys.automations],
         floor_plans: [keys.floorPlans],

@@ -16,6 +16,7 @@ export const widgetTitles = {
   comfort: 'Nuit et humidité',
   cameras: 'Caméras',
   alerts: 'Alertes actives',
+  babyphone: 'Babyphone',
   system: 'Système',
   weather: 'Météo actuelle',
   pollen: 'Pollens',
@@ -79,6 +80,8 @@ export const defaultOverviewLayout: OverviewLayout = [
   block('comfort', 'full'),
   block('cameras', 'two-thirds'),
   block('alerts', 'third'),
+  // Absent tant que le module babyphone est masqué.
+  block('babyphone', 'third'),
   block('system', 'third'),
   block('weather', 'third'),
   block('pollen', 'third'),
@@ -89,13 +92,16 @@ export const defaultOverviewLayout: OverviewLayout = [
   block('events', 'full'),
 ];
 
-/** Kiosque : les blocs de la vue d'ensemble sont proposés masqués, à afficher depuis la personnalisation. */
+/**
+ * Kiosque : les blocs de la vue d'ensemble sont proposés masqués, à afficher depuis la
+ * personnalisation, sauf le babyphone (absent tant que le module est masqué).
+ */
 export const defaultKioskLayout: OverviewLayout = [
   block('kiosk-rooms', 'two-thirds', { rows: 2 }),
   block('house-mode', 'third'),
   block('ventilation', 'third'),
   block('kiosk-camera', 'full'),
-  ...defaultOverviewLayout.filter((w) => w.id !== 'ventilation').map((w) => ({ ...w, hidden: true })),
+  ...defaultOverviewLayout.filter((w) => w.id !== 'ventilation').map((w) => ({ ...w, hidden: w.id !== 'babyphone' })),
 ];
 
 const VERSION = 1;

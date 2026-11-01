@@ -84,7 +84,9 @@ const screenReaderInstructions = {
 /**
  * Grille de blocs (vue d'ensemble, kiosque). Un contenu `null` ou absent n'a rien à
  * afficher pour l'instant : le bloc est omis, sauf en personnalisation où il reste
- * déplaçable, avec le message de `placeholders` s'il y en a un.
+ * déplaçable, avec le message de `placeholders` s'il y en a un. Les blocs de `exclude`
+ * (module masqué) n'apparaissent nulle part, pas même parmi les blocs masqués, mais
+ * gardent leur place dans la disposition enregistrée.
  */
 export function OverviewGrid({
   layout,
@@ -92,14 +94,16 @@ export function OverviewGrid({
   editing,
   onChange,
   placeholders,
+  exclude,
 }: {
   layout: OverviewLayout;
   widgets: Widgets;
   editing: boolean;
   onChange: (layout: OverviewLayout) => void;
   placeholders?: Partial<Record<WidgetId, string>>;
+  exclude?: readonly WidgetId[];
 }) {
-  const visible = layout.filter((w) => !w.hidden);
+  const visible = layout.filter((w) => !w.hidden && !exclude?.includes(w.id));
 
   if (!editing) {
     const shown = visible.filter((w) => widgets[w.id] != null);
@@ -117,7 +121,7 @@ export function OverviewGrid({
     );
   }
 
-  return <EditableGrid layout={layout} visible={visible} widgets={widgets} placeholders={placeholders} onChange={onChange} />;
+  return <EditableGrid layout={layout} visible={visible} widgets={widgets} placeholders={placeholders} exclude={exclude} onChange={onChange} />;
 }
 
 function EditableGrid({
@@ -125,12 +129,14 @@ function EditableGrid({
   visible,
   widgets,
   placeholders,
+  exclude,
   onChange,
 }: {
   layout: OverviewLayout;
   visible: WidgetLayout[];
   widgets: Widgets;
   placeholders?: Partial<Record<WidgetId, string>>;
+  exclude?: readonly WidgetId[];
   onChange: (layout: OverviewLayout) => void;
 }) {
   const [activeId, setActiveId] = useState<WidgetId | null>(null);
@@ -139,7 +145,7 @@ function EditableGrid({
     useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
   );
-  const hidden = layout.filter((w) => w.hidden);
+  const hidden = layout.filter((w) => w.hidden && !exclude?.includes(w.id));
   const indexOf = (id: WidgetId | null) => visible.findIndex((w) => w.id === id);
   const reset = () => {
     setActiveId(null);

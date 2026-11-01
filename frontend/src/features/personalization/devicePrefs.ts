@@ -27,6 +27,7 @@ export const devicePrefKeys = [
   'shd-camera-layout',
   'shd-timeline-columns',
   'shd-history-curve',
+  'shd-babyphone',
 ] as const;
 
 export type DevicePrefKey = (typeof devicePrefKeys)[number];

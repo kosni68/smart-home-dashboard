@@ -7,6 +7,7 @@ import { PageHeader } from '@/components/PageHeader';
 import { ErrorState, LoadingState } from '@/components/states';
 import { mqttStatus } from '@/components/status';
 import { Button } from '@/components/ui/button';
+import { useBabyphoneSettings } from '@/features/babyphone/babyphone';
 import { OverviewGrid } from '@/features/overview/OverviewGrid';
 import { defaultOverviewLayout, isDefaultLayout, loadOverviewLayout, saveOverviewLayout, type OverviewLayout } from '@/features/overview/layout';
 import { useOverviewWidgets } from '@/features/overview/widgets';
@@ -105,6 +106,7 @@ function OverviewContent({
   onLayoutChange: (layout: OverviewLayout) => void;
 }) {
   const widgets = useOverviewWidgets({ data, unit, showHumidity, previews, outdoorId, commandsEnabled });
+  const babyphone = useBabyphoneSettings();
 
   return (
     <div className="flex flex-col gap-4">
@@ -117,7 +119,7 @@ function OverviewContent({
           </Link>
         </div>
       )}
-      <OverviewGrid layout={layout} widgets={widgets} editing={editing} onChange={onLayoutChange} />
+      <OverviewGrid layout={layout} widgets={widgets} editing={editing} onChange={onLayoutChange} exclude={babyphone.enabled ? undefined : ['babyphone']} />
     </div>
   );
 }

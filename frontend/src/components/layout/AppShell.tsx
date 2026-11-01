@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import {
   Activity,
+  Baby,
   BellRing,
   Blinds,
   CloudSun,
@@ -40,11 +41,14 @@ export interface NavItem {
   to: string;
   label: string;
   icon: LucideIcon;
+  /** Module masquable : entrée absente tant qu'il est masqué. */
+  module?: 'babyphone';
 }
 
 export const navItems: NavItem[] = [
   { to: '/', label: "Vue d'ensemble", icon: LayoutDashboard },
   { to: '/cameras', label: 'Caméras', icon: Video },
+  { to: '/babyphone', label: 'Babyphone', icon: Baby, module: 'babyphone' },
   { to: '/temperatures', label: 'Températures', icon: Thermometer },
   { to: '/plan', label: 'Plan de la maison', icon: MapIcon },
   { to: '/rooms', label: 'Pièces et équipements', icon: Home },
@@ -62,10 +66,10 @@ export const navItems: NavItem[] = [
   { to: '/mqtt', label: 'Explorateur MQTT', icon: ListTree },
 ];
 
-function NavLinks({ onNavigate, alertCount }: { onNavigate?: () => void; alertCount: number }) {
+function NavLinks({ onNavigate, alertCount, items }: { onNavigate?: () => void; alertCount: number; items: NavItem[] }) {
   return (
     <nav aria-label="Navigation principale" className="flex flex-col gap-0.5">
-      {navItems.map(({ to, label, icon: Icon }) => (
+      {items.map(({ to, label, icon: Icon }) => (
         <NavLink
           key={to}
           to={to}
@@ -123,9 +127,11 @@ export function AppShell({ children }: { children: ReactNode }) {
   const settings = useQuery({ queryKey: keys.settings, queryFn: api.settings, enabled: canView, staleTime: 30_000 });
   const alertCount = alerts.data?.items.length ?? 0;
   const emergency = settings.data?.automation?.emergency_stop ?? false;
+  const modules = { babyphone: settings.data?.babyphone?.enabled ?? false };
+  const items = navItems.filter((n) => !n.module || modules[n.module]);
   const theme = themeCycle[preference];
   const ThemeIcon = theme.icon;
-  const current = navItems.find((n) => (n.to === '/' ? location.pathname === '/' : location.pathname.startsWith(n.to)));
+  const current = items.find((n) => (n.to === '/' ? location.pathname === '/' : location.pathname.startsWith(n.to)));
 
   return (
     <div className="min-h-dvh lg:grid lg:grid-cols-[16rem_1fr]">
@@ -138,7 +144,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           Maison connectée
         </Link>
         <div className="flex-1 overflow-y-auto">
-          <NavLinks alertCount={alertCount} />
+          <NavLinks alertCount={alertCount} items={items} />
         </div>
       </aside>
       </div>
@@ -153,7 +159,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                 <X className="size-5" />
               </button>
             </div>
-            <NavLinks alertCount={alertCount} onNavigate={() => setMenuOpen(false)} />
+            <NavLinks alertCount={alertCount} items={items} onNavigate={() => setMenuOpen(false)} />
           </div>
         </div>
       )}

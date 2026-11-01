@@ -17,11 +17,22 @@ export function CameraPlayer({
   useSubstream = false,
   autoPlay = true,
   className,
+  sound,
+  onSoundChange,
+  volume = 1,
+  onSoundBlocked,
 }: {
   camera: CameraView;
   useSubstream?: boolean;
   autoPlay?: boolean;
   className?: string;
+  /** Son piloté par la page (babyphone) ; sans cette prop, le bouton du lecteur le coupe ou l'active. */
+  sound?: boolean;
+  onSoundChange?: (on: boolean) => void;
+  /** Volume de 0 à 1. */
+  volume?: number;
+  /** Le navigateur refuse le son sans geste de l'utilisateur : lecture poursuivie sans le son. */
+  onSoundBlocked?: () => void;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -31,8 +42,13 @@ export function CameraPlayer({
   const [state, setState] = useState<PlayerState>({ kind: 'idle' });
   const [active, setActive] = useState(autoPlay);
   const [visible, setVisible] = useState(true);
-  const [muted, setMuted] = useState(true);
+  const [mutedState, setMuted] = useState(true);
   const [generation, setGeneration] = useState(0);
+  const muted = sound === undefined ? mutedState : !sound;
+  const onSoundBlockedRef = useRef(onSoundBlocked);
+  useEffect(() => {
+    onSoundBlockedRef.current = onSoundBlocked;
+  }, [onSoundBlocked]);
 
   const path = useSubstream && camera.sub_path_name ? camera.sub_path_name : camera.path_name;
   const codec = videoCodecOf(camera.status.tracks);
@@ -146,6 +162,37 @@ export function CameraPlayer({
     };
   }, [enabled, path, codec, camera.protocol, generation, scheduleRetry]);
 
+  // La lecture démarre toujours sans le son (autorisé sans geste de l'utilisateur) ;
+  // le son demandé est appliqué une fois l'image reçue, puis à chaque changement.
+  const playing = state.kind === 'playing';
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    video.volume = Math.min(1, Math.max(0, volume));
+    if (!playing) return;
+    video.muted = muted;
+    if (muted) return;
+    const blocked = () => {
+      video.muted = true;
+      setMuted(true);
+      void video.play().catch(() => undefined);
+      onSoundBlockedRef.current?.();
+    };
+    if (video.paused) {
+      video.play().catch(blocked);
+      return;
+    }
+    // Certains navigateurs mettent en pause la vidéo dont le son est activé sans geste de l'utilisateur.
+    video.addEventListener('pause', blocked, { once: true });
+    const timer = window.setTimeout(() => video.removeEventListener('pause', blocked), 1000);
+    return () => {
+      window.clearTimeout(timer);
+      video.removeEventListener('pause', blocked);
+    };
+  }, [muted, volume, playing]);
+
+  const toggleSound = () => (sound === undefined ? setMuted((m) => !m) : onSoundChange?.(!sound));
+
   const fullscreen = () => {
     const el = containerRef.current;
     if (!el) return;
@@ -222,7 +269,7 @@ export function CameraPlayer({
       </div>
       {state.kind === 'playing' && (
         <div className="absolute right-2 bottom-2 flex gap-1 opacity-100 transition-opacity sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100">
-          <button type="button" onClick={() => setMuted((m) => !m)} className="rounded-lg bg-black/60 p-2 text-white hover:bg-black/80" aria-label={muted ? 'Activer le son' : 'Couper le son'}>
+          <button type="button" onClick={toggleSound} className="rounded-lg bg-black/60 p-2 text-white hover:bg-black/80" aria-label={muted ? 'Activer le son' : 'Couper le son'}>
             {muted ? <VolumeX className="size-4" /> : <Volume2 className="size-4" />}
           </button>
           <button type="button" onClick={fullscreen} className="rounded-lg bg-black/60 p-2 text-white hover:bg-black/80" aria-label="Plein écran">

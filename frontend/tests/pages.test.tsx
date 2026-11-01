@@ -246,7 +246,8 @@ describe('navigation responsive', () => {
     expect(screen.queryByRole('dialog', { name: 'Menu de navigation' })).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Ouvrir le menu' }));
     const drawer = screen.getByRole('dialog', { name: 'Menu de navigation' });
-    expect(within(drawer).getAllByRole('link')).toHaveLength(navItems.length);
+    // Modules masquables (babyphone) absents tant qu'ils sont masqués.
+    expect(within(drawer).getAllByRole('link')).toHaveLength(navItems.filter((n) => !n.module).length);
     await userEvent.click(within(drawer).getByRole('link', { name: /températures/i }));
     expect(screen.queryByRole('dialog', { name: 'Menu de navigation' })).not.toBeInTheDocument();
   });

@@ -44,6 +44,7 @@ const settingsLabels: Record<string, string> = {
   energy: 'Énergie',
   comfort: 'Confort',
   matter: 'Commande vocale',
+  babyphone: 'Babyphone',
 };
 
 /** Nom du fichier exporté (heure locale) : smarthome-config-AAAA-MM-JJ_HHMMSS.json. */
