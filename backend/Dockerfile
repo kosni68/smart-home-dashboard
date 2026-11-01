@@ -4,9 +4,10 @@
 # --- Compilation -------------------------------------------------------------
 FROM rust:1-slim-bookworm AS builder
 WORKDIR /build
-# Dossier des copies des vidéos des favoris, copié avec son propriétaire dans
-# l'image finale (sans shell) : le volume monté dessus en hérite.
-RUN mkdir -p /out/videos
+# Dossiers copiés avec leur propriétaire dans l'image finale (sans shell) : les
+# volumes montés dessus en héritent. Copies des vidéos des favoris ; comptes et
+# pont du broker MQTT intégré, lisibles par le groupe (conteneur Mosquitto).
+RUN mkdir -p /out/videos /out/mosquitto && chmod 750 /out/mosquitto
 
 # Dépendances compilées dans une couche dédiée (cache Docker).
 COPY Cargo.toml Cargo.lock ./
@@ -55,9 +56,11 @@ COPY --from=builder /build/target/release/smart-home-backend /app/smart-home-bac
 COPY --from=ffmpeg /opt/ffmpeg/bin/ffmpeg /usr/local/bin/ffmpeg
 COPY seed /app/seed
 COPY --from=builder --chown=65532:65532 /out/videos /data/videos
+COPY --from=builder --chown=65532:65532 /out/mosquitto /data/mosquitto
 ENV BIND_ADDR=0.0.0.0:8080 \
     SEED_FILE=/app/seed/initial-setup.json \
     SAVED_VIDEOS_DIR=/data/videos \
+    MQTT_BROKER_CONFIG_DIR=/data/mosquitto \
     LOG_FORMAT=json
 EXPOSE 8080
 USER nonroot

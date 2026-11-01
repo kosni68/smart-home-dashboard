@@ -1,15 +1,15 @@
 # Smart Home Dashboard — déploiement Docker Compose.
-# Les caméras restent EXTERNES (réseau local). Le broker MQTT est soit un
-# broker existant du réseau local, soit le broker intégré (profil « mqtt »,
-# optionnel). Seul le pont Matter (optionnel) utilise le réseau hôte,
+# Les caméras restent EXTERNES (réseau local). Le broker MQTT est un broker
+# existant du réseau local, le broker intégré, ou les deux reliés : choix dans
+# Configuration › MQTT. Seul le pont Matter (optionnel) utilise le réseau hôte,
 # indispensable à la découverte des assistants vocaux.
 #
 # Ports publiés sur l'hôte :
 #   - HTTP_PORT (8080/tcp)   interface web + API + flux vidéo relayés
 #   - WEBRTC_PORT (8189/udp et 8189/tcp)  transport média WebRTC
 #   - HTTPS_PORT (443/tcp)   interface en HTTPS (profil « https », optionnel)
-#   - MQTT_BROKER_PORT (1883/tcp)  broker MQTT intégré (profil « mqtt »,
-#     optionnel)
+#   - MQTT_BROKER_PORT (1883/tcp)  broker MQTT intégré (en écoute dans les
+#     modes « Interne » et « Mixte » seulement)
 #   - MATTER_PORT (5540/udp) et mDNS (5353/udp)  pont Matter (profil « matter »,
 #     optionnel, réseau hôte)
 
@@ -54,6 +54,8 @@ services:
       MQTT_USERNAME: ${MQTT_USERNAME:-}
       MQTT_PASSWORD: ${MQTT_PASSWORD:-}
       MQTT_CLIENT_ID: ${MQTT_CLIENT_ID:-smart-home-dashboard}
+      # Broker intégré : port annoncé aux modules dans Configuration › MQTT.
+      MQTT_BROKER_PORT: ${MQTT_BROKER_PORT:-1883}
       MEDIAMTX_API_URL: http://mediamtx:9997
       MEDIAMTX_PLAYBACK_URL: http://mediamtx:9996
       MEDIAMTX_API_USER: ${MEDIAMTX_API_USER:?définissez MEDIAMTX_API_USER dans .env}
@@ -70,30 +72,34 @@ services:
       # Copies des vidéos des favoris, conservées au-delà de la durée de
       # conservation des enregistrements.
       - saved-videos:/data/videos
+      # Comptes et pont du broker intégré, lus par le service mosquitto.
+      - mqtt-broker:/data/mosquitto
     # « internal » : base de données ; « lan » : accès au broker MQTT (réseau
     # local ou intégré) et au fournisseur météo.
     networks: [internal, lan]
     stop_grace_period: 20s
 
-  # Broker MQTT intégré optionnel : activé par COMPOSE_PROFILES=mqtt dans .env,
-  # à la place d'un broker existant. Comptes générés à chaque démarrage depuis
-  # .env (voir deploy/mosquitto/start.sh). Le backend le joint par son nom
-  # (MQTT_HOST=mosquitto, MQTT_PORT=1883) ; les modules du réseau local par
-  # l'IP de la machine Docker et MQTT_BROKER_PORT.
+  # Broker MQTT intégré, piloté depuis Configuration › MQTT : arrêté en mode
+  # « Externe », en écoute dans les modes « Interne » et « Mixte » (pont vers le
+  # broker existant). Le backend écrit les comptes et le pont dans le volume
+  # partagé ; deploy/mosquitto/start.sh les applique sans redémarrage du
+  # conteneur. Les modules du réseau local le joignent par l'IP de la machine
+  # Docker et MQTT_BROKER_PORT.
   mosquitto:
     <<: *restart
     image: eclipse-mosquitto:2.1.2-alpine
-    profiles: [mqtt]
+    # Volume partagé créé par le backend, avec son propriétaire.
+    depends_on:
+      backend:
+        condition: service_started
     user: "1883:1883"
+    # Groupe du backend : lecture des fichiers du volume partagé.
+    group_add: ["65532"]
     entrypoint: ["sh", "/start.sh"]
-    environment:
-      MQTT_USERNAME: ${MQTT_USERNAME:-}
-      MQTT_PASSWORD: ${MQTT_PASSWORD:-}
-      MQTT_DEVICES_USERNAME: ${MQTT_DEVICES_USERNAME:-}
-      MQTT_DEVICES_PASSWORD: ${MQTT_DEVICES_PASSWORD:-}
     volumes:
       - ./deploy/mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
       - ./deploy/mosquitto/start.sh:/start.sh:ro
+      - mqtt-broker:/mosquitto/shared:ro
       # Messages retenus (annonces de découverte, derniers états) : les perdre
       # fait disparaître les capteurs découverts jusqu'à leur prochaine annonce.
       - mosquitto-data:/mosquitto/data
@@ -102,13 +108,15 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     healthcheck:
-      # Port en écoute, sans s'y connecter : une connexion par contrôle
-      # remplirait les journaux du broker.
-      test: ["CMD-SHELL", "netstat -ltn | grep -q ':1883 '"]
+      # Mode « Externe » (pas de comptes) : rien à vérifier. Sinon, port en
+      # écoute, sans s'y connecter : une connexion par contrôle remplirait les
+      # journaux du broker.
+      test: ["CMD-SHELL", "[ ! -f /mosquitto/shared/passwd ] || netstat -ltn | grep -q ':1883 '"]
       interval: 15s
       timeout: 5s
       retries: 5
-    # « lan » : port publié aux modules du réseau local et accès du backend.
+    # « lan » : port publié aux modules du réseau local, accès du backend et
+    # pont vers le broker existant.
     networks: [lan]
 
   mediamtx:
@@ -220,4 +228,5 @@ volumes:
   caddy-data:
   caddy-config:
   matter-data:
+  mqtt-broker:
   mosquitto-data:

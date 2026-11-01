@@ -1,32 +1,75 @@
 #!/bin/sh
-# Démarrage du broker MQTT intégré : génère le fichier de mots de passe à
-# partir des comptes de .env, puis lance Mosquitto.
-#   - MQTT_USERNAME / MQTT_PASSWORD : compte du tableau de bord (obligatoire) ;
-#   - MQTT_DEVICES_USERNAME / MQTT_DEVICES_PASSWORD : compte des modules
-#     (Shelly, Tasmota, Zigbee2MQTT...), facultatif.
-set -eu
+# Supervision du broker MQTT intégré. Le backend écrit dans le volume partagé
+# /mosquitto/shared :
+#   - passwd : comptes (empreintes), présent dans les modes « Interne » et
+#     « Mixte » ; absent en mode « Externe », Mosquitto reste alors arrêté ;
+#   - bridge.conf : pont vers le broker externe (mode « Mixte »).
+# Les changements sont appliqués sans intervention : comptes rechargés à chaud
+# (SIGHUP), redémarrage de Mosquitto quand le pont change.
+set -u
 
-passwd_file=/tmp/mosquitto-passwd
+shared=/mosquitto/shared
+run=/tmp/mosquitto
+pid=
+accounts=
+bridge=
 
-fail() {
-    echo "broker MQTT intégré : $1" >&2
-    exit 1
+umask 077
+mkdir -p "$run/conf.d"
+
+checksum() {
+    if [ -f "$1" ]; then md5sum <"$1"; else echo absent; fi
 }
 
-[ -n "${MQTT_USERNAME:-}" ] && [ -n "${MQTT_PASSWORD:-}" ] ||
-    fail "définissez MQTT_USERNAME et MQTT_PASSWORD dans .env"
+running() {
+    [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null
+}
 
-# Fichier recréé à chaque démarrage (-c refuse un fichier existant, conservé
-# lors d'un redémarrage du conteneur). « -b » plutôt que « -U » : -U tronque
-# les mots de passe au premier « : ».
-umask 077
-rm -f "$passwd_file"
-mosquitto_passwd -c -b "$passwd_file" "$MQTT_USERNAME" "$MQTT_PASSWORD"
-if [ -n "${MQTT_DEVICES_USERNAME:-}" ]; then
-    [ -n "${MQTT_DEVICES_PASSWORD:-}" ] || fail "définissez MQTT_DEVICES_PASSWORD dans .env"
-    [ "$MQTT_DEVICES_USERNAME" != "$MQTT_USERNAME" ] ||
-        fail "MQTT_DEVICES_USERNAME doit différer de MQTT_USERNAME"
-    mosquitto_passwd -b "$passwd_file" "$MQTT_DEVICES_USERNAME" "$MQTT_DEVICES_PASSWORD"
-fi
+stop_broker() {
+    if [ -n "$pid" ]; then
+        kill -TERM "$pid" 2>/dev/null
+        wait "$pid" 2>/dev/null
+        pid=
+    fi
+}
 
-exec mosquitto -c /mosquitto/config/mosquitto.conf
+trap 'stop_broker; exit 0' TERM INT
+
+# « wait » plutôt qu'un simple sleep : un arrêt du conteneur est traité
+# immédiatement.
+pause() {
+    sleep "$1" &
+    wait $!
+}
+
+while :; do
+    new_accounts=$(checksum "$shared/passwd")
+    new_bridge=$(checksum "$shared/bridge.conf")
+    if [ "$new_accounts" = absent ]; then
+        if running; then
+            echo "broker MQTT intégré arrêté (mode « Externe »)"
+        fi
+        stop_broker
+    elif ! running || [ "$new_bridge" != "$bridge" ]; then
+        if [ -n "$pid" ] && ! running; then
+            echo "broker MQTT intégré arrêté de façon inattendue, redémarrage dans 10 s" >&2
+            pid=
+            pause 10
+        fi
+        stop_broker
+        cp "$shared/passwd" "$run/passwd"
+        if [ "$new_bridge" = absent ]; then
+            rm -f "$run/conf.d/bridge.conf"
+        else
+            cp "$shared/bridge.conf" "$run/conf.d/bridge.conf"
+        fi
+        mosquitto -c /mosquitto/config/mosquitto.conf &
+        pid=$!
+    elif [ "$new_accounts" != "$accounts" ]; then
+        cp "$shared/passwd" "$run/passwd"
+        kill -HUP "$pid"
+    fi
+    accounts=$new_accounts
+    bridge=$new_bridge
+    pause 2
+done

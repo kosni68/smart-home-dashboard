@@ -175,6 +175,7 @@ async fn run_settings_watch(state: AppState, shutdown: CancellationToken) {
         let m0 = &previous.mqtt;
         let m1 = &current.mqtt;
         if (
+            m0.mode,
             m0.enabled,
             &m0.host,
             m0.port,
@@ -184,6 +185,7 @@ async fn run_settings_watch(state: AppState, shutdown: CancellationToken) {
             m0.reconnect_min_seconds,
             m0.reconnect_max_seconds,
         ) != (
+            m1.mode,
             m1.enabled,
             &m1.host,
             m1.port,

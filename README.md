@@ -5,7 +5,7 @@ Tableau de bord domotique centralisé, auto-hébergé sur le réseau local : vid
 - **Backend** : Rust (Tokio, Axum 0.8, SQLx/PostgreSQL, rumqttc)
 - **Frontend** : React 19 + TypeScript strict, Vite, Tailwind CSS 4, Radix UI, Recharts, TanStack Query
 - **Passerelle vidéo** : MediaMTX (WebRTC faible latence, HLS en secours, FFmpeg uniquement si un transcodage est demandé)
-- **Déploiement** : Docker Compose (4 services, plus Caddy pour le HTTPS optionnel et Mosquitto pour un broker MQTT intégré optionnel), caméras **externes** ; broker MQTT existant du réseau local ou intégré
+- **Déploiement** : Docker Compose (5 services, plus Caddy pour le HTTPS optionnel), caméras **externes** ; broker MQTT existant du réseau local, intégré (Mosquitto) ou les deux reliés, au choix dans l'interface
 
 ---
 
@@ -103,7 +103,7 @@ Aucune donnée fictive n'est affichée en fonctionnement normal (pas de mode dé
 - Le **backend** est le seul composant métier : services MQTT, capteurs, persistance, caméras (pilotage dynamique de MediaMTX par son API), équipements, alertes, scénarios, météo, énergie.
 - **PostgreSQL** est sur un réseau Docker `internal` sans accès extérieur. Les données sont dans le volume `postgres-data`.
 - **MediaMTX** reçoit les flux RTSP et les sert en WebRTC/HLS. Les chemins des caméras sont créés par le backend : aucune URL ni identifiant de caméra n'est écrit dans un fichier.
-- **Mosquitto** (profil `mqtt`, optionnel) fournit un broker MQTT aux installations qui n'en ont pas ; sinon le backend se connecte au broker existant du réseau local (voir [Broker MQTT intégré](#broker-mqtt-intégré-optionnel)).
+- **Mosquitto** est le broker MQTT intégré, piloté par le backend : arrêté si le tableau de bord utilise le broker existant, sinon broker des modules, éventuellement relié au broker existant (voir [Broker externe, interne ou mixte](#broker-externe-interne-ou-mixte)).
 
 Flux d'une mesure : message MQTT → file bornée → décodage et validation → état courant → file de persistance (lots, reprise) → événement interne → WebSocket → mise à jour de l'interface sans rechargement.
 
@@ -128,7 +128,7 @@ cd smart-home-dashboard
 cp .env.example .env
 # Éditez .env : mots de passe, APP_SECRET_KEY, MQTT_PASSWORD, WEBRTC_PUBLIC_HOST...
 docker compose up -d --build
-docker compose ps        # les 4 services doivent être « healthy »
+docker compose ps        # les 5 services doivent être « healthy »
 ```
 
 Ouvrez ensuite `http://<adresse-IP-de-la-machine>:8080` et connectez-vous avec `ADMIN_USERNAME` / `ADMIN_INITIAL_PASSWORD`. **Changez ce mot de passe** (Configuration › Mon compte).
@@ -169,15 +169,14 @@ Le fichier `.env` n'est **jamais versionné** (`.gitignore`). Modèle : [`.env.e
 | `APP_SECRET_KEY` | Clé de chiffrement des secrets stockés en base (≥ 32 caractères, `openssl rand -hex 32`) | **obligatoire** |
 | `ADMIN_USERNAME`, `ADMIN_INITIAL_PASSWORD` | Premier compte administrateur, créé si aucun compte n'existe (≥ 12 caractères) | `admin` / — |
 | `ALLOWED_NETWORKS` | Réseaux autorisés pour les caméras et le broker (anti-SSRF) | `192.168.1.0/24` |
-| `MQTT_HOST`, `MQTT_PORT`, `MQTT_USERNAME` | Broker du tableau de bord (valeurs initiales, modifiables dans l'interface) ; `mosquitto` et `1883` pour le broker intégré | `192.168.1.171`, `1883`, `ha-mqtt` |
-| `MQTT_PASSWORD` | Mot de passe MQTT (utilisé tant qu'aucun mot de passe n'est saisi dans l'interface) ; avec `MQTT_USERNAME`, compte créé sur le broker intégré | — |
-| `MQTT_BROKER_PORT` | Port publié du broker intégré (profil `mqtt`), joint par les modules du réseau local | `1883` |
-| `MQTT_DEVICES_USERNAME`, `MQTT_DEVICES_PASSWORD` | Compte des modules sur le broker intégré, facultatif | — |
+| `MQTT_HOST`, `MQTT_PORT`, `MQTT_USERNAME` | Broker existant (valeurs initiales, modifiables dans l'interface) | `192.168.1.171`, `1883`, `ha-mqtt` |
+| `MQTT_PASSWORD` | Mot de passe du broker existant (utilisé tant qu'aucun mot de passe n'est saisi dans l'interface) | — |
+| `MQTT_BROKER_PORT` | Port publié du broker intégré, joint par les modules du réseau local | `1883` |
 | `MEDIAMTX_API_USER`, `MEDIAMTX_API_PASSWORD` | Identifiants de l'API interne de MediaMTX | — |
 | `WEBRTC_PUBLIC_HOST` | **IP LAN de la machine Docker**, annoncée aux navigateurs pour WebRTC | `192.168.1.20` |
 | `WEBRTC_PORT` | Port ICE WebRTC publié (UDP + TCP) | `8189` |
 | `COOKIE_SECURE` | Forcer l'attribut `Secure` des cookies (ajouté automatiquement aux connexions HTTPS relayées par le proxy) | `false` |
-| `COMPOSE_PROFILES` | `https` pour lancer le service HTTPS (Caddy), `matter` pour le pont de commande vocale, `mqtt` pour le broker MQTT intégré (combinables : `https,matter,mqtt`) | — |
+| `COMPOSE_PROFILES` | `https` pour lancer le service HTTPS (Caddy), `matter` pour le pont de commande vocale (combinables : `https,matter`) | — |
 | `HTTPS_HOST`, `HTTPS_ALIASES` | Adresse principale du HTTPS (IP LAN ou nom local) et autres noms, séparés par des virgules | `192.168.1.20` |
 | `HTTPS_PORT` | Port HTTPS publié | `443` |
 | `MATTER_BRIDGE_TOKEN` | Jeton partagé entre le backend et le pont Matter (≥ 32 caractères, `openssl rand -hex 32`) ; vide = commande vocale désactivée | — |
@@ -191,29 +190,39 @@ Le fichier `.env` n'est **jamais versionné** (`.gitignore`). Modèle : [`.env.e
 
 ## Broker MQTT et topics
 
-Le backend se connecte en client à un broker existant du réseau local, ou au [broker intégré](#broker-mqtt-intégré-optionnel) pour une installation qui n'en a pas ; le mode réseau hôte n'est pas utilisé. Identifiant unique `smart-home-dashboard-app-xxxxxx`, session propre, QoS 1 à l'abonnement.
+Le backend se connecte en client au broker existant du réseau local ou au broker intégré, selon le [mode choisi](#broker-externe-interne-ou-mixte) ; le mode réseau hôte n'est pas utilisé. Identifiant unique `smart-home-dashboard-app-xxxxxx`, session propre, QoS 1 à l'abonnement.
 
 - **Mot de passe** : `MQTT_PASSWORD` dans `.env`, ou saisi dans Configuration › MQTT (alors chiffré en base et prioritaire). Il n'est jamais renvoyé au navigateur ni écrit dans les journaux. Sans mot de passe alors qu'un utilisateur est défini, **aucune connexion n'est tentée** (pas de tentatives refusées en boucle côté broker).
 - **Reconnexion** : délai exponentiel (1 s → 60 s par défaut, ±20 % de gigue) ; après un refus d'identifiants, nouvel essai toutes les 5 minutes.
 - **Surcharge** : file de 1 024 messages ; au-delà, les nouveaux messages sont abandonnés et comptés (page Santé, alerte « anomalie de service »). La boucle réseau n'est jamais bloquée par la base de données.
 - **Messages retenus** : affichés comme dernière valeur, mais **non historisés** s'ils ne contiennent pas d'horodatage (date réelle inconnue).
 
-### Broker MQTT intégré (optionnel)
+### Broker externe, interne ou mixte
 
-Sans broker existant, le service `mosquitto` (Eclipse Mosquitto, profil `mqtt`) en fournit un :
+Configuration › MQTT › « Broker MQTT » propose trois modes, appliqués à l'enregistrement sans toucher à `.env` ni redémarrer de conteneur :
 
-1. Dans `.env` : ajouter `mqtt` à `COMPOSE_PROFILES` (ex. `COMPOSE_PROFILES=https,mqtt`), mettre `MQTT_HOST=mosquitto` et `MQTT_PORT=1883`, choisir `MQTT_USERNAME` et `MQTT_PASSWORD` (compte du tableau de bord) et, si souhaité, `MQTT_DEVICES_USERNAME` et `MQTT_DEVICES_PASSWORD` (compte des modules).
-2. `docker compose up -d`, puis `docker compose ps` : `mosquitto` doit être « healthy ».
-3. **Installation existante** : les paramètres MQTT sont enregistrés en base au premier démarrage, `MQTT_HOST` n'est plus relu ensuite. Dans Configuration › MQTT, saisir l'hôte `mosquitto`, le port `1883` et l'utilisateur de `.env`, puis enregistrer ; si un mot de passe a été saisi dans l'interface, cliquer sur « Revenir à MQTT_PASSWORD ».
-4. **Modules** (Shelly, Tasmota, Zigbee2MQTT…) : broker `<IP de la machine Docker>:1883` (`MQTT_BROKER_PORT`), avec le compte des modules ou, à défaut, celui du tableau de bord. Pour quitter un broker existant, reconfigurer chaque module : garder les mêmes identifiants dans `.env` évite de les ressaisir.
+| Mode | Broker du tableau de bord | Modules du réseau local |
+|---|---|---|
+| **Externe** (par défaut) | Broker existant (hôte, port, utilisateur et mot de passe du formulaire) | Sur le broker existant ; le broker intégré est arrêté |
+| **Interne** | Broker intégré (service `mosquitto`) | Sur le broker intégré, avec les comptes créés dans l'interface |
+| **Mixte** | Broker intégré, relié au broker existant par un **pont** | Sur l'un ou l'autre : tous les topics sont échangés dans les deux sens, le tableau de bord voit et commande les modules des deux brokers |
 
-Fonctionnement :
+Broker intégré (modes « Interne » et « Mixte ») :
 
-- Connexion anonyme refusée. Les comptes sont recréés à chaque démarrage à partir de `.env` : pour changer un mot de passe, modifier `.env` puis `docker compose up -d`.
-- Messages retenus (annonces de découverte, derniers états des modules) et sessions persistantes conservés dans le volume `mosquitto-data`.
-- `mosquitto` a une adresse du réseau Docker, hors `ALLOWED_NETWORKS` : le backend l'accepte parce que c'est la valeur de `MQTT_HOST` (même règle pour l'enregistrement et le test de connexion).
+- **Modules** (Shelly, Tasmota, Zigbee2MQTT…) : broker `<IP de la machine Docker>:1883` (`MQTT_BROKER_PORT`, adresse rappelée dans l'interface), avec un compte de la carte « Broker intégré ». Ressaisir un nom existant remplace son mot de passe ; seule son empreinte est conservée (au format de `mosquitto_passwd`), il n'est jamais réaffiché.
+- **Tableau de bord** : compte `smart-home-dashboard` au mot de passe généré automatiquement (chiffré en base), sans configuration. Connexion anonyme refusée.
+- Les comptes sont rechargés à chaud, sans déconnecter les modules. Un changement de mode ou de pont redémarre le broker, et les modules se reconnectent en quelques secondes.
+- Messages retenus (annonces de découverte, derniers états) et sessions persistantes conservés dans le volume `mosquitto-data`.
 - Sous Docker Desktop (Windows, macOS), le port publié fonctionne comme sous Linux : MQTT n'utilise qu'une connexion TCP, sans multicast. Autoriser `1883/tcp` depuis le réseau local dans le pare-feu.
 - La machine Docker devient indispensable aux modules : quand elle est éteinte ou en veille, ils n'ont plus de broker.
+
+Mode « Mixte » :
+
+- Le pont utilise l'hôte, le port, l'utilisateur et le mot de passe du broker existant (le bouton « Tester la connexion » les vérifie) ; son état est affiché dans « État de la connexion » et sa perte est journalisée.
+- Pratique pour migrer les modules un à un vers le broker intégré, ou pour garder Home Assistant sur son broker tout en ajoutant des modules au broker intégré. Le broker existant reçoit aussi les topics des modules du broker intégré.
+- Avec un broker existant autre que Mosquitto, vérifier qu'il ne renvoie pas au pont ses propres messages (boucle).
+
+Les comptes des modules ne font pas partie de l'export de la configuration : les recréer après une réinstallation.
 
 ### Liaisons et décodage
 
@@ -342,7 +351,7 @@ Un scénario se déclenche au **début** de chaque détection ; l'intervalle min
 | `8080` (`HTTP_PORT`) | TCP | Interface, API, WebSocket, flux relayés | réseau local uniquement |
 | `8189` (`WEBRTC_PORT`) | UDP + TCP | Transport média WebRTC | réseau local uniquement |
 | `443` (`HTTPS_PORT`) | TCP | Interface en HTTPS (profil `https`, optionnel) | réseau local uniquement |
-| `1883` (`MQTT_BROKER_PORT`) | TCP | Broker MQTT intégré (profil `mqtt`, optionnel) | réseau local uniquement |
+| `1883` (`MQTT_BROKER_PORT`) | TCP | Broker MQTT intégré (en écoute dans les modes « Interne » et « Mixte ») | réseau local uniquement |
 | `5540` (`MATTER_PORT`) | UDP | Pont Matter (profil `matter`, optionnel, réseau hôte) | réseau local uniquement |
 | `5353` | UDP | Découverte mDNS du pont Matter (profil `matter`) | réseau local uniquement |
 
@@ -525,7 +534,7 @@ Développement sans Rust installé, voir [docs/developpement.md](docs/developpem
 
 | Secret | Procédure |
 |---|---|
-| Mot de passe MQTT | Changer sur le broker, puis le saisir dans Configuration › MQTT (reconnexion immédiate) ou modifier `MQTT_PASSWORD` et `docker compose up -d backend`. Broker intégré : modifier `MQTT_PASSWORD` (ou `MQTT_DEVICES_PASSWORD`, puis le ressaisir dans les modules) et `docker compose up -d`. |
+| Mot de passe MQTT | Changer sur le broker, puis le saisir dans Configuration › MQTT (reconnexion immédiate) ou modifier `MQTT_PASSWORD` et `docker compose up -d backend`. Broker intégré : Configuration › MQTT › « Broker intégré », ressaisir le compte avec le nouveau mot de passe, puis le saisir dans les modules. |
 | Comptes de l'interface | Configuration › Utilisateurs / Mon compte (les autres sessions sont révoquées). |
 | `MEDIAMTX_API_PASSWORD` | Modifier `.env` puis `docker compose up -d mediamtx backend`. |
 | `POSTGRES_PASSWORD` | `docker compose exec postgres psql -U smarthome -c "ALTER USER smarthome PASSWORD '...'"`, puis modifier `.env` et `docker compose up -d backend`. |
@@ -542,8 +551,8 @@ Développement sans Rust installé, voir [docs/developpement.md](docs/developpem
 | MQTT « Non configuré : mot de passe manquant » | Définir `MQTT_PASSWORD` dans `.env` (puis `docker compose up -d backend`) ou le saisir dans Configuration › MQTT. |
 | MQTT « Identifiants refusés » | Vérifier utilisateur/mot de passe ; nouvel essai automatique toutes les 5 min, ou immédiat après modification. |
 | MQTT « erreur réseau » | Tester depuis l'hôte : `nc -zv 192.168.1.171 1883` ; vérifier `ALLOWED_NETWORKS` et le pare-feu. Le bouton « Tester la connexion » donne le message exact. |
-| Broker intégré : « résolution DNS impossible pour « mosquitto » » | Profil `mqtt` absent de `COMPOSE_PROFILES`, ou service arrêté : `docker compose logs mosquitto` (comptes manquants dans `.env`). |
-| Broker intégré : hôte `mosquitto` refusé (« aucun réseau autorisé ») | `MQTT_HOST=mosquitto` absent de `.env` : l'ajouter puis `docker compose up -d backend`. |
+| Broker intégré : « erreur réseau » vers `mosquitto:1883` | Service arrêté ou en erreur : `docker compose ps mosquitto` et `docker compose logs mosquitto` (le broker démarre dans les 2 s qui suivent l'enregistrement du mode). |
+| Mode mixte : « Pont vers le broker externe : déconnecté » | Hôte, port ou identifiants du broker existant : « Tester la connexion » donne le message exact ; détail dans `docker compose logs mosquitto`. |
 | Capteur « Aucune donnée reçue » alors que MQTT est connecté | Ouvrir l'explorateur MQTT : si les messages arrivent sur un autre topic, ajuster la liaison ; s'ils sont « ignorés », configurer un décodage `json` explicite. |
 | Capteur « Hors ligne (présumé) » à tort | Augmenter les délais de fraîcheur de la liaison (capteurs sur batterie). |
 | Caméra : « codec H265 non décodable » | Activer le transcodage H.264 de la caméra, ou utiliser Safari / un navigateur avec décodage matériel H.265. |
@@ -597,9 +606,9 @@ matter-bridge/      Pont Matter (Node.js + matter.js) : commande vocale locale, 
 deploy/
   caddy/            Terminaison HTTPS optionnelle (autorité de certification locale)
   mediamtx/         Configuration de la passerelle vidéo
-  mosquitto/        Broker MQTT intégré optionnel (configuration, génération des comptes)
+  mosquitto/        Broker MQTT intégré (configuration, supervision pilotée par le backend)
   scripts/          Sauvegarde, restauration, mise à jour
 docs/               Référence de l'API, guide de développement
-compose.yaml        Services frontend, backend, postgres, mediamtx (+ caddy, profil https ; matter-bridge, profil matter ; mosquitto, profil mqtt)
+compose.yaml        Services frontend, backend, postgres, mediamtx, mosquitto (+ caddy, profil https ; matter-bridge, profil matter)
 .env.example        Modèle de configuration (valeurs fictives)
 ```

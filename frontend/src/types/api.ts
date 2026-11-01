@@ -236,7 +236,7 @@ export interface ComfortInsights {
 // --- MQTT -------------------------------------------------------------------
 
 export type MqttState = 'disabled' | 'not_configured' | 'connecting' | 'connected' | 'disconnected' | 'auth_failed';
-export type PasswordSource = 'none' | 'environment' | 'interface';
+export type PasswordSource = 'none' | 'environment' | 'interface' | 'generated';
 
 export interface MqttStatus {
   state: MqttState;
@@ -255,6 +255,15 @@ export interface MqttStatus {
   messages_dropped: number;
   last_message_at: IsoDate | null;
   subscriptions: string[];
+  /** Mode mixte : pont vers le broker externe connecté (null : état inconnu). */
+  bridge_connected: boolean | null;
+}
+
+/** Compte d'un module sur le broker intégré (mot de passe jamais renvoyé). */
+export interface BrokerAccount {
+  username: string;
+  created_at: IsoDate;
+  updated_at: IsoDate;
 }
 
 export type DecoderConfig =
@@ -1181,8 +1190,13 @@ export interface CameraDisplaySettings {
   detection_snapshots: boolean;
 }
 
+/** Broker du tableau de bord : existant, intégré, ou intégré et relié à l'existant. */
+export type MqttMode = 'external' | 'internal' | 'mixed';
+
 export interface MqttSettings {
+  mode: MqttMode;
   enabled: boolean;
+  /** Broker existant (modes externe et mixte). */
   host: string;
   port: number;
   username: string | null;
@@ -1357,6 +1371,8 @@ export interface Settings {
 export interface SettingsResponse extends Partial<Settings> {
   meta: {
     mqtt_password_source?: PasswordSource;
+    /** Broker intégré : disponible en déploiement Docker uniquement. */
+    mqtt_broker?: { available: boolean; public_port: number; dashboard_username: string };
     allowed_networks?: string[];
     cookie_secure?: boolean;
     gateway_enabled?: boolean;

@@ -25,6 +25,7 @@ const status: MqttStatus = {
   messages_dropped: 0,
   last_message_at: now,
   subscriptions: ['#', '$SYS/#'],
+  bridge_connected: null,
 };
 
 function summary(topic: string, overrides: Partial<TopicSummary> = {}): TopicSummary {

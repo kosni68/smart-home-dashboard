@@ -25,7 +25,7 @@ use crate::{
     error::{ApiJson, ApiPath, ApiQuery, AppError, AppResult},
     events::{Category, NewEvent, Severity},
     matter,
-    mqtt::{self, MqttStatus, PASSWORD_SECRET_KEY, PasswordSource, diagnostics::DiagnosticsSnapshot},
+    mqtt::{self, MqttStatus, PASSWORD_SECRET_KEY, PasswordSource, broker, diagnostics::DiagnosticsSnapshot},
     netguard::parse_stream_url,
     push,
     rooms::{self, Room, RoomInput},
@@ -518,6 +518,11 @@ pub async fn get_settings(
             settings: serde_json::to_value(&s).map_err(anyhow::Error::from)?,
             meta: json!({
                 "mqtt_password_source": password_source,
+                "mqtt_broker": {
+                    "available": state.config.mqtt.broker_config_dir.is_some(),
+                    "public_port": state.config.mqtt.broker_public_port,
+                    "dashboard_username": broker::DASHBOARD_USERNAME,
+                },
                 "allowed_networks": state.config.allowed_networks.iter().map(ToString::to_string).collect::<Vec<_>>(),
                 "cookie_secure": auth::cookie_secure(&headers, &state.config),
                 "gateway_enabled": state.config.mediamtx.enabled,
@@ -745,6 +750,51 @@ pub async fn clear_mqtt_password(State(state): State<AppState>, Admin(user): Adm
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Comptes des modules sur le broker intégré (mots de passe jamais renvoyés).
+pub async fn list_broker_accounts(
+    State(state): State<AppState>,
+    Admin(_): Admin,
+) -> AppResult<Json<Vec<broker::BrokerAccount>>> {
+    Ok(Json(broker::list_accounts(&state.db).await?))
+}
+
+pub async fn put_broker_account(
+    State(state): State<AppState>,
+    Admin(user): Admin,
+    ApiPath(username): ApiPath<String>,
+    ApiJson(input): ApiJson<PasswordInput>,
+) -> AppResult<StatusCode> {
+    broker::validate_username(&username).map_err(|e| AppError::field("username", e))?;
+    broker::validate_password(&input.password).map_err(|e| AppError::field("password", e))?;
+    broker::put_account(&state.db, &username, &input.password).await?;
+    broker::sync(&state).await?;
+    state.events.emit(NewEvent::new(
+        Category::Security,
+        Severity::Info,
+        format!("user:{}", user.username),
+        format!("Compte « {username} » du broker MQTT intégré enregistré"),
+    ));
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn delete_broker_account(
+    State(state): State<AppState>,
+    Admin(user): Admin,
+    ApiPath(username): ApiPath<String>,
+) -> AppResult<StatusCode> {
+    if !broker::delete_account(&state.db, &username).await? {
+        return Err(AppError::not_found("compte"));
+    }
+    broker::sync(&state).await?;
+    state.events.emit(NewEvent::new(
+        Category::Security,
+        Severity::Info,
+        format!("user:{}", user.username),
+        format!("Compte « {username} » du broker MQTT intégré supprimé"),
+    ));
+    Ok(StatusCode::NO_CONTENT)
+}
+
 #[derive(Debug, Default, Deserialize)]
 pub struct MqttTestInput {
     #[serde(default)]
@@ -755,6 +805,10 @@ pub struct MqttTestInput {
     pub username: Option<String>,
     #[serde(default)]
     pub password: Option<String>,
+    /// Broker intégré (compte du tableau de bord) plutôt que le broker
+    /// existant décrit par les champs précédents.
+    #[serde(default)]
+    pub internal: bool,
 }
 
 pub async fn test_mqtt(
@@ -762,29 +816,38 @@ pub async fn test_mqtt(
     Admin(_): Admin,
     ApiJson(input): ApiJson<MqttTestInput>,
 ) -> AppResult<Json<Value>> {
-    let mut cfg = mqtt::effective_config(&state).await;
-    if let Some(host) = input.host.map(|h| h.trim().to_string()).filter(|h| !h.is_empty()) {
-        cfg.host = host;
-    }
-    if let Some(port) = input.port {
-        cfg.port = port;
-    }
-    if let Some(user) = input.username {
-        cfg.username = Some(user).filter(|u| !u.is_empty());
-    }
-    if let Some(password) = input.password.filter(|p| !p.is_empty()) {
-        cfg.password = Some(Secret::new(password));
-    }
-    // Hôte de MQTT_HOST accepté tel quel, comme à l'enregistrement : le broker
-    // intégré (« mosquitto ») a une adresse du réseau Docker.
-    if cfg.host != state.config.mqtt.host {
-        state
-            .network
-            .resolve_and_check(&cfg.host, cfg.port)
-            .await
-            .map_err(|e| AppError::field("host", e))?;
-    }
-    let result = mqtt::test_connection(&cfg, Duration::from_secs(6)).await;
+    let timeout = Duration::from_secs(6);
+    let result = if input.internal {
+        // Adresse fixée par l'environnement (réseau Docker) : pas de contrôle réseau.
+        let cfg = mqtt::internal_config(&state).await;
+        match &cfg.unavailable {
+            Some(reason) => Err(reason.clone()),
+            None => mqtt::test_connection(&cfg, timeout).await,
+        }
+    } else {
+        let mut cfg = mqtt::external_config(&state).await;
+        if let Some(host) = input.host.map(|h| h.trim().to_string()).filter(|h| !h.is_empty()) {
+            cfg.host = host;
+        }
+        if let Some(port) = input.port {
+            cfg.port = port;
+        }
+        if let Some(user) = input.username {
+            cfg.username = Some(user).filter(|u| !u.is_empty());
+        }
+        if let Some(password) = input.password.filter(|p| !p.is_empty()) {
+            cfg.password = Some(Secret::new(password));
+        }
+        // Hôte de MQTT_HOST accepté tel quel, comme à l'enregistrement.
+        if cfg.host != state.config.mqtt.host {
+            state
+                .network
+                .resolve_and_check(&cfg.host, cfg.port)
+                .await
+                .map_err(|e| AppError::field("host", e))?;
+        }
+        mqtt::test_connection(&cfg, timeout).await
+    };
     Ok(Json(match result {
         Ok(message) => json!({ "ok": true, "message": message }),
         Err(message) => json!({ "ok": false, "message": message }),

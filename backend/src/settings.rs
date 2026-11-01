@@ -146,10 +146,26 @@ pub const MAX_RECORDING_SECONDS: u32 = 1800;
 /// Durée maximale du pré-enregistrement.
 pub const MAX_PRE_RECORD_SECONDS: u32 = 60;
 
+/// Broker auquel le tableau de bord se connecte.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum MqttMode {
+    /// Broker existant du réseau local (`host`, `port`, `username`).
+    #[default]
+    External,
+    /// Broker intégré (service `mosquitto`), sans broker existant.
+    Internal,
+    /// Broker intégré relié au broker existant par un pont : les topics des
+    /// deux brokers sont échangés dans les deux sens.
+    Mixed,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct MqttSettings {
+    pub mode: MqttMode,
     pub enabled: bool,
+    /// Broker existant (modes externe et mixte).
     pub host: String,
     pub port: u16,
     pub username: Option<String>,
@@ -171,6 +187,7 @@ pub struct MqttSettings {
 impl Default for MqttSettings {
     fn default() -> Self {
         Self {
+            mode: MqttMode::External,
             enabled: true,
             host: String::new(),
             port: 1883,
@@ -554,8 +571,15 @@ pub fn validate_section(settings: &Settings, section: Section) -> AppResult<()> 
         }
         Section::Mqtt => {
             let m = &settings.mqtt;
+            // Mode mixte : hôte du pont, nécessaire même sans connexion du
+            // tableau de bord.
+            let host_needed = match m.mode {
+                MqttMode::External => m.enabled,
+                MqttMode::Internal => false,
+                MqttMode::Mixed => true,
+            };
             v.check(
-                !m.enabled || !m.host.trim().is_empty(),
+                !host_needed || !m.host.trim().is_empty(),
                 "host",
                 "l'hôte du broker est obligatoire",
             );
