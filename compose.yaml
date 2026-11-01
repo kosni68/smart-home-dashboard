@@ -1,12 +1,15 @@
 # Smart Home Dashboard — déploiement Docker Compose.
-# Le broker MQTT et les caméras restent EXTERNES (réseau local) : aucun broker
-# supplémentaire n'est installé. Seul le pont Matter (optionnel) utilise le
-# réseau hôte, indispensable à la découverte des assistants vocaux.
+# Les caméras restent EXTERNES (réseau local). Le broker MQTT est soit un
+# broker existant du réseau local, soit le broker intégré (profil « mqtt »,
+# optionnel). Seul le pont Matter (optionnel) utilise le réseau hôte,
+# indispensable à la découverte des assistants vocaux.
 #
 # Ports publiés sur l'hôte :
 #   - HTTP_PORT (8080/tcp)   interface web + API + flux vidéo relayés
 #   - WEBRTC_PORT (8189/udp et 8189/tcp)  transport média WebRTC
 #   - HTTPS_PORT (443/tcp)   interface en HTTPS (profil « https », optionnel)
+#   - MQTT_BROKER_PORT (1883/tcp)  broker MQTT intégré (profil « mqtt »,
+#     optionnel)
 #   - MATTER_PORT (5540/udp) et mDNS (5353/udp)  pont Matter (profil « matter »,
 #     optionnel, réseau hôte)
 
@@ -67,10 +70,46 @@ services:
       # Copies des vidéos des favoris, conservées au-delà de la durée de
       # conservation des enregistrements.
       - saved-videos:/data/videos
-    # « internal » : base de données ; « lan » : accès sortant au broker MQTT
-    # du réseau local et au fournisseur météo.
+    # « internal » : base de données ; « lan » : accès au broker MQTT (réseau
+    # local ou intégré) et au fournisseur météo.
     networks: [internal, lan]
     stop_grace_period: 20s
+
+  # Broker MQTT intégré optionnel : activé par COMPOSE_PROFILES=mqtt dans .env,
+  # à la place d'un broker existant. Comptes générés à chaque démarrage depuis
+  # .env (voir deploy/mosquitto/start.sh). Le backend le joint par son nom
+  # (MQTT_HOST=mosquitto, MQTT_PORT=1883) ; les modules du réseau local par
+  # l'IP de la machine Docker et MQTT_BROKER_PORT.
+  mosquitto:
+    <<: *restart
+    image: eclipse-mosquitto:2.1.2-alpine
+    profiles: [mqtt]
+    user: "1883:1883"
+    entrypoint: ["sh", "/start.sh"]
+    environment:
+      MQTT_USERNAME: ${MQTT_USERNAME:-}
+      MQTT_PASSWORD: ${MQTT_PASSWORD:-}
+      MQTT_DEVICES_USERNAME: ${MQTT_DEVICES_USERNAME:-}
+      MQTT_DEVICES_PASSWORD: ${MQTT_DEVICES_PASSWORD:-}
+    volumes:
+      - ./deploy/mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - ./deploy/mosquitto/start.sh:/start.sh:ro
+      # Messages retenus (annonces de découverte, derniers états) : les perdre
+      # fait disparaître les capteurs découverts jusqu'à leur prochaine annonce.
+      - mosquitto-data:/mosquitto/data
+    ports:
+      - "${MQTT_BROKER_PORT:-1883}:1883"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      # Port en écoute, sans s'y connecter : une connexion par contrôle
+      # remplirait les journaux du broker.
+      test: ["CMD-SHELL", "netstat -ltn | grep -q ':1883 '"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    # « lan » : port publié aux modules du réseau local et accès du backend.
+    networks: [lan]
 
   mediamtx:
     <<: *restart
@@ -181,3 +220,4 @@ volumes:
   caddy-data:
   caddy-config:
   matter-data:
+  mosquitto-data:

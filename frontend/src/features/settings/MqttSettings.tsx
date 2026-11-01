@@ -84,7 +84,7 @@ export function MqttSettings() {
 
       <SectionCard
         title="Broker MQTT"
-        description="Le broker existant reste externe : l'application s'y connecte en client."
+        description="L'application se connecte en client au broker du réseau local, ou au broker intégré (hôte « mosquitto », profil Docker « mqtt »)."
         loading={section.query.isLoading}
         dirty={section.dirty}
         saving={section.saving}
