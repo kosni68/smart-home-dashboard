@@ -65,9 +65,10 @@ hlsPartDuration: 200ms
 
 webrtc: true
 webrtcAddress: :8889
-# Port ICE publié sur l'hôte (UDP et TCP de secours).
+# Port ICE publié sur l'hôte, en UDP seulement (voir compose.yaml) : pas
+# d'écoute TCP, dont les candidats annoncés seraient injoignables.
 webrtcLocalUDPAddress: :8189
-webrtcLocalTCPAddress: :8189
+webrtcLocalTCPAddress: ''
 webrtcIPsFromInterfaces: true
 # Adresse IP LAN de la machine hôte, annoncée aux navigateurs :
 # définie par MTX_WEBRTCADDITIONALHOSTS (variable WEBRTC_PUBLIC_HOST du .env).

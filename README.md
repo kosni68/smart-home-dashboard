@@ -89,7 +89,7 @@ Aucune donnée fictive n'est affichée en fonctionnement normal (pas de mode dé
  │  smartphone) │        │   ├─ /            application React (statique)       │
  └──────┬───────┘        │   ├─ /api, /ws ─────────► backend (Rust :8080)       │
         │ WebRTC (ICE)   │   └─ /media/* ─(session vérifiée)─► mediamtx         │
-        │ UDP/TCP 8189   │                                │      │               │
+        │ UDP 8189       │                                │      │               │
         └───────────────►│ mediamtx (WebRTC :8889, HLS :8888, API :9997)        │
                          │      ▲ API de contrôle          │      │ RTSP        │
                          │      └──── backend ─────────────┘      ▼             │
@@ -175,7 +175,7 @@ Le fichier `.env` n'est **jamais versionné** (`.gitignore`). Modèle : [`.env.e
 | `MQTT_BROKER_PORT` | Port publié du broker intégré, joint par les modules du réseau local | `1883` |
 | `MEDIAMTX_API_USER`, `MEDIAMTX_API_PASSWORD` | Identifiants de l'API interne de MediaMTX | — |
 | `WEBRTC_PUBLIC_HOST` | **IP LAN de la machine Docker**, annoncée aux navigateurs pour WebRTC | `192.168.1.20` |
-| `WEBRTC_PORT` | Port ICE WebRTC publié (UDP + TCP) | `8189` |
+| `WEBRTC_PORT` | Port ICE WebRTC publié (UDP) | `8189` |
 | `COOKIE_SECURE` | Forcer l'attribut `Secure` des cookies (ajouté automatiquement aux connexions HTTPS relayées par le proxy) | `false` |
 | `COMPOSE_PROFILES` | `https` pour lancer le service HTTPS (Caddy), `matter` pour le pont de commande vocale (combinables : `https,matter`) | — |
 | `HTTPS_HOST`, `HTTPS_ALIASES` | Adresse principale du HTTPS (IP LAN ou nom local) et autres noms, séparés par des virgules | `192.168.1.20` |
@@ -321,7 +321,7 @@ Le lecteur tente WebRTC puis HLS. Si aucun ne peut décoder le codec, il l'indiq
 
 ### WebRTC en Docker
 
-WebRTC a besoin que le navigateur joigne MediaMTX directement en UDP : définissez `WEBRTC_PUBLIC_HOST` avec l'IP LAN de la machine Docker et ouvrez le port `8189` en UDP (et TCP en secours). Si WebRTC échoue, le lecteur bascule automatiquement sur HLS (latence de 1 à 3 s).
+WebRTC a besoin que le navigateur joigne MediaMTX directement en UDP : définissez `WEBRTC_PUBLIC_HOST` avec l'IP LAN de la machine Docker et ouvrez le port `8189` en UDP. Il n'est pas publié en TCP : sous Windows, Hyper-V réserve au démarrage des plages de ports TCP (8189 compris), et une publication TCP refusée empêche Docker Desktop de publier le moindre port de MediaMTX. Si WebRTC échoue, le lecteur bascule automatiquement sur HLS (latence de 1 à 3 s).
 
 ### Détection de mouvement et scénarios caméra
 
@@ -361,7 +361,7 @@ La caméra doit transmettre du son : si elle n'annonce aucune piste audio, la pa
 | Port hôte | Protocole | Service | Exposition |
 |---|---|---|---|
 | `8080` (`HTTP_PORT`) | TCP | Interface, API, WebSocket, flux relayés | réseau local uniquement |
-| `8189` (`WEBRTC_PORT`) | UDP + TCP | Transport média WebRTC | réseau local uniquement |
+| `8189` (`WEBRTC_PORT`) | UDP | Transport média WebRTC | réseau local uniquement |
 | `443` (`HTTPS_PORT`) | TCP | Interface en HTTPS (profil `https`, optionnel) | réseau local uniquement |
 | `1883` (`MQTT_BROKER_PORT`) | TCP | Broker MQTT intégré (en écoute dans les modes « Interne » et « Mixte ») | réseau local uniquement |
 | `5540` (`MATTER_PORT`) | UDP | Pont Matter (profil `matter`, optionnel, réseau hôte) | réseau local uniquement |
@@ -371,7 +371,7 @@ PostgreSQL (5432), l'API MediaMTX (9997), RTSP interne (8554), WebRTC HTTP (8889
 
 ```bash
 sudo ufw allow from 192.168.1.0/24 to any port 8080 proto tcp
-sudo ufw allow from 192.168.1.0/24 to any port 8189
+sudo ufw allow from 192.168.1.0/24 to any port 8189 proto udp
 sudo ufw allow from 192.168.1.0/24 to any port 1883 proto tcp   # broker intégré uniquement
 ```
 
@@ -571,6 +571,7 @@ Développement sans Rust installé, voir [docs/developpement.md](docs/developpem
 | Caméra : connexion WebRTC sans image, puis bascule HLS | `WEBRTC_PUBLIC_HOST` absent ou erroné, port 8189/UDP bloqué par le pare-feu. |
 | Caméra injoignable | Vérifier depuis l'hôte : `ffprobe -rtsp_transport tcp rtsp://192.168.1.196:554/stream2`. |
 | `port is already allocated` au démarrage | Changer `HTTP_PORT` (ou `WEBRTC_PORT`, `HTTPS_PORT`) dans `.env`. |
+| Windows : `ports are not available` … `forbidden by its access permissions` | Port TCP réservé par Hyper-V (`netsh interface ipv4 show excludedportrange protocol=tcp`). Changer le port dans `.env`, ou, si `netsh int ipv4 show dynamicport tcp` commence à 1024, rétablir la plage par défaut dans un terminal administrateur : `netsh int ipv4 set dynamic tcp start=49152 num=16384`, puis redémarrer Windows. |
 | HTTPS : `/ca.crt` ne se télécharge pas sur le téléphone | Utiliser l'adresse HTTP `http://<IP>:<HTTP_PORT>/ca.crt` (pas d'avertissement). Sur Android, « Impossible d'installer les certificats CA » est normal à l'ouverture : installer le fichier téléchargé depuis les Paramètres (voir [HTTPS avec Caddy](#https-avec-caddy-optionnel)). |
 | HTTPS : « Votre connexion n'est pas privée » | L'autorité locale n'est pas approuvée sur cet appareil (voir [HTTPS avec Caddy](#https-avec-caddy-optionnel)) ou l'adresse utilisée ne figure pas dans `HTTPS_HOST` / `HTTPS_ALIASES`. |
 | Kiosque : l'écran se met en veille | Le maintien de l'écran allumé exige le HTTPS : ouvrir le kiosque par son adresse `https://`. |
