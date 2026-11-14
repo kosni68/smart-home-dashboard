@@ -50,7 +50,8 @@ export interface ComfortBand {
 /**
  * Une ligne par horodatage : moyenne sous l'identifiant de la série, et
  * `<id>__min`, `<id>__max`, `<id>__range` ([min, max], bande du graphique).
- * `<id>__est` marque une valeur interpolée entre deux mesures ; `null` coupe la courbe.
+ * `<id>__est` marque une valeur interpolée entre deux mesures. Pendant un silence du capteur,
+ * la moyenne vaut `null` et `<id>__gap` porte le trait en pointillés qui relie ses deux bords.
  */
 type Row = { ts: number } & Record<string, number | [number, number] | null>;
 
@@ -63,10 +64,10 @@ interface TooltipLikeProps {
 const round2 = (v: number) => Math.round(v * 100) / 100;
 const identity = (v: number) => v;
 
-/** Écart (en intervalles) au-delà duquel deux mesures consécutives ne sont plus reliées. */
+/** Écart (en intervalles) au-delà duquel deux mesures consécutives encadrent un silence. */
 const GAP_BUCKETS = 3;
 
-/** Écart maximal entre deux mesures reliées : au-delà, le capteur est considéré muet. */
+/** Écart maximal entre deux mesures reliées d'un trait plein : au-delà, le capteur est considéré muet. */
 export function gapThreshold(times: number[], bucketMs: number): number {
   const steps = times
     .slice(1)
@@ -115,7 +116,7 @@ export function mergeSeries(
       row[`${id}__min`] = p.min;
       row[`${id}__max`] = p.max;
       row[`${id}__range`] = [p.min, p.max];
-      // Sans ligne dans le trou, Recharts relierait ses deux bords d'un trait droit.
+      // Sans ligne dans le silence, la courbe pleine le traverserait au lieu des pointillés.
       const next = points[i + 1];
       if (next && next.ts - p.ts > gap) rowAt(p.ts + bucketMs);
     });
@@ -123,7 +124,7 @@ export function mergeSeries(
 
   const rows = [...byTs.values()].sort((a, b) => a.ts - b.ts);
   // Capteurs à cadences différentes : sans valeur intermédiaire, chaque courbe serait hachée
-  // par les horodatages des autres. Un vrai silence du capteur reste une coupure (null).
+  // par les horodatages des autres. Un vrai silence du capteur est marqué (null), puis relié.
   for (const { id, points, gap } of tracks) {
     let j = 0;
     for (const row of rows) {
@@ -143,7 +144,61 @@ export function mergeSeries(
       row[`${id}__est`] = 1;
     }
   }
-  return rows;
+  return bridgeSilences(rows, tracks.map((t) => t.id), estimate);
+}
+
+/**
+ * Supprime les trous entre deux valeurs d'une même série. Un silence du capteur (ligne à `null`)
+ * est relié en pointillés par `<id>__gap`, de la dernière mesure avant lui à la première après.
+ * Un vide sans silence, au raccord de l'aperçu et du détail rechargé au zoom, est comblé dans
+ * la courbe elle-même. Les lignes modifiées sont copiées : celles reçues restent intactes.
+ */
+export function bridgeSilences(rows: Row[], ids: string[], estimate: Estimate = 'interpolate'): Row[] {
+  const out = rows.slice();
+  const copied = new Set<number>();
+  const edit = (i: number) => {
+    if (!copied.has(i)) {
+      out[i] = { ...out[i]! };
+      copied.add(i);
+    }
+    return out[i]!;
+  };
+  for (const id of ids) {
+    let prev = -1;
+    for (let i = 0; i < out.length; i++) {
+      if (typeof out[i]![id] !== 'number') continue;
+      if (prev >= 0 && i - prev > 1) {
+        const a = out[prev]!;
+        const b = out[i]!;
+        const from = a[id] as number;
+        const to = b[id] as number;
+        const silent = out.slice(prev + 1, i).some((r) => r[id] === null);
+        const at = (ts: number) => (estimate === 'hold' ? 0 : (ts - a.ts) / (b.ts - a.ts));
+        const lerp = (x: number, y: number, t: number) => round2(x + (y - x) * t);
+        const spanA = a[`${id}__range`];
+        const spanB = b[`${id}__range`];
+        if (silent) {
+          edit(prev)[`${id}__gap`] = from;
+          edit(i)[`${id}__gap`] = to;
+        }
+        for (let k = prev + 1; k < i; k++) {
+          const row = edit(k);
+          const t = at(row.ts);
+          if (silent) {
+            row[id] = null;
+            // Non arrondi : des points arrondis ne seraient plus alignés et la courbe lissée ondulerait.
+            row[`${id}__gap`] = from + (to - from) * t;
+            continue;
+          }
+          row[id] = lerp(from, to, t);
+          if (Array.isArray(spanA) && Array.isArray(spanB)) row[`${id}__range`] = [lerp(spanA[0], spanB[0], t), lerp(spanA[1], spanB[1], t)];
+          row[`${id}__est`] = 1;
+        }
+      }
+      prev = i;
+    }
+  }
+  return out;
 }
 
 const numberAt = (row: Row | undefined, key: string): number | undefined => {
@@ -365,7 +420,9 @@ export function HistoryChart({ kind, range, series, temperatureUnit = 'celsius',
   const rows = useMemo(() => {
     if (!detailData) return overviewRows;
     const fine = mergeSeries(detailData, series, fahrenheit ? celsiusToFahrenheit : identity, estimate);
-    return spliceRows(overviewRows, fine, [new Date(detailData.from).getTime(), new Date(detailData.to).getTime()]);
+    const spliced = spliceRows(overviewRows, fine, [new Date(detailData.from).getTime(), new Date(detailData.to).getTime()]);
+    // Le détail ignore les mesures hors de sa zone : sans nouvelle passe, ses bords feraient des trous.
+    return bridgeSilences(spliced, series.map((s) => s.id), estimate);
   }, [overviewRows, detailData, series, fahrenheit, estimate]);
 
   const visible = series.filter((s) => !hidden.has(s.id));
@@ -430,8 +487,18 @@ export function HistoryChart({ kind, range, series, temperatureUnit = 'celsius',
 
   const CustomTooltip = ({ active, label, payload }: TooltipLikeProps) => {
     if (!active || !payload?.length) return null;
+    // Une série peut figurer deux fois (courbe et pointillés d'un silence) : une seule ligne par capteur.
+    const seen = new Set<string>();
     const items = payload
-      .filter((p) => typeof p.value === 'number' && series.some((x) => x.id === p.dataKey))
+      .flatMap((p) => {
+        const id = String(p.dataKey).replace(/__gap$/, '');
+        if (seen.has(id) || !series.some((x) => x.id === id)) return [];
+        const own = numberAt(p.payload, id);
+        const value = own ?? (typeof p.value === 'number' ? p.value : undefined);
+        if (value === undefined) return [];
+        seen.add(id);
+        return [{ ...p, value, dataKey: id, silent: own === undefined }];
+      })
       .sort((a, b) => Number(b.value) - Number(a.value));
     if (items.length === 0) return null;
     return (
@@ -441,14 +508,17 @@ export function HistoryChart({ kind, range, series, temperatureUnit = 'celsius',
         </p>
         {items.map((p) => {
           const s = series.find((x) => x.id === p.dataKey)!;
-          const estimated = p.payload?.[`${s.id}__est`] === 1;
+          const estimated = p.silent || p.payload?.[`${s.id}__est`] === 1;
           const min = numberAt(p.payload, `${s.id}__min`);
           const max = numberAt(p.payload, `${s.id}__max`);
           return (
             <p key={s.id} className="flex items-center gap-2 text-ink-2">
               <span className="inline-block h-0.5 w-3 rounded" style={{ background: p.color }} aria-hidden />
               <span>{s.label}</span>
-              <span className="ml-auto pl-3 font-medium text-ink tabular" title={estimated ? 'Estimée entre deux mesures' : undefined}>
+              <span
+                className="ml-auto pl-3 font-medium text-ink tabular"
+                title={p.silent ? 'Aucune mesure reçue : estimée entre la mesure précédente et la suivante' : estimated ? 'Estimée entre deux mesures' : undefined}
+              >
                 {estimated ? '≈ ' : ''}
                 {formatValue(Number(p.value))}
               </span>
@@ -675,6 +745,26 @@ export function HistoryChart({ kind, range, series, temperatureUnit = 'celsius',
                       tooltipType="none"
                     />
                   ))}
+                {!pointsOnly &&
+                  visible.map((s) => (
+                    // Silence du capteur : ses deux bords sont reliés en pointillés plutôt que laissés en trou.
+                    <Line
+                      key={`${s.id}-gap`}
+                      type={shape.curve}
+                      dataKey={`${s.id}__gap`}
+                      name={s.label}
+                      stroke={colorForIndex(theme, s.colorIndex)}
+                      strokeWidth={highlight === s.id ? 2 : 1.5}
+                      strokeOpacity={highlight && highlight !== s.id ? 0.15 : 0.7}
+                      strokeDasharray="4 4"
+                      strokeLinecap="butt"
+                      dot={false}
+                      activeDot={{ r: 4, strokeWidth: 2, stroke: theme.surface }}
+                      isAnimationActive={false}
+                      connectNulls={false}
+                      legendType="none"
+                    />
+                  ))}
                 {visible.map((s) => (
                   <Line
                     key={s.id}
@@ -767,7 +857,7 @@ export function HistoryChart({ kind, range, series, temperatureUnit = 'celsius',
           {source.source === 'hourly' ? ' (agrégats horaires)' : ''}
           {showRange ? ' ; zone colorée : minimum et maximum de chaque intervalle' : ''}
           {shape.note ? ` ; ${shape.note}` : ''}
-          {pointsOnly ? '' : ' ; courbe interrompue : aucune mesure reçue'}.
+          {pointsOnly ? '' : ' ; pointillés : aucune mesure reçue, les relevés voisins sont reliés'}.
         </span>
         {scale?.band && band && !showTable && (
           <span className="inline-flex items-center gap-1.5">

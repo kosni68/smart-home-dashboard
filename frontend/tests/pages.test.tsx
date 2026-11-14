@@ -2,7 +2,7 @@ import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import { AppShell, navItems } from '@/components/layout/AppShell';
-import { HistoryChart, mergeSeries, yScale } from '@/features/sensors/HistoryChart';
+import { bridgeSilences, HistoryChart, mergeSeries, yScale } from '@/features/sensors/HistoryChart';
 import { formatNumber } from '@/lib/format';
 import { ShuttersPage } from '@/pages/ShuttersPage';
 import { EnergyPage } from '@/pages/EnergyPage';
@@ -52,7 +52,7 @@ describe('graphique historique', () => {
     expect(within(table).getByText('8,3')).toBeInTheDocument();
   });
 
-  it('relie les capteurs à cadences différentes et coupe les silences', () => {
+  it('relie les capteurs à cadences différentes et relie les silences en pointillés', () => {
     const at = (hm: string) => `2026-10-27T${hm}:00Z`;
     const rows = mergeSeries(
       {
@@ -71,10 +71,55 @@ describe('graphique historique', () => {
     expect([...byTime.keys()]).toEqual(['10:00', '10:05', '10:10', '10:15', '10:20', '11:30']);
     expect(byTime.get('10:05')).toMatchObject({ a: 20.5, a__est: 1, b: 8 });
     expect(byTime.get('10:10')).toMatchObject({ a: 21, b: 8.33, b__est: 1 });
-    // 80 min sans mesure pour « a » : la courbe est coupée, pas reliée d'un trait droit.
-    expect(byTime.get('10:15')!.a).toBeNull();
-    expect(byTime.get('10:20')!.a).toBeNull();
+    // 80 min sans mesure pour « a » : la courbe pleine s'arrête, les pointillés relient ses deux bords.
+    expect(byTime.get('10:15')).toMatchObject({ a: null, a__gap: 21.0625 });
+    expect(byTime.get('10:20')).toMatchObject({ a: null, a__gap: 21.125 });
+    expect(byTime.get('10:10')).toMatchObject({ a: 21, a__gap: 21 });
+    expect(byTime.get('11:30')).toMatchObject({ a: 22, a__gap: 22 });
+    expect(byTime.get('10:05')!.a__gap).toBeUndefined();
+    // Après sa dernière mesure, « b » n'a rien à relier.
     expect(byTime.get('11:30')!.b).toBeUndefined();
+    expect(byTime.get('11:30')!.b__gap).toBeUndefined();
+  });
+
+  it('relie une mesure isolée entre deux silences', () => {
+    const at = (hm: string) => `2026-10-27T${hm}:00Z`;
+    const point = (hm: string, avg: number) => ({ ts: at(hm), avg, min: avg, max: avg, count: 1 });
+    const rows = mergeSeries(
+      { ...history, series: [{ device_id: 'a', unit: '°C', points: [point('09:00', 17), point('09:05', 18), point('12:00', 19), point('16:00', 20), point('16:05', 21)] }] },
+      [{ id: 'a', label: 'Buanderie', colorIndex: 0 }],
+    );
+    const isolated = rows.find((r) => new Date(r.ts).toISOString().slice(11, 16) === '12:00')!;
+    // Seule entre deux silences, la mesure de midi ne formait aucun segment : les pointillés la rejoignent.
+    expect(isolated).toMatchObject({ a: 19, a__gap: 19 });
+    const timeline = rows.filter((r) => r.ts > isolated.ts - 3 * 3600_000 && r.ts < isolated.ts + 4 * 3600_000);
+    for (const row of timeline) expect(typeof row.a === 'number' || typeof row.a__gap === 'number').toBe(true);
+  });
+
+  it('maintient la valeur pendant un silence en tracé en paliers', () => {
+    const rows = bridgeSilences(
+      [
+        { ts: 0, a: 20 },
+        { ts: 10, a: null },
+        { ts: 20, a: 22 },
+      ],
+      ['a'],
+      'hold',
+    );
+    expect(rows[1]).toMatchObject({ a: null, a__gap: 20 });
+  });
+
+  it('comble le raccord entre l’aperçu et le détail du zoom sans le modifier', () => {
+    const base: Parameters<typeof bridgeSilences>[0] = [
+      { ts: 0, a: 20, a__range: [19, 21] },
+      { ts: 10, b: 5 },
+      { ts: 20, a: 22, a__range: [21, 23] },
+    ];
+    const rows = bridgeSilences(base, ['a']);
+    // Pas de silence, seulement un horodatage d'un autre capteur : trait plein, valeur estimée.
+    expect(rows[1]).toMatchObject({ a: 21, a__est: 1, a__range: [20, 22], b: 5 });
+    expect(rows[1]!.a__gap).toBeUndefined();
+    expect(base[1]).toEqual({ ts: 10, b: 5 });
   });
 
   it('maintient la dernière mesure entre deux relevés pour le tracé en paliers', () => {
@@ -119,7 +164,7 @@ describe('graphique historique', () => {
     expect(within(again).getByRole('button', { name: 'Paliers' })).toHaveAttribute('aria-pressed', 'true');
     await userEvent.click(within(again).getByRole('button', { name: 'Points' }));
     expect(screen.getByText(/un point par intervalle mesuré/)).toBeInTheDocument();
-    expect(screen.queryByText(/courbe interrompue/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/pointillés/)).not.toBeInTheDocument();
     // Sans objet dans la vue tableau.
     await userEvent.click(screen.getByRole('button', { name: /tableau/i }));
     expect(within(again).getByRole('button', { name: 'Lissée' })).toBeDisabled();
