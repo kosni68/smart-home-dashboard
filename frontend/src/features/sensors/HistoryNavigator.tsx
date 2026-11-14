@@ -15,7 +15,7 @@ interface NavigatorProps {
 
 type Drag = { mode: 'move' | 'start' | 'end'; x: number; view: TimeWindow };
 
-/** Tracé simplifié de chaque série dans un repère 1000 × 100, coupé aux trous de mesure. */
+/** Tracé simplifié de chaque série dans un repère 1000 × 100, continu par-dessus les silences des capteurs. */
 function overviewPaths(rows: Row[], series: NavigatorProps['series'], extent: TimeWindow) {
   let lo = Infinity;
   let hi = -Infinity;
@@ -32,17 +32,12 @@ function overviewPaths(rows: Row[], series: NavigatorProps['series'], extent: Ti
   const range = hi - lo || 1;
   return series.map((s) => {
     let d = '';
-    let pen = false;
     for (const row of rows) {
       const v = row[s.id];
-      if (typeof v !== 'number') {
-        pen = pen && v === undefined;
-        continue;
-      }
+      if (typeof v !== 'number') continue;
       const x = ((row.ts - extent[0]) / span) * 1000;
       const y = 90 - ((v - lo) / range) * 80;
-      d += `${pen ? 'L' : 'M'}${x.toFixed(1)} ${y.toFixed(1)}`;
-      pen = true;
+      d += `${d ? 'L' : 'M'}${x.toFixed(1)} ${y.toFixed(1)}`;
     }
     return { id: s.id, color: s.color, d };
   });
