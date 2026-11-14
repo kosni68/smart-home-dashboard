@@ -6,7 +6,7 @@
 #
 # Ports publiés sur l'hôte :
 #   - HTTP_PORT (8080/tcp)   interface web + API + flux vidéo relayés
-#   - WEBRTC_PORT (8189/udp et 8189/tcp)  transport média WebRTC
+#   - WEBRTC_PORT (8189/udp)  transport média WebRTC
 #   - HTTPS_PORT (443/tcp)   interface en HTTPS (profil « https », optionnel)
 #   - MQTT_BROKER_PORT (1883/tcp)  broker MQTT intégré (en écoute dans les
 #     modes « Interne » et « Mixte » seulement)
@@ -131,9 +131,11 @@ services:
       MTX_AUTHINTERNALUSERS_2_PASS: ${MEDIAMTX_API_PASSWORD}
       MTX_WEBRTCADDITIONALHOSTS: ${WEBRTC_PUBLIC_HOST:-}
       TZ: ${TZ:-Europe/Paris}
+    # WebRTC en UDP seulement : sous Windows, Hyper-V réserve au démarrage des
+    # plages de ports TCP (8189 compris) ; une publication TCP refusée empêche
+    # alors Docker Desktop de publier le moindre port du conteneur.
     ports:
       - "${WEBRTC_PORT:-8189}:8189/udp"
-      - "${WEBRTC_PORT:-8189}:8189/tcp"
     # « lan » : accès aux caméras RTSP du réseau local.
     networks: [internal, lan]
     healthcheck:
