@@ -8,6 +8,7 @@ import { monitoringLabels, useBabyphone } from '@/features/babyphone/babyphone';
 import { SoundMeter } from '@/features/babyphone/BabyphoneStatus';
 import type { BabyphoneMonitoring, BabyphoneSettings as Settings, Severity } from '@/types/api';
 import { SectionCard } from './SectionCard';
+import { ShellyCameraControls } from './ShellyCameraControls';
 import { useSection } from './useSection';
 
 /** Réglages du babyphone, dont l'interrupteur qui masque ou affiche tout le module. */
@@ -20,6 +21,7 @@ export function BabyphoneSettings() {
   // Niveau en direct pour régler le seuil (module affiché et caméra enregistrés).
   const live = useBabyphone(Boolean(s.query.data?.babyphone?.enabled));
   const camera = cameras.data?.find((c) => c.id === d?.camera_id);
+  const savedPrefix = s.query.data?.babyphone?.camera_mqtt_prefix || null;
   const detects = camera ? camera.onvif_enabled || camera.motion_detection : false;
   const set = <K extends keyof Settings>(key: K) => (value: Settings[K]) => s.update({ [key]: value } as Partial<Settings>);
   const number = (key: keyof Settings) => (e: ChangeEvent<HTMLInputElement>) => s.update({ [key]: Number(e.target.value) } as Partial<Settings>);
@@ -90,6 +92,36 @@ export function BabyphoneSettings() {
                 .
               </p>
             )}
+          </fieldset>
+
+          <fieldset className="flex flex-col gap-3 rounded-xl border border-line p-3">
+            <legend className="px-1 text-sm font-medium text-ink">Caméra Shelly (MQTT)</legend>
+            <Field
+              label="Préfixe MQTT de la caméra"
+              hint="Caméra Shelly uniquement : « Topic prefix » de ses réglages MQTT (identifiant de l'appareil par défaut, ex. shellycamera-a0b1c2). Vide : aucun réglage de la caméra depuis le tableau de bord."
+              error={s.fieldError('camera_mqtt_prefix')}
+              className="sm:max-w-md"
+            >
+              {(p) => (
+                <Input
+                  {...p}
+                  value={d.camera_mqtt_prefix ?? ''}
+                  maxLength={300}
+                  placeholder="shellycamera-a0b1c2"
+                  spellCheck={false}
+                  autoCapitalize="none"
+                  onChange={(e) => s.update({ camera_mqtt_prefix: e.target.value.trim() || null })}
+                />
+              )}
+            </Field>
+            {savedPrefix && savedPrefix === (d.camera_mqtt_prefix ?? null) ? (
+              <ShellyCameraControls prefix={savedPrefix} commandsEnabled={Boolean(s.query.data?.security?.device_commands_enabled)} />
+            ) : (
+              d.camera_mqtt_prefix && <p className="text-xs text-muted">Enregistrez les réglages pour lire la vision de nuit et la sensibilité du mouvement de la caméra.</p>
+            )}
+            <p className="text-xs text-muted">
+              Sur la caméra, activez MQTT vers le même broker avec l'option « RPC over MQTT » (activée d'usine). Les changements sont appliqués immédiatement à la caméra, sans le bouton « Enregistrer ».
+            </p>
           </fieldset>
 
           <fieldset className="flex flex-col gap-3 rounded-xl border border-line p-3">

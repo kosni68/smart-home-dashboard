@@ -870,6 +870,8 @@ export interface BabyphoneSettings {
   enabled: boolean;
   name: string;
   camera_id: Uuid | null;
+  /** Préfixe MQTT de la caméra si c'est une Shelly : vision de nuit et mouvement réglés en RPC. */
+  camera_mqtt_prefix: string | null;
   use_substream: boolean;
   sensor_device_id: Uuid | null;
   temperature_min: number;
@@ -921,6 +923,30 @@ export interface BabyphoneStatus {
 export interface BabyphoneView extends BabyphoneStatus {
   /** Événements des dernières 24 h, du plus récent au plus ancien. */
   journal: EventRecord[];
+}
+
+/** Vision de nuit d'une caméra Shelly : bascule automatique, jour ou nuit forcés. */
+export type NightVisionMode = 'auto' | 'day' | 'night';
+export type MotionSensitivity = 'low' | 'medium' | 'high';
+
+/** Réglages d'une caméra Shelly ; `null` : non annoncé par la caméra (lecture) ou inchangé (écriture). */
+export interface CameraTuning {
+  night_vision_mode: NightVisionMode | null;
+  /** LED infrarouges allumées en mode nuit (pas de réglage d'intensité). */
+  ir_leds: boolean | null;
+  /** Luminosité ambiante de la bascule jour/nuit (0–100, mode automatique). */
+  light_threshold: number | null;
+  /** Sensibilité de la bascule jour/nuit : 0 la plus stable, 100 la plus réactive. */
+  day_night_sensitivity: number | null;
+  motion_sensitivity: MotionSensitivity | null;
+}
+
+export interface CameraTuningView {
+  prefix: string;
+  settings: CameraTuning;
+  /** Réglages absents ou non reconnus dans la réponse de la caméra. */
+  unsupported: string[];
+  restart_required: boolean;
 }
 
 // --- Automatisations --------------------------------------------------------
