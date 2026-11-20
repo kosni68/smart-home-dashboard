@@ -18,7 +18,17 @@ export type ThemeStyle =
   | 'pixel'
   | 'nature'
   | 'sketch'
-  | 'contrast';
+  | 'contrast'
+  | 'ocean'
+  | 'artdeco'
+  | 'newspaper'
+  | 'bauhaus'
+  | 'zen'
+  | 'seventies'
+  | 'blueprint'
+  | 'candy'
+  | 'volcano'
+  | 'comic';
 const STYLE_KEY = 'shd-style';
 
 /** Styles d'affichage, définis dans styles/index.css. `scheme` : mode imposé par le style. */
@@ -37,6 +47,16 @@ export const themeStyles: readonly { id: ThemeStyle; label: string; description:
   { id: 'nature', label: 'Nature', description: 'Sauge, lin et cartes en forme de feuille.' },
   { id: 'sketch', label: 'Croquis', description: 'Cahier quadrillé ou ardoise, trait à main levée.' },
   { id: 'contrast', label: 'Contraste élevé', description: 'Noir et blanc francs, police très lisible.' },
+  { id: 'ocean', label: 'Océan', description: 'Lagon turquoise ou abysses, vagues en bas de page.' },
+  { id: 'artdeco', label: 'Art déco', description: 'Noir et or, coins rentrants et éventails.', scheme: 'dark' },
+  { id: 'newspaper', label: 'Journal', description: 'Papier journal, double filet et titre gothique.' },
+  { id: 'bauhaus', label: 'Bauhaus', description: 'Couleurs primaires, formes géométriques, titres en minuscules.' },
+  { id: 'zen', label: 'Zen', description: 'Papier washi, encre et sceau vermillon.' },
+  { id: 'seventies', label: 'Années 70', description: 'Orange, moutarde et brun, bandes rétro.' },
+  { id: 'blueprint', label: "Plan d'architecte", description: 'Bleu de tirage, quadrillage et cotes au crayon.', scheme: 'dark' },
+  { id: 'candy', label: 'Bonbon', description: 'Pastels, formes rondes et confettis.' },
+  { id: 'volcano', label: 'Volcan', description: 'Basalte, braises et lueur de lave.', scheme: 'dark' },
+  { id: 'comic', label: 'Bande dessinée', description: 'Cases cernées, lettrage BD et trame en points.' },
 ];
 
 function readPreference(): ThemePreference {

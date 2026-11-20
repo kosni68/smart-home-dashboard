@@ -5,7 +5,7 @@
     // Un style inconnu n'a aucune règle CSS : l'affichage retombe sur le style Classique.
     var style = localStorage.getItem('shd-style') || 'classic';
     // Styles toujours sombres : à garder en phase avec themeStyles (src/hooks/useTheme.tsx).
-    var darkOnly = ['geek', 'futuristic', 'space', 'cyberpunk', 'glass', 'synthwave', 'pixel'];
+    var darkOnly = ['geek', 'futuristic', 'space', 'cyberpunk', 'glass', 'synthwave', 'pixel', 'artdeco', 'blueprint', 'volcano'];
     var pref = localStorage.getItem('shd-theme') || 'system';
     var dark =
       darkOnly.indexOf(style) !== -1 || pref === 'dark' || (pref === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
