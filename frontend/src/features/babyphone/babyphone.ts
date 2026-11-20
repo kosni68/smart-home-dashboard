@@ -57,7 +57,12 @@ export interface BabyphonePrefs {
   keepAwake: boolean;
   /** Bip sur cet appareil au début de chaque épisode de bruit, page ouverte. */
   chime: boolean;
+  /** Durée de l'enregistrement manuel (s), parmi `recordDurations`. */
+  recordSeconds: number;
 }
+
+/** Durées proposées pour l'enregistrement manuel (30 min : maximum du serveur). */
+export const recordDurations = [60, 300, 600, 1800];
 
 export const defaultBabyphonePrefs: BabyphonePrefs = {
   listen: true,
@@ -65,6 +70,7 @@ export const defaultBabyphonePrefs: BabyphonePrefs = {
   audioOnly: false,
   keepAwake: true,
   chime: false,
+  recordSeconds: 300,
 };
 
 const STORAGE_KEY = 'shd-babyphone';
@@ -74,9 +80,10 @@ export function loadBabyphonePrefs(): BabyphonePrefs {
     const raw = readPref(STORAGE_KEY);
     if (!raw) return defaultBabyphonePrefs;
     const parsed = JSON.parse(raw) as Partial<BabyphonePrefs>;
-    const bool = (key: Exclude<keyof BabyphonePrefs, 'volume'>) => (typeof parsed[key] === 'boolean' ? parsed[key] : defaultBabyphonePrefs[key]);
+    const bool = (key: Exclude<keyof BabyphonePrefs, 'volume' | 'recordSeconds'>) => (typeof parsed[key] === 'boolean' ? parsed[key] : defaultBabyphonePrefs[key]);
     const volume = typeof parsed.volume === 'number' && parsed.volume >= 0 && parsed.volume <= 1 ? parsed.volume : defaultBabyphonePrefs.volume;
-    return { listen: bool('listen'), volume, audioOnly: bool('audioOnly'), keepAwake: bool('keepAwake'), chime: bool('chime') };
+    const recordSeconds = recordDurations.includes(parsed.recordSeconds as number) ? (parsed.recordSeconds as number) : defaultBabyphonePrefs.recordSeconds;
+    return { listen: bool('listen'), volume, audioOnly: bool('audioOnly'), keepAwake: bool('keepAwake'), chime: bool('chime'), recordSeconds };
   } catch {
     return defaultBabyphonePrefs;
   }

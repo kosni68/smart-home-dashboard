@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Baby, Bell, EyeOff, Moon, Settings2, Shield, ShieldOff, Volume2, VolumeX } from 'lucide-react';
+import { Baby, Bell, Circle, EyeOff, Moon, Settings2, Shield, ShieldOff, Square, Video, Volume2, VolumeX } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { errorMessage } from '@/api/client';
@@ -10,16 +10,29 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardBody, CardHeader } from '@/components/ui/card';
 import { ConfirmDialog } from '@/components/ui/dialog';
+import { Select } from '@/components/ui/form';
 import { Switch } from '@/components/ui/switch';
-import { describeMonitoring, loadBabyphonePrefs, playChime, saveBabyphonePrefs, useBabyphone, useBabyphoneSettings, type BabyphonePrefs } from '@/features/babyphone/babyphone';
+import {
+  describeMonitoring,
+  loadBabyphonePrefs,
+  playChime,
+  recordDurations,
+  saveBabyphonePrefs,
+  useBabyphone,
+  useBabyphoneSettings,
+  type BabyphonePrefs,
+} from '@/features/babyphone/babyphone';
 import { NoiseState, RoomClimate, SoundMeter } from '@/features/babyphone/BabyphoneStatus';
 import { CameraPlayer } from '@/features/cameras/CameraPlayer';
+import { RecordingBadge } from '@/features/cameras/Recordings';
+import { RecordingList } from '@/features/cameras/Videos';
 import { useAuth } from '@/hooks/useAuth';
+import { useNow } from '@/hooks/useNow';
 import { useToast } from '@/hooks/useToast';
 import { useWakeLock } from '@/hooks/useWakeLock';
 import { cn } from '@/lib/cn';
-import { formatTime } from '@/lib/format';
-import type { BabyphoneSettings, BabyphoneView, EventRecord } from '@/types/api';
+import { formatDuration, formatTime } from '@/lib/format';
+import type { BabyphoneSettings, BabyphoneView, CameraView, EventRecord } from '@/types/api';
 
 export function BabyphonePage() {
   const { settings, loading } = useBabyphoneSettings();
@@ -88,6 +101,7 @@ function BabyphoneMonitor({ settings }: { settings: BabyphoneSettings }) {
   const cameras = useQuery({ queryKey: keys.cameras, queryFn: api.cameras, staleTime: 30_000 });
   const sensors = useQuery({ queryKey: keys.sensors, queryFn: api.sensors, staleTime: 30_000, enabled: Boolean(settings.sensor_device_id) });
   const unit = useQuery({ queryKey: keys.settings, queryFn: api.settings, select: (s) => s.general?.temperature_unit ?? 'celsius' }).data ?? 'celsius';
+  const recordingSettings = useQuery({ queryKey: keys.settings, queryFn: api.settings, select: (s) => s.cameras }).data;
   const [prefs, setPrefs] = useState<BabyphonePrefs>(loadBabyphonePrefs);
   const [soundOn, setSoundOn] = useState(prefs.listen);
   const [soundBlocked, setSoundBlocked] = useState(false);
@@ -220,6 +234,14 @@ function BabyphoneMonitor({ settings }: { settings: BabyphoneSettings }) {
                   <Moon className="size-4" aria-hidden /> Écran noir
                 </Button>
               </div>
+              {user && camera && (
+                <RecordControls
+                  camera={camera}
+                  enabled={recordingSettings?.recording_enabled ?? false}
+                  seconds={prefs.recordSeconds}
+                  onSecondsChange={(recordSeconds) => updatePrefs({ recordSeconds })}
+                />
+              )}
             </CardBody>
           </Card>
 
@@ -261,8 +283,117 @@ function BabyphoneMonitor({ settings }: { settings: BabyphoneSettings }) {
           </div>
         </div>
       )}
+      {camera && <RoomVideos camera={camera} recordingEnabled={recordingSettings?.recording_enabled ?? false} retentionDays={recordingSettings?.recording_retention_days} />}
       {data && <Journal data={data} />}
     </>
+  );
+}
+
+/** Enregistrement manuel de la caméra de la chambre (tout compte connecté). */
+function RecordControls({ camera, enabled, seconds, onSecondsChange }: { camera: CameraView; enabled: boolean; seconds: number; onSecondsChange: (seconds: number) => void }) {
+  const qc = useQueryClient();
+  const { isAdmin } = useAuth();
+  const { push } = useToast();
+  const now = useNow(1000);
+  const until = camera.status.recording_until ? new Date(camera.status.recording_until).getTime() : 0;
+  const recording = until > now;
+  // État affiché aussitôt, sans attendre le statut de la caméra.
+  const setUntil = (iso: string | null) =>
+    qc.setQueryData<CameraView[]>(keys.cameras, (old) => old?.map((c) => (c.id === camera.id ? { ...c, status: { ...c.status, recording_until: iso } } : c)));
+  const refresh = () => {
+    void qc.invalidateQueries({ queryKey: keys.cameras });
+    void qc.invalidateQueries({ queryKey: keys.recordingsAll });
+  };
+  const start = useMutation({
+    mutationFn: () => api.startBabyphoneRecording(seconds),
+    onSuccess: (row) => {
+      setUntil(row.ends_at);
+      push({ title: 'Enregistrement démarré', message: `${camera.name} · ${formatDuration(seconds)}`, tone: 'success' });
+      refresh();
+    },
+    onError: (e) => push({ title: 'Enregistrement impossible', message: errorMessage(e), tone: 'error' }),
+  });
+  const stop = useMutation({
+    mutationFn: api.stopBabyphoneRecording,
+    onSuccess: () => {
+      setUntil(null);
+      push({ title: 'Enregistrement arrêté', message: 'La vidéo est disponible dans quelques secondes.', tone: 'success' });
+      refresh();
+    },
+    onError: (e) => push({ title: 'Arrêt impossible', message: errorMessage(e), tone: 'error' }),
+  });
+
+  if (!enabled) {
+    return (
+      <p className="flex flex-wrap items-center gap-x-2 border-t border-line pt-3 text-sm text-muted">
+        <Video className="size-4" aria-hidden /> Enregistrement vidéo désactivé.
+        {isAdmin && (
+          <Link to="/settings?tab=cameras" className="text-accent-ink underline underline-offset-2">
+            L’activer dans Configuration › Caméras
+          </Link>
+        )}
+      </p>
+    );
+  }
+  return (
+    <div className="flex flex-wrap items-center gap-2 border-t border-line pt-3">
+      {recording ? (
+        <>
+          <RecordingBadge camera={camera} />
+          <Button variant="secondary" onClick={() => stop.mutate()} loading={stop.isPending}>
+            <Square className="size-4 fill-current" aria-hidden /> Arrêter l’enregistrement
+          </Button>
+        </>
+      ) : (
+        <>
+          <Button variant="secondary" onClick={() => start.mutate()} loading={start.isPending}>
+            <Circle className="size-4 fill-current text-critical" aria-hidden /> Enregistrer
+          </Button>
+          <label className="flex items-center gap-2 text-sm text-ink-2">
+            pendant
+            <Select aria-label="Durée de l’enregistrement" value={seconds} onChange={(e) => onSecondsChange(Number(e.target.value))} className="h-9 w-28">
+              {recordDurations.map((s) => (
+                <option key={s} value={s}>
+                  {formatDuration(s)}
+                </option>
+              ))}
+            </Select>
+          </label>
+        </>
+      )}
+    </div>
+  );
+}
+
+/** Dernières vidéos de la caméra de la chambre, lisibles et téléchargeables. */
+function RoomVideos({ camera, recordingEnabled, retentionDays }: { camera: CameraView; recordingEnabled: boolean; retentionDays?: number }) {
+  const recordings = useQuery({ queryKey: keys.recordings(camera.id), queryFn: () => api.recordings(camera.id, 10) });
+  const items = recordings.data?.items ?? [];
+  if (!recordingEnabled && items.length === 0) return null;
+  return (
+    <Card className="mt-4">
+      <CardHeader
+        title="Vidéos de la chambre"
+        icon={<Video className="size-4" aria-hidden />}
+        description={`Les 10 dernières${retentionDays ? `, conservées ${retentionDays} jours` : ''} : enregistrements manuels, sur pleurs et sur détection.`}
+        actions={
+          <Link to="/cameras" className="text-sm text-accent-ink underline underline-offset-2">
+            Toutes les caméras
+          </Link>
+        }
+      />
+      <CardBody>
+        {recordings.isLoading ? (
+          <LoadingState rows={2} />
+        ) : recordings.isError ? (
+          <ErrorState error={recordings.error} onRetry={() => void recordings.refetch()} />
+        ) : items.length === 0 ? (
+          <EmptyState title="Aucune vidéo" description="Le bouton « Enregistrer » filme la chambre ; la vidéo apparaît ici." />
+        ) : (
+          <RecordingList recordings={items} cameraName={() => camera.name} withDate />
+        )}
+      </CardBody>
+    </Card>
   );
 }
 
