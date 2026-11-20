@@ -1,8 +1,17 @@
-import { Loader2, Maximize, Minimize, Play, RefreshCw, VideoOff, Volume2, VolumeX } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { Loader2, Maximize, Minimize, Play, RefreshCw, VideoOff, Volume2, VolumeX, ZoomIn, ZoomOut } from 'lucide-react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+} from 'react';
 import { cn } from '@/lib/cn';
 import type { CameraView } from '@/types/api';
 import { StreamError, protocolPlan, startHls, startWebrtc, videoCodecOf, type StreamProtocol, type StreamSession } from './stream';
+import { MAX_ZOOM, NO_ZOOM, ZOOM_STEP, clampView, sameView, zoomAround, type Point, type ZoomBox, type ZoomView } from './zoom';
 
 type Outcome = { ok: boolean; reason?: string; codec?: boolean };
 
@@ -18,9 +27,19 @@ type Slot = 0 | 1;
 /** Session en cours de lecture et ce qu'elle lit. */
 type Active = { session: StreamSession; slot: Slot; protocol: StreamProtocol; path: string; key: string };
 
+/** Geste en cours (glisser ou pincer) : zoom au début du geste et point d'appui de départ. */
+type Gesture = { view: ZoomView; from: Point; distance: number };
+
 function backoff(attempt: number): number {
   return Math.min(30, 3 * 2 ** attempt);
 }
+
+function pointIn(el: Element, e: { clientX: number; clientY: number }): Point {
+  const rect = el.getBoundingClientRect();
+  return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+}
+
+const zoomLabel = (scale: number) => `×${scale.toLocaleString('fr-FR', { maximumFractionDigits: 1 })}`;
 
 export function CameraPlayer({
   camera,
@@ -83,12 +102,146 @@ export function CameraPlayer({
     return () => observer.disconnect();
   }, []);
 
+  // Zoom, en plein écran seulement : appliqué à un calque qui englobe les deux vidéos,
+  // pour qu'il ne saute pas quand le flux principal prend la place du sous-flux.
+  const [zoom, setZoom] = useState<ZoomView>(NO_ZOOM);
+  const zoomRef = useRef<ZoomView>(NO_ZOOM);
+  const pointers = useRef(new Map<number, Point>());
+  const gesture = useRef<Gesture | null>(null);
+  const [grabbing, setGrabbing] = useState(false);
+
+  const updateZoom = useCallback((change: (view: ZoomView, box: ZoomBox) => ZoomView) => {
+    const el = containerRef.current;
+    if (!el) return;
+    const video = videoRefs.current[shownRef.current];
+    const box = { width: el.clientWidth, height: el.clientHeight, videoWidth: video?.videoWidth ?? 0, videoHeight: video?.videoHeight ?? 0 };
+    const next = change(zoomRef.current, box);
+    if (sameView(next, zoomRef.current)) return;
+    zoomRef.current = next;
+    setZoom(next);
+  }, []);
+
+  const resetZoom = useCallback(() => {
+    pointers.current.clear();
+    gesture.current = null;
+    setGrabbing(false);
+    zoomRef.current = NO_ZOOM;
+    setZoom(NO_ZOOM);
+  }, []);
+
+  /** Zoom centré sur le milieu du lecteur (boutons, clavier). */
+  const zoomBy = useCallback(
+    (factor: number) =>
+      updateZoom((view, box) => {
+        const center = { x: box.width / 2, y: box.height / 2 };
+        return zoomAround(view, factor, center, center, box);
+      }),
+    [updateZoom],
+  );
+
   // Plein écran de ce lecteur seulement (pas celui de la page entière, en mode kiosque).
+  // En le quittant, l'image retrouve sa taille.
   useEffect(() => {
-    const onChange = () => setFullscreen(document.fullscreenElement != null && document.fullscreenElement === containerRef.current);
+    const onChange = () => {
+      const isFullscreen = document.fullscreenElement != null && document.fullscreenElement === containerRef.current;
+      setFullscreen(isFullscreen);
+      if (!isFullscreen) resetZoom();
+    };
     document.addEventListener('fullscreenchange', onChange);
     return () => document.removeEventListener('fullscreenchange', onChange);
-  }, []);
+  }, [resetZoom]);
+
+  // Molette (et pincement du pavé tactile, transmis comme une molette avec Ctrl) : zoom sous le curseur.
+  // Écouteur natif non passif, pour empêcher le zoom de la page entière.
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || !fullscreen) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const delta = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaMode === 2 ? e.deltaY * el.clientHeight : e.deltaY;
+      const factor = Math.exp(Math.max(-0.4, Math.min(0.4, -delta * (e.ctrlKey ? 0.01 : 0.003))));
+      const at = pointIn(el, e);
+      updateZoom((view, box) => zoomAround(view, factor, at, at, box));
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [fullscreen, updateZoom]);
+
+  // Clavier : + et - zooment, 0 rend sa taille à l'image.
+  useEffect(() => {
+    if (!fullscreen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key === '+' || e.key === '=') zoomBy(ZOOM_STEP);
+      else if (e.key === '-') zoomBy(1 / ZOOM_STEP);
+      else if (e.key === '0') updateZoom(() => NO_ZOOM);
+      else return;
+      e.preventDefault();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [fullscreen, zoomBy, updateZoom]);
+
+  // Taille du lecteur changée (rotation d'un téléphone, entrée en plein écran) : image ramenée dans le cadre.
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || !fullscreen || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => updateZoom(clampView));
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [fullscreen, updateZoom]);
+
+  // Un doigt (ou la souris) déplace l'image agrandie ; deux doigts zooment et la déplacent à la fois.
+  const startGesture = () => {
+    const points = [...pointers.current.values()];
+    const [a, b] = points;
+    if (!a) {
+      gesture.current = null;
+      return;
+    }
+    gesture.current = b
+      ? { view: zoomRef.current, from: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, distance: Math.hypot(b.x - a.x, b.y - a.y) }
+      : { view: zoomRef.current, from: a, distance: 0 };
+  };
+
+  const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!fullscreen || (e.pointerType === 'mouse' && e.button !== 0)) return;
+    if (e.target instanceof Element && e.target.closest('button')) return;
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    pointers.current.set(e.pointerId, pointIn(e.currentTarget, e));
+    startGesture();
+    setGrabbing(true);
+  };
+
+  const onPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!pointers.current.has(e.pointerId)) return;
+    pointers.current.set(e.pointerId, pointIn(e.currentTarget, e));
+    const start = gesture.current;
+    if (!start) return;
+    const [a, b] = [...pointers.current.values()];
+    if (!a) return;
+    if (b && start.distance > 0) {
+      const to = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+      const factor = Math.hypot(b.x - a.x, b.y - a.y) / start.distance;
+      updateZoom((_, box) => zoomAround(start.view, factor, start.from, to, box));
+    } else if (!b) {
+      updateZoom((_, box) => zoomAround(start.view, 1, start.from, a, box));
+    }
+  };
+
+  const onPointerEnd = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!pointers.current.delete(e.pointerId)) return;
+    // Le doigt restant reprend le geste là où en est l'image, sans saut.
+    startGesture();
+    if (pointers.current.size === 0) setGrabbing(false);
+  };
+
+  // Double-clic : agrandit à cet endroit, ou rend sa taille à l'image.
+  const onDoubleClick = (e: ReactMouseEvent<HTMLDivElement>) => {
+    if (!fullscreen || (e.target instanceof Element && e.target.closest('button'))) return;
+    const at = pointIn(e.currentTarget, e);
+    updateZoom((view, box) => (view.scale > 1 ? NO_ZOOM : zoomAround(view, 2.5, at, at, box)));
+  };
 
   const closeActive = useCallback(() => {
     activeRef.current?.session.close();
@@ -294,18 +447,21 @@ export function CameraPlayer({
     };
   }, [muted, volume, playing, shownSlot]);
 
-  // Définition de l'image affichée (peut changer en cours de lecture).
+  // Définition de l'image affichée (peut changer en cours de lecture) ; le zoom suit son nouveau format.
   useEffect(() => {
     const video = videoRefs.current[shownSlot];
     if (!video || !playing) {
       setHeight(null);
       return;
     }
-    const update = () => setHeight(video.videoHeight > 0 ? video.videoHeight : null);
+    const update = () => {
+      setHeight(video.videoHeight > 0 ? video.videoHeight : null);
+      updateZoom(clampView);
+    };
     update();
     video.addEventListener('resize', update);
     return () => video.removeEventListener('resize', update);
-  }, [shownSlot, playing]);
+  }, [shownSlot, playing, updateZoom]);
 
   const toggleSound = () => (sound === undefined ? setMuted((m) => !m) : onSoundChange?.(!sound));
 
@@ -329,25 +485,44 @@ export function CameraPlayer({
     return state.kind === 'error' ? 'Flux perdu' : 'Hors lecture';
   })();
 
+  const zoomed = zoom.scale > 1;
+
   // Sur très grand écran, largeur bornée pour que l'image tienne dans la hauteur de la fenêtre (sans effet en plein écran).
   return (
     <div
       ref={containerRef}
-      className={cn('group relative aspect-video w-full overflow-hidden rounded-xl bg-black 2xl:mx-auto 2xl:max-w-[calc((100dvh-12rem)*16/9)]', className)}
+      className={cn(
+        'group relative aspect-video w-full overflow-hidden rounded-xl bg-black 2xl:mx-auto 2xl:max-w-[calc((100dvh-12rem)*16/9)]',
+        // En plein écran, les gestes du doigt reviennent au zoom et non au navigateur.
+        fullscreen && 'touch-none select-none',
+        fullscreen && zoomed && (grabbing ? 'cursor-grabbing' : 'cursor-grab'),
+        className,
+      )}
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={onPointerEnd}
+      onPointerCancel={onPointerEnd}
+      onDoubleClick={onDoubleClick}
     >
-      {([0, 1] as const).map((slot) => (
-        <video
-          key={slot}
-          ref={(el) => {
-            videoRefs.current[slot] = el;
-          }}
-          className={cn('absolute inset-0 size-full object-contain', slot !== shownSlot && 'opacity-0')}
-          playsInline
-          muted={slot !== shownSlot || muted}
-          aria-hidden={slot !== shownSlot || undefined}
-          aria-label={slot === shownSlot ? `Flux vidéo ${camera.name}` : undefined}
-        />
-      ))}
+      <div
+        data-testid="camera-zoom"
+        className={cn('absolute inset-0 origin-top-left', !grabbing && 'transition-transform duration-150 ease-out')}
+        style={zoomed ? { transform: `translate(${zoom.x}px, ${zoom.y}px) scale(${zoom.scale})` } : undefined}
+      >
+        {([0, 1] as const).map((slot) => (
+          <video
+            key={slot}
+            ref={(el) => {
+              videoRefs.current[slot] = el;
+            }}
+            className={cn('absolute inset-0 size-full object-contain', slot !== shownSlot && 'opacity-0')}
+            playsInline
+            muted={slot !== shownSlot || muted}
+            aria-hidden={slot !== shownSlot || undefined}
+            aria-label={slot === shownSlot ? `Flux vidéo ${camera.name}` : undefined}
+          />
+        ))}
+      </div>
 
       {!camera.enabled && (
         <Overlay>
@@ -407,6 +582,41 @@ export function CameraPlayer({
       )}
       {state.kind === 'playing' && (
         <div className="absolute right-2 bottom-2 flex gap-1 opacity-100 transition-opacity sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100">
+          {fullscreen && (
+            <>
+              <button
+                type="button"
+                onClick={() => zoomBy(1 / ZOOM_STEP)}
+                disabled={!zoomed}
+                className="rounded-lg bg-black/60 p-2 text-white hover:bg-black/80 disabled:opacity-40 disabled:hover:bg-black/60"
+                aria-label="Zoom arrière"
+                title="Zoom arrière (molette, touche -)"
+              >
+                <ZoomOut className="size-4" />
+              </button>
+              {zoomed && (
+                <button
+                  type="button"
+                  onClick={() => updateZoom(() => NO_ZOOM)}
+                  className="min-w-12 rounded-lg bg-black/60 px-2 text-xs font-medium text-white tabular-nums hover:bg-black/80"
+                  aria-label={`Zoom ${zoomLabel(zoom.scale)} : revenir à la taille normale`}
+                  title="Taille normale (double-clic, touche 0)"
+                >
+                  {zoomLabel(zoom.scale)}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => zoomBy(ZOOM_STEP)}
+                disabled={zoom.scale >= MAX_ZOOM}
+                className="rounded-lg bg-black/60 p-2 text-white hover:bg-black/80 disabled:opacity-40 disabled:hover:bg-black/60"
+                aria-label="Zoom avant"
+                title="Zoom avant (molette, double-clic, touche +, pincement)"
+              >
+                <ZoomIn className="size-4" />
+              </button>
+            </>
+          )}
           <button type="button" onClick={toggleSound} className="rounded-lg bg-black/60 p-2 text-white hover:bg-black/80" aria-label={muted ? 'Activer le son' : 'Couper le son'}>
             {muted ? <VolumeX className="size-4" /> : <Volume2 className="size-4" />}
           </button>
