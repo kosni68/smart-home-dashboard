@@ -101,12 +101,15 @@ export interface StreamSession {
 /** Session WebRTC via WHEP ; `onFailure` est appelé si la connexion tombe. */
 export async function startWebrtc(path: string, video: HTMLVideoElement, onFailure: (reason: string, codec?: boolean) => void): Promise<StreamSession> {
   const pc = new RTCPeerConnection({ iceServers: [] });
+  const stream = new MediaStream();
   let location: string | null = null;
   let closed = false;
   const close = () => {
     if (closed) return;
     closed = true;
     pc.close();
+    // Libère l'élément : un srcObject resté en place masquerait une lecture HLS ultérieure.
+    if (video.srcObject === stream) video.srcObject = null;
     if (location) {
       const target = location.startsWith('/media/') || location.startsWith('http') ? location : `/media/webrtc${location.startsWith('/') ? '' : '/'}${location}`;
       fetch(target, { method: 'DELETE', credentials: 'same-origin' }).catch(() => undefined);
@@ -115,7 +118,6 @@ export async function startWebrtc(path: string, video: HTMLVideoElement, onFailu
   try {
     pc.addTransceiver('video', { direction: 'recvonly' });
     pc.addTransceiver('audio', { direction: 'recvonly' });
-    const stream = new MediaStream();
     pc.ontrack = (event) => {
       stream.addTrack(event.track);
       video.srcObject = stream;
