@@ -130,7 +130,7 @@ export function CamerasPage() {
         <Card className="mt-5">
           <CardHeader
             title="Chronologie"
-            description={`Détections de la journée avec leur photo, et vidéo associée lorsqu'un enregistrement les couvre ; les autres vidéos (manuelles, babyphone) sont listées à part. Conservées ${display?.recording_retention_days ?? 7} jours, sauf les favoris, gardés avec une copie de leur vidéo.`}
+            description={`Toutes les vidéos de la journée : sur détection (avec la photo et le type des détections couvertes), manuelles, du babyphone et des scénarios ; la frise situe aussi les détections sans vidéo. Conservées ${display?.recording_retention_days ?? 7} jours, sauf les favoris, gardés avec une copie.`}
           />
           <CardBody>
             <CameraTimelinePanel cameras={cameras.data} />

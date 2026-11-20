@@ -64,7 +64,7 @@ export function VideoDialog({ recording, camera, onClose }: { recording: Recordi
   );
 }
 
-const statusBadges: Partial<Record<RecordingRow['status'], { tone: 'critical' | 'warning'; label: string }>> = {
+export const statusBadges: Partial<Record<RecordingRow['status'], { tone: 'critical' | 'warning'; label: string }>> = {
   recording: { tone: 'critical', label: 'En cours' },
   failed: { tone: 'critical', label: 'Échec' },
   interrupted: { tone: 'warning', label: 'Interrompu' },

@@ -1,12 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Archive, ChevronLeft, ChevronRight, Download, ImageOff, Loader2, PersonStanding, Play, Radar, Star, StarOff, Trash2, X } from 'lucide-react';
+import { Archive, ChevronLeft, ChevronRight, Download, Loader2, PersonStanding, Play, Radar, Star, StarOff, Trash2, Video, VideoOff, X } from 'lucide-react';
 import { type PointerEvent, useEffect, useRef, useState } from 'react';
 import { errorMessage } from '@/api/client';
 import { api, keys } from '@/api/endpoints';
 import { EmptyState, ErrorState, LoadingState } from '@/components/states';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { ConfirmDialog, Dialog } from '@/components/ui/dialog';
+import { ConfirmDialog } from '@/components/ui/dialog';
 import { Input, Select } from '@/components/ui/form';
 import { houseModes } from '@/features/house/HouseMode';
 import { readPref, writePref } from '@/features/personalization/devicePrefs';
@@ -16,43 +16,51 @@ import { cn } from '@/lib/cn';
 import { formatDateTime, formatDuration } from '@/lib/format';
 import type { CameraDetection, CameraTimeline, CameraView, Detection, RecordingRow } from '@/types/api';
 import { detectionLabels } from './Detection';
-import { RecordingList, VideoDialog, localDate, videoFileName } from './Videos';
+import { recordingDuration } from './Recordings';
+import { VideoDialog, hasVideo, localDate, statusBadges, videoFileName } from './Videos';
 
 export function shiftDate(date: string, days: number): string {
   const [y, m, d] = date.split('-').map(Number);
   return localDate(new Date(y!, m! - 1, d! + days));
 }
 
-/** Enregistrement terminé contenant le début de la détection (à 30 s près, la vidéo démarre après l'événement). */
-export function recordingFor(det: CameraDetection, recordings: RecordingRow[]): RecordingRow | undefined {
+/** L'enregistrement couvre-t-il le début de la détection ? (à 30 s près : la vidéo démarre après l'événement) */
+export function covers(r: RecordingRow, det: CameraDetection): boolean {
   const t = new Date(det.started_at).getTime();
-  return recordings.find(
-    (r) =>
-      r.camera_id === det.camera_id &&
-      r.status === 'completed' &&
-      new Date(r.started_at).getTime() - 30_000 <= t &&
-      new Date(r.stopped_at ?? r.ends_at).getTime() >= t,
-  );
+  return r.camera_id === det.camera_id && new Date(r.started_at).getTime() - 30_000 <= t && new Date(r.stopped_at ?? r.ends_at).getTime() >= t;
 }
 
-/** Vidéos (sans doublon) des détections choisies. */
-export function selectedVideos(detections: CameraDetection[], recordings: RecordingRow[]): RecordingRow[] {
-  const videos = new Map<string, RecordingRow>();
-  for (const d of detections) {
-    const r = recordingFor(d, recordings);
-    if (r) videos.set(r.id, r);
-  }
-  return [...videos.values()];
+/** Une vidéo de la chronologie et les détections qu'elle couvre, de la plus ancienne à la plus récente. */
+export interface TimelineVideo {
+  recording: RecordingRow;
+  detections: CameraDetection[];
 }
 
 /**
- * Enregistrements qu'aucune vignette ne propose : manuels, du babyphone, en
- * cours ou en échec, sans détection couverte. Du plus récent au plus ancien.
+ * Vidéos de la grille, de la plus récente à la plus ancienne : sur détection,
+ * manuelles, du babyphone, de scénarios, en cours ou en échec. Les détections
+ * qu'aucune vidéo ne couvre n'y figurent pas (seulement sur la frise).
  */
-export function otherVideos(recordings: RecordingRow[], detections: CameraDetection[]): RecordingRow[] {
-  const shown = new Set(selectedVideos(detections, recordings).map((r) => r.id));
-  return recordings.filter((r) => !shown.has(r.id)).sort((a, b) => b.started_at.localeCompare(a.started_at));
+export function timelineVideos(recordings: RecordingRow[], detections: CameraDetection[]): TimelineVideo[] {
+  return [...recordings]
+    .sort((a, b) => b.started_at.localeCompare(a.started_at))
+    .map((recording) => ({
+      recording,
+      detections: detections.filter((d) => covers(recording, d)).sort((a, b) => a.started_at.localeCompare(b.started_at)),
+    }));
 }
+
+/** Détections à effacer avec ces vidéos : celles qu'aucune autre vidéo ne couvre. */
+export function detectionsOnlyIn(chosen: TimelineVideo[], all: TimelineVideo[]): number[] {
+  const ids = new Set(chosen.map((v) => v.recording.id));
+  const elsewhere = new Set(all.filter((v) => !ids.has(v.recording.id)).flatMap((v) => v.detections.map((d) => d.id)));
+  return [...new Set(chosen.flatMap((v) => v.detections.map((d) => d.id)))].filter((id) => !elsewhere.has(id));
+}
+
+const running = (r: RecordingRow) => r.status === 'recording';
+
+/** Vidéo terminée, donc téléchargeable. */
+const downloadable = (r: RecordingRow) => hasVideo(r) && !running(r);
 
 /** Taille d'une copie de vidéo (Mo, Go). */
 export function formatSize(bytes: number): string {
@@ -71,6 +79,17 @@ async function downloadFiles(files: { url: string; name: string }[]) {
     link.click();
     link.remove();
   }
+}
+
+/**
+ * Supprime des vidéos (pas celles en cours), puis les détections qu'elles
+ * seules couvrent, avec leur photo.
+ */
+async function deleteVideos(videos: TimelineVideo[], all: TimelineVideo[]): Promise<number> {
+  const detections = detectionsOnlyIn(videos, all);
+  for (const v of videos) await api.deleteRecording(v.recording.id);
+  if (detections.length > 0) await api.deleteDetections(detections);
+  return videos.length;
 }
 
 /** Position (%) d'un instant dans la journée affichée. */
@@ -195,24 +214,33 @@ function DayStrip({ label, detections, recordings, from, to }: { label: string; 
   );
 }
 
-function DetectionCard({
-  det,
+/** Badge du nombre de détections d'un type couvertes par la vidéo. */
+function DetectionCount({ kind, count }: { kind: Detection; count: number }) {
+  if (count === 0) return null;
+  const Icon = kind === 'person' ? PersonStanding : Radar;
+  const label = detectionLabels[kind];
+  return (
+    <Badge tone={kind === 'person' ? 'serious' : 'accent'}>
+      <Icon className="size-3" aria-hidden /> {count > 1 ? `${count} ${label.toLowerCase()}s` : label}
+    </Badge>
+  );
+}
+
+function VideoCard({
+  video,
   camera,
-  recording,
   withDate,
   selected,
   canFavorite,
   canDelete,
   favoritePending,
   onSelect,
-  onPhoto,
   onPlay,
   onFavorite,
   onDelete,
 }: {
-  det: CameraDetection;
+  video: TimelineVideo;
   camera: string;
-  recording?: RecordingRow;
   /** Date affichée avec l'heure (favoris de plusieurs jours). */
   withDate: boolean;
   selected: boolean;
@@ -220,15 +248,22 @@ function DetectionCard({
   canDelete: boolean;
   favoritePending: boolean;
   onSelect: () => void;
-  onPhoto: () => void;
-  onPlay: (r: RecordingRow) => void;
+  onPlay: () => void;
   onFavorite: () => void;
   onDelete: () => void;
 }) {
-  const Icon = det.detection === 'person' ? PersonStanding : Radar;
-  const duration = det.ended_at ? (new Date(det.ended_at).getTime() - new Date(det.started_at).getTime()) / 1000 : null;
-  const preview = useHoverPreview(Boolean(recording));
-  const when = withDate ? formatDateTime(det.started_at) : time(det.started_at, true);
+  const { recording: r, detections } = video;
+  const playable = hasVideo(r);
+  const live = running(r);
+  // Vignette : la photo prise au début de la première détection qui en a une.
+  const photo = detections.find((d) => d.has_snapshot);
+  const first = detections[0];
+  const preview = useHoverPreview(playable && !live);
+  const when = withDate ? formatDateTime(r.started_at) : time(r.started_at, true);
+  const persons = detections.filter((d) => d.detection === 'person').length;
+  const favorite = detections.some((d) => d.favorite);
+  const mode = first?.house_mode;
+  const status = statusBadges[r.status];
   return (
     <li className={cn('flex flex-col overflow-hidden rounded-xl border', selected ? 'border-accent ring-2 ring-accent' : 'border-line')}>
       <div className="relative aspect-video" {...preview.handlers}>
@@ -237,77 +272,99 @@ function DetectionCard({
             type="checkbox"
             checked={selected}
             onChange={onSelect}
-            aria-label={`Sélectionner la détection de ${camera} à ${when}`}
+            aria-label={`Sélectionner la vidéo de ${camera} à ${when}`}
             className="size-4 cursor-pointer accent-accent"
           />
         </label>
-        {det.has_snapshot ? (
-          <button type="button" onClick={onPhoto} className="block size-full bg-black" aria-label={`Agrandir la photo de ${camera} à ${when}`}>
-            <img src={api.detectionSnapshotUrl(det.id)} alt="" loading="lazy" className="size-full object-cover" />
+        {playable ? (
+          <button type="button" onClick={onPlay} className="block size-full bg-black" aria-label={`Lire la vidéo de ${camera} à ${when}`}>
+            {photo ? (
+              <img src={api.detectionSnapshotUrl(photo.id)} alt="" loading="lazy" className="size-full object-cover" />
+            ) : (
+              <span className="grid size-full place-items-center bg-surface-2 text-muted">
+                <Video className="size-7" aria-hidden />
+              </span>
+            )}
           </button>
         ) : (
           <div className="grid size-full place-items-center bg-surface-2 text-muted">
             <span className="flex flex-col items-center gap-1 text-xs">
-              <ImageOff className="size-5" aria-hidden /> Pas de photo
+              <VideoOff className="size-5" aria-hidden /> Aucune vidéo
             </span>
           </div>
         )}
-        {recording && preview.active && <PreviewVideo recording={recording} start={previewStart(det, recording)} />}
+        {playable && !live && (
+          <span className="pointer-events-none absolute right-1.5 bottom-1.5 rounded-md bg-black/60 px-1.5 py-0.5 text-[0.7rem] font-medium text-white tabular">
+            {formatDuration(recordingDuration(r))}
+          </span>
+        )}
+        {preview.active && <PreviewVideo recording={r} start={first ? previewStart(first, r) : 0} />}
       </div>
       <div className="flex flex-1 flex-col gap-1.5 p-2.5 text-sm">
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="font-medium text-ink tabular">{when}</span>
-          <Badge tone={det.detection === 'person' ? 'serious' : 'accent'}>
-            <Icon className="size-3" aria-hidden /> {detectionLabels[det.detection]}
-          </Badge>
-          {det.house_mode && det.house_mode !== 'home' && <Badge>{houseModes[det.house_mode].label}</Badge>}
-          {det.favorite && !canFavorite && <Star className="size-3.5 fill-current text-warning" aria-label="Favori" />}
-          {recording?.saved_bytes != null && (
-            <Badge tone="good" title={`Vidéo copiée (${formatSize(recording.saved_bytes)}) : conservée sans limite de durée`}>
+          {status && <Badge tone={status.tone}>{status.label}</Badge>}
+          <DetectionCount kind="person" count={persons} />
+          <DetectionCount kind="motion" count={detections.length - persons} />
+          {mode && mode !== 'home' && <Badge>{houseModes[mode].label}</Badge>}
+          {favorite && !canFavorite && <Star className="size-3.5 fill-current text-warning" aria-label="Favori" />}
+          {r.saved_bytes != null && (
+            <Badge tone="good" title={`Vidéo copiée (${formatSize(r.saved_bytes)}) : conservée sans limite de durée`}>
               <Archive className="size-3" aria-hidden /> Vidéo sauvegardée
             </Badge>
           )}
         </div>
-        <p className="truncate text-xs text-ink-2">
-          {camera}
-          {duration !== null && ` · ${formatDuration(duration)}`}
+        <p className="truncate text-xs text-ink-2" title={r.reason}>
+          {camera} · {r.reason}
         </p>
-        {(recording || canFavorite || canDelete) && (
-          <div className="mt-auto flex flex-wrap items-center gap-1">
-            {recording && (
-              <Button size="sm" variant="ghost" onClick={() => onPlay(recording)}>
-                <Play className="size-4" aria-hidden /> Voir la vidéo
+        {r.error && <p className="text-xs break-words text-critical">{r.error}</p>}
+        <div className="mt-auto flex flex-wrap items-center gap-1">
+          {playable && (
+            <Button size="sm" variant="ghost" onClick={onPlay}>
+              <Play className="size-4" aria-hidden /> Voir la vidéo
+            </Button>
+          )}
+          <div className="ml-auto flex gap-0.5">
+            {downloadable(r) && (
+              <a
+                href={api.recordingVideoUrl(r.id)}
+                download={videoFileName(camera, r.started_at)}
+                aria-label={`Télécharger la vidéo de ${camera} à ${when}`}
+                title="Télécharger"
+                className="grid size-8 place-items-center rounded-lg text-ink-2 hover:bg-surface-2 hover:text-ink"
+              >
+                <Download className="size-4" aria-hidden />
+              </a>
+            )}
+            {canFavorite && detections.length > 0 && (
+              <Button
+                size="icon"
+                variant="ghost"
+                className="size-8"
+                aria-label="Favori"
+                aria-pressed={favorite}
+                title={favorite ? 'Retirer des favoris' : 'Ajouter aux favoris (vidéo conservée sans limite de durée)'}
+                disabled={favoritePending}
+                onClick={onFavorite}
+              >
+                <Star className={cn('size-4', favorite && 'fill-current text-warning')} aria-hidden />
               </Button>
             )}
-            <div className="ml-auto flex gap-0.5">
-              {canFavorite && (
-                <Button
-                  size="icon"
-                  variant="ghost"
-                  className="size-8"
-                  aria-label="Favori"
-                  aria-pressed={det.favorite}
-                  title={det.favorite ? 'Retirer des favoris' : 'Ajouter aux favoris (conservée sans limite de durée, vidéo comprise)'}
-                  disabled={favoritePending}
-                  onClick={onFavorite}
-                >
-                  <Star className={cn('size-4', det.favorite && 'fill-current text-warning')} aria-hidden />
-                </Button>
-              )}
-              {canDelete && (
-                <Button size="icon" variant="ghost" className="size-8" aria-label={`Supprimer la détection de ${camera} à ${when}`} title="Supprimer" onClick={onDelete}>
-                  <Trash2 className="size-4" aria-hidden />
-                </Button>
-              )}
-            </div>
+            {canDelete && !live && (
+              <Button size="icon" variant="ghost" className="size-8" aria-label={`Supprimer la vidéo de ${camera} à ${when}`} title="Supprimer" onClick={onDelete}>
+                <Trash2 className="size-4" aria-hidden />
+              </Button>
+            )}
           </div>
-        )}
+        </div>
       </div>
     </li>
   );
 }
 
-/** Chronologie d'une journée (ou de tous les favoris) : détections avec vignette et enregistrements associés. */
+const detectionIds = (videos: TimelineVideo[]) => [...new Set(videos.flatMap((v) => v.detections.map((d) => d.id)))];
+
+/** Chronologie d'une journée (ou de tous les favoris) : toutes les vidéos, avec la photo et le type des détections qu'elles couvrent. */
 export function CameraTimelinePanel({ cameras }: { cameras: CameraView[] }) {
   const qc = useQueryClient();
   const { user, isAdmin } = useAuth();
@@ -319,10 +376,9 @@ export function CameraTimelinePanel({ cameras }: { cameras: CameraView[] }) {
   const [favoritesOnly, setFavoritesOnly] = useState(false);
   const [columns, setColumns] = useState(readColumns);
   const [shown, setShown] = useState(PAGE);
-  const [photo, setPhoto] = useState<CameraDetection | null>(null);
   const [playing, setPlaying] = useState<RecordingRow | null>(null);
-  const [deleting, setDeleting] = useState<CameraDetection | null>(null);
-  const [selected, setSelected] = useState<Set<number>>(() => new Set());
+  const [deleting, setDeleting] = useState<TimelineVideo | null>(null);
+  const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [bulkDeleting, setBulkDeleting] = useState(false);
   const timeline = useQuery({ queryKey: keys.cameraTimeline(date, cameraId), queryFn: () => api.cameraTimeline(date, cameraId), enabled: !favoritesOnly });
   const favorites = useQuery({ queryKey: keys.cameraFavorites(cameraId), queryFn: () => api.cameraFavorites(cameraId), enabled: favoritesOnly });
@@ -334,7 +390,7 @@ export function CameraTimelinePanel({ cameras }: { cameras: CameraView[] }) {
     setShown(PAGE);
     clearSelection();
   };
-  const toggleSelected = (id: number) =>
+  const toggleSelected = (id: string) =>
     setSelected((prev) => {
       const next = new Set(prev);
       if (!next.delete(id)) next.add(id);
@@ -348,73 +404,79 @@ export function CameraTimelinePanel({ cameras }: { cameras: CameraView[] }) {
   const refreshAfterDelete = () => {
     void qc.invalidateQueries({ queryKey: keys.cameraTimelineAll });
     void qc.invalidateQueries({ queryKey: keys.cameraFavoritesAll });
+    void qc.invalidateQueries({ queryKey: keys.recordingsAll });
   };
   const changeColumns = (value: string) => {
     setColumns(value);
     writePref(COLUMNS_KEY, value);
   };
+
+  const source = favoritesOnly ? favorites : timeline;
+  const data = timeline.data;
+  const all = timelineVideos(source.data?.recordings ?? [], source.data?.detections ?? []);
+  const videos = all.filter((v) => kind === 'all' || v.detections.some((d) => d.detection === kind));
+  const persons = data ? data.detections.filter((d) => d.detection === 'person').length : 0;
+  const from = data ? new Date(data.from).getTime() : 0;
+  const to = data ? new Date(data.to).getTime() : 1;
+  const stripCameras = cameraId ? cameras.filter((c) => c.id === cameraId) : cameras.filter((c) => c.enabled || data?.detections.some((d) => d.camera_id === c.id));
+  const visible = videos.slice(0, shown);
+  const chosen = videos.filter((v) => selected.has(v.recording.id));
+  const chosenDetections = detectionIds(chosen);
+  const toDownload = chosen.filter((v) => downloadable(v.recording));
+  const toDelete = chosen.filter((v) => !running(v.recording));
+  const savedVideos = (favorites.data?.recordings ?? []).filter((r) => r.saved_bytes != null);
+
   const favorite = useMutation({
-    mutationFn: (d: CameraDetection) => api.setDetectionFavorite(d.id, !d.favorite),
-    onSuccess: (row) => patchDetections([row]),
+    mutationFn: (v: TimelineVideo) => api.setDetectionsFavorite(detectionIds([v]), !v.detections.some((d) => d.favorite)),
+    onSuccess: (rows) => patchDetections(rows),
     onError: (e) => push({ title: 'Favori non enregistré', message: errorMessage(e), tone: 'error' }),
   });
   const remove = useMutation({
-    mutationFn: (d: CameraDetection) => api.deleteDetection(d.id),
-    onSuccess: (_, d) => {
+    mutationFn: (v: TimelineVideo) => deleteVideos([v], all),
+    onSuccess: (_, v) => {
       setDeleting(null);
-      if (photo?.id === d.id) setPhoto(null);
-      setSelected((prev) => new Set([...prev].filter((id) => id !== d.id)));
-      push({ title: 'Détection supprimée', message: `${name(d.camera_id)} · ${formatDateTime(d.started_at)}`, tone: 'success' });
-      refreshAfterDelete();
+      setSelected((prev) => new Set([...prev].filter((id) => id !== v.recording.id)));
+      push({ title: 'Vidéo supprimée', message: `${name(v.recording.camera_id)} · ${formatDateTime(v.recording.started_at)}`, tone: 'success' });
     },
     onError: (e) => push({ title: 'Suppression impossible', message: errorMessage(e), tone: 'error' }),
+    onSettled: refreshAfterDelete,
   });
   const bulkFavorite = useMutation({
-    mutationFn: ({ ids, favorite }: { ids: number[]; favorite: boolean }) => api.setDetectionsFavorite(ids, favorite),
-    onSuccess: (rows, { favorite }) => {
+    mutationFn: ({ ids, favorite }: { ids: number[]; favorite: boolean; count: number }) => api.setDetectionsFavorite(ids, favorite),
+    onSuccess: (rows, { favorite, count }) => {
       patchDetections(rows);
       clearSelection();
       push(
         favorite
-          ? { title: `${rows.length} détection(s) ajoutée(s) aux favoris`, message: 'Leurs vidéos sont copiées pour être conservées sans limite de durée.', tone: 'success' }
-          : { title: `${rows.length} détection(s) retirée(s) des favoris`, tone: 'success' },
+          ? { title: `${count} vidéo(s) ajoutée(s) aux favoris`, message: 'Elles sont copiées pour être conservées sans limite de durée.', tone: 'success' }
+          : { title: `${count} vidéo(s) retirée(s) des favoris`, tone: 'success' },
       );
     },
     onError: (e) => push({ title: 'Favoris non enregistrés', message: errorMessage(e), tone: 'error' }),
   });
   const bulkRemove = useMutation({
-    mutationFn: (ids: number[]) => api.deleteDetections(ids),
-    onSuccess: (result) => {
+    mutationFn: (list: TimelineVideo[]) => deleteVideos(list, all),
+    onSuccess: (count) => {
       setBulkDeleting(false);
-      setPhoto(null);
       clearSelection();
-      push({ title: `${result.deleted} détection(s) supprimée(s)`, message: `${result.videos} vidéo(s) effacée(s)`, tone: 'success' });
-      refreshAfterDelete();
+      push({ title: `${count} vidéo(s) supprimée(s)`, tone: 'success' });
     },
     onError: (e) => push({ title: 'Suppression impossible', message: errorMessage(e), tone: 'error' }),
+    onSettled: refreshAfterDelete,
   });
 
-  const source = favoritesOnly ? favorites : timeline;
-  const data = timeline.data;
-  const all = source.data?.detections ?? [];
-  const recordings = source.data?.recordings ?? [];
-  const detections = all.filter((d) => kind === 'all' || d.detection === kind);
-  const persons = all.filter((d) => d.detection === 'person').length;
-  const from = data ? new Date(data.from).getTime() : 0;
-  const to = data ? new Date(data.to).getTime() : 1;
-  const stripCameras = cameraId ? cameras.filter((c) => c.id === cameraId) : cameras.filter((c) => c.enabled || data?.detections.some((d) => d.camera_id === c.id));
-  const visible = detections.slice(0, shown);
-  const chosen = detections.filter((d) => selected.has(d.id));
-  const chosenIds = chosen.map((d) => d.id);
-  const videos = selectedVideos(chosen, recordings);
-  const savedVideos = (favorites.data?.recordings ?? []).filter((r) => r.saved_bytes != null);
-  const extraVideos = data ? otherVideos(data.recordings, data.detections) : [];
   const download = () => {
-    void downloadFiles(videos.map((r) => ({ url: api.recordingVideoUrl(r.id), name: videoFileName(name(r.camera_id), r.started_at) })));
-    const without = chosen.filter((d) => !recordingFor(d, recordings)).length;
-    const notes = [without > 0 && `${without} détection(s) sans vidéo ignorée(s).`, videos.length > 1 && 'Autorisez les téléchargements multiples si le navigateur le demande.'];
-    push({ title: `Téléchargement de ${videos.length} vidéo(s)`, message: notes.filter(Boolean).join(' ') || undefined, tone: 'info' });
+    void downloadFiles(toDownload.map(({ recording: r }) => ({ url: api.recordingVideoUrl(r.id), name: videoFileName(name(r.camera_id), r.started_at) })));
+    const skipped = chosen.length - toDownload.length;
+    const notes = [skipped > 0 && `${skipped} vidéo(s) en cours ou en échec ignorée(s).`, toDownload.length > 1 && 'Autorisez les téléchargements multiples si le navigateur le demande.'];
+    push({ title: `Téléchargement de ${toDownload.length} vidéo(s)`, message: notes.filter(Boolean).join(' ') || undefined, tone: 'info' });
   };
+  const favoriteChosen = (value: boolean) =>
+    bulkFavorite.mutate({
+      ids: chosenDetections,
+      favorite: value,
+      count: chosen.filter((v) => v.detections.length > 0 && (value || v.detections.some((d) => d.favorite))).length,
+    });
 
   return (
     <div className="flex flex-col gap-4">
@@ -495,9 +557,9 @@ export function CameraTimelinePanel({ cameras }: { cameras: CameraView[] }) {
 
       {source.isLoading && <LoadingState rows={2} />}
       {source.isError && <ErrorState error={source.error} onRetry={() => void source.refetch()} />}
-      {favoritesOnly && favorites.data && favorites.data.detections.length > 0 && (
+      {favoritesOnly && all.length > 0 && (
         <p className="text-xs text-ink-2">
-          {favorites.data.detections.length} détection(s) en favoris, tous jours confondus, conservées sans limite de durée avec leur photo et une copie de leur vidéo
+          {all.length} vidéo(s) en favoris, tous jours confondus, conservées sans limite de durée
           {savedVideos.length > 0 && ` · ${savedVideos.length} vidéo(s) sauvegardée(s), ${formatSize(savedVideos.reduce((sum, r) => sum + (r.saved_bytes ?? 0), 0))}`}.
         </p>
       )}
@@ -507,7 +569,7 @@ export function CameraTimelinePanel({ cameras }: { cameras: CameraView[] }) {
             <DayStrip
               key={c.id}
               label={c.name}
-              detections={detections.filter((d) => d.camera_id === c.id)}
+              detections={data.detections.filter((d) => d.camera_id === c.id && (kind === 'all' || d.detection === kind))}
               recordings={data.recordings.filter((r) => r.camera_id === c.id)}
               from={from}
               to={to}
@@ -522,9 +584,7 @@ export function CameraTimelinePanel({ cameras }: { cameras: CameraView[] }) {
             </div>
           </div>
           <p className="text-xs text-ink-2">
-            {data.detections.length === 0
-              ? 'Aucune détection ce jour-là.'
-              : `${data.detections.length} détection(s) dont ${persons} personne(s) · ${data.recordings.length} enregistrement(s)`}{' '}
+            {`${data.recordings.length} vidéo(s) · ${data.detections.length} détection(s) dont ${persons} personne(s)`}{' '}
             <span className="inline-flex items-center gap-1">
               <span className="inline-block h-2.5 w-0.5 rounded-full bg-serious" /> personne
             </span>{' '}
@@ -537,79 +597,72 @@ export function CameraTimelinePanel({ cameras }: { cameras: CameraView[] }) {
           </p>
         </div>
       )}
-      {!favoritesOnly && kind === 'all' && extraVideos.length > 0 && (
-        <section aria-labelledby="other-videos" className="flex flex-col gap-1">
-          <h3 id="other-videos" className="text-sm font-semibold text-ink">
-            Autres vidéos ({extraVideos.length})
-          </h3>
-          <p className="text-xs text-ink-2">Enregistrements qui ne couvrent aucune détection : manuels, du babyphone, de scénarios, ou en cours.</p>
-          <RecordingList recordings={extraVideos} cameraName={name} withCamera={cameraId === null && cameras.length > 1} canDelete />
-        </section>
-      )}
 
       {source.data &&
-        (detections.length === 0 ? (
+        (videos.length === 0 ? (
           favoritesOnly ? (
             <EmptyState
               title="Aucun favori"
-              description="L'étoile d'une détection la met en favoris : elle est alors conservée sans limite de durée, avec sa photo et une copie de sa vidéo."
+              description="L'étoile d'une vidéo la met en favoris avec ses détections : elle est alors conservée sans limite de durée, grâce à une copie."
             />
           ) : (
             <EmptyState
-              title="Aucune détection"
-              description="Les mouvements et personnes détectés par les caméras (détection ONVIF activée dans Configuration › Caméras) apparaissent ici, avec une photo."
+              title="Aucune vidéo"
+              description={
+                kind === 'all'
+                  ? 'Les vidéos de la journée apparaissent ici : enregistrements sur détection (avec la photo de la détection), manuels, du babyphone et des scénarios.'
+                  : `Aucune vidéo ne couvre de détection de type « ${detectionLabels[kind].toLowerCase()} » ce jour-là.`
+              }
             />
           )
         ) : (
           <ul className={cn('grid gap-3', columnClasses[columns] ?? columnClasses.auto)}>
-            {visible.map((d) => (
-              <DetectionCard
-                key={d.id}
-                det={d}
-                camera={name(d.camera_id)}
-                recording={recordingFor(d, recordings)}
+            {visible.map((v) => (
+              <VideoCard
+                key={v.recording.id}
+                video={v}
+                camera={name(v.recording.camera_id)}
                 withDate={favoritesOnly}
-                selected={selected.has(d.id)}
+                selected={selected.has(v.recording.id)}
                 canFavorite={user !== null}
                 canDelete={isAdmin}
-                favoritePending={favorite.isPending && favorite.variables?.id === d.id}
-                onSelect={() => toggleSelected(d.id)}
-                onPhoto={() => setPhoto(d)}
-                onPlay={setPlaying}
-                onFavorite={() => favorite.mutate(d)}
-                onDelete={() => setDeleting(d)}
+                favoritePending={favorite.isPending && favorite.variables?.recording.id === v.recording.id}
+                onSelect={() => toggleSelected(v.recording.id)}
+                onPlay={() => setPlaying(v.recording)}
+                onFavorite={() => favorite.mutate(v)}
+                onDelete={() => setDeleting(v)}
               />
             ))}
           </ul>
         ))}
-      {source.data && detections.length > shown && (
+      {source.data && videos.length > shown && (
         <Button size="sm" className="self-center" onClick={() => setShown(shown + PAGE)}>
-          Afficher {Math.min(PAGE, detections.length - shown)} détection(s) de plus
+          Afficher {Math.min(PAGE, videos.length - shown)} vidéo(s) de plus
         </Button>
       )}
       {chosen.length > 0 && (
         <div role="toolbar" aria-label="Actions sur la sélection" className="sticky bottom-3 z-20 flex flex-wrap items-center gap-2 rounded-xl border border-line bg-surface p-2 shadow-lg">
           <span className="px-1 text-sm font-medium text-ink tabular">{chosen.length} sélectionnée(s)</span>
-          {visible.some((d) => !selected.has(d.id)) && (
-            <Button size="sm" variant="ghost" onClick={() => setSelected(new Set(visible.map((d) => d.id)))}>
+          {visible.some((v) => !selected.has(v.recording.id)) && (
+            <Button size="sm" variant="ghost" onClick={() => setSelected(new Set(visible.map((v) => v.recording.id)))}>
               Tout sélectionner
             </Button>
           )}
-          {user !== null && (
-            <Button size="sm" loading={bulkFavorite.isPending} onClick={() => bulkFavorite.mutate({ ids: chosenIds, favorite: true })}>
+          {user !== null && chosenDetections.length > 0 && (
+            <Button size="sm" loading={bulkFavorite.isPending} onClick={() => favoriteChosen(true)}>
               <Star className="size-4" aria-hidden /> Ajouter aux favoris
             </Button>
           )}
-          {user !== null && chosen.some((d) => d.favorite) && (
-            <Button size="sm" loading={bulkFavorite.isPending} onClick={() => bulkFavorite.mutate({ ids: chosenIds, favorite: false })}>
+          {user !== null && chosen.some((v) => v.detections.some((d) => d.favorite)) && (
+            <Button size="sm" loading={bulkFavorite.isPending} onClick={() => favoriteChosen(false)}>
               <StarOff className="size-4" aria-hidden /> Retirer des favoris
             </Button>
           )}
-          <Button size="sm" disabled={videos.length === 0} onClick={download}>
-            <Download className="size-4" aria-hidden /> Télécharger {videos.length} vidéo(s)
+          <Button size="sm" disabled={toDownload.length === 0} onClick={download}>
+            <Download className="size-4" aria-hidden /> Télécharger {toDownload.length} vidéo(s)
           </Button>
           {isAdmin && (
-            <Button size="sm" variant="danger" onClick={() => setBulkDeleting(true)}>
+            <Button size="sm" variant="danger" disabled={toDelete.length === 0} onClick={() => setBulkDeleting(true)}>
               <Trash2 className="size-4" aria-hidden /> Supprimer
             </Button>
           )}
@@ -619,19 +672,16 @@ export function CameraTimelinePanel({ cameras }: { cameras: CameraView[] }) {
         </div>
       )}
 
-      {photo && (
-        <Dialog open wide onOpenChange={(o) => !o && setPhoto(null)} title={`${name(photo.camera_id)} — ${detectionLabels[photo.detection]} à ${time(photo.started_at, true)}`}>
-          <img src={api.detectionSnapshotUrl(photo.id)} alt={`Photo de ${name(photo.camera_id)}`} className="w-full rounded-lg bg-black" />
-        </Dialog>
-      )}
       {playing && <VideoDialog recording={playing} camera={name(playing.camera_id)} onClose={() => setPlaying(null)} />}
       <ConfirmDialog
         open={deleting !== null}
         onOpenChange={(o) => !o && setDeleting(null)}
-        title="Supprimer cette détection ?"
+        title="Supprimer cette vidéo ?"
         description={
           deleting &&
-          `${name(deleting.camera_id)} · ${formatDateTime(deleting.started_at)} — la détection, sa photo et sa vidéo seront effacées définitivement. Une vidéo qui couvre aussi une autre détection est conservée.`
+          `${name(deleting.recording.camera_id)} · ${formatDateTime(deleting.recording.started_at)} — ${
+            deleting.detections.length > 0 ? 'la vidéo et les photos de ses détections seront effacées' : 'la vidéo sera effacée'
+          } définitivement.`
         }
         confirmLabel="Supprimer"
         loading={remove.isPending}
@@ -640,11 +690,11 @@ export function CameraTimelinePanel({ cameras }: { cameras: CameraView[] }) {
       <ConfirmDialog
         open={bulkDeleting}
         onOpenChange={(o) => !o && setBulkDeleting(false)}
-        title={`Supprimer ${chosen.length} détection(s) ?`}
-        description="Les détections, leurs photos et leurs vidéos seront effacées définitivement. Une vidéo qui couvre aussi une détection non sélectionnée est conservée."
+        title={`Supprimer ${toDelete.length} vidéo(s) ?`}
+        description={`Les vidéos et les photos de leurs détections seront effacées définitivement.${toDelete.length < chosen.length ? ' Les enregistrements en cours sont conservés.' : ''}`}
         confirmLabel="Supprimer"
         loading={bulkRemove.isPending}
-        onConfirm={() => bulkRemove.mutate(chosenIds)}
+        onConfirm={() => bulkRemove.mutate(toDelete)}
       />
     </div>
   );
