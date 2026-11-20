@@ -109,7 +109,8 @@ MATTER_BRIDGE_TOKEN=... BACKEND_URL=http://localhost:8080 npm start
 Un style (Geek, Militaire…) est un bloc `[data-style='…']` dans `frontend/src/styles/index.css` :
 
 1. Déclarer **toutes** les variables du bloc Classique visibles dans un aperçu (couleurs, polices, rayons, ombre et décor des cartes, fond de page) : les aperçus du choix de style portent leur propre `data-style` et ne doivent rien hériter de la page. Pour un style clair et sombre, redéfinir les couleurs dans `[data-style='…'][data-theme='dark']`.
-2. Vérifier les contrastes (au moins 4,5:1 pour `--ink-2`, `--muted`, `--accent` sur `--surface` et `--on-accent` sur `--accent`).
+2. Vérifier les contrastes (au moins 4,5:1 pour `--ink`, `--ink-2`, `--muted`, `--accent` sur `--surface`, pour `--ink`, `--ink-2`, `--muted` sur `--page` — titre et sous-titre des pages —, `--on-accent` sur `--accent` et `--accent-ink` sur `--accent-soft`).
+   Une règle propre au style qui vise `.card` ou un autre élément des aperçus (`[data-style='…'] .card`) s'applique aussi aux aperçus des autres styles affichés sur la page : passer plutôt par les variables du bloc (`--card-decor`, `--card-shadow`…).
 3. Déclarer le style dans `themeStyles` (`frontend/src/hooks/useTheme.tsx`) ; s'il est toujours sombre (`scheme: 'dark'`), l'ajouter aussi à `darkOnly` dans `frontend/public/theme-init.js`.
 4. Une police supplémentaire s'installe avec `@fontsource/…` et s'importe dans `frontend/src/main.tsx` (la CSP n'autorise que les polices servies par l'application).
 
