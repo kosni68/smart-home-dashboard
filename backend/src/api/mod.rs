@@ -79,6 +79,10 @@ pub fn router(state: AppState) -> Router {
         .route("/house", get(data_routes::house_mode).put(data_routes::set_house_mode))
         .route("/babyphone", get(babyphone_routes::get))
         .route("/babyphone/armed", put(babyphone_routes::set_armed))
+        .route(
+            "/babyphone/camera-settings",
+            get(babyphone_routes::get_camera_settings).put(babyphone_routes::set_camera_settings),
+        )
         .route("/sensors", get(data_routes::sensors))
         .route("/measurements/kinds", get(data_routes::kinds))
         .route("/measurements/history", get(data_routes::history))

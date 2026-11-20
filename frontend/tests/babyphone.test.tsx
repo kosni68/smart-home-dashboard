@@ -9,13 +9,14 @@ import { defaultOverviewLayout } from '@/features/overview/layout';
 import { BabyphoneSettings as BabyphoneSettingsCard } from '@/features/settings/BabyphoneSettings';
 import { handleRealtimeMessage } from '@/hooks/useRealtime';
 import { BabyphonePage } from '@/pages/BabyphonePage';
-import type { BabyphoneSettings, BabyphoneView, CameraView } from '@/types/api';
+import type { BabyphoneSettings, BabyphoneView, CameraTuning, CameraTuningView, CameraView } from '@/types/api';
 import { createClient, mockFetch, renderWithProviders, sensor } from './utils';
 
 const settings: BabyphoneSettings = {
   enabled: true,
   name: 'Chambre des jumeaux',
   camera_id: 'cam-1',
+  camera_mqtt_prefix: null,
   use_substream: false,
   sensor_device_id: 'dev-jumeaux',
   temperature_min: 18,
@@ -237,6 +238,86 @@ describe('babyphone : configuration', () => {
     mockFetch(routes({ ...settings, record_on_sound: true }));
     renderWithProviders(<BabyphoneSettingsCard />);
     expect(await screen.findByText(/l'enregistrement vidéo est désactivé/i)).toBeInTheDocument();
+  });
+});
+
+describe('babyphone : caméra Shelly', () => {
+  const tuning: CameraTuningView = {
+    prefix: 'shellycamera-a0b1c2',
+    settings: { night_vision_mode: 'auto', ir_leds: true, light_threshold: 50, day_night_sensitivity: 50, motion_sensitivity: 'medium' },
+    unsupported: [],
+    restart_required: false,
+  };
+  const shelly = { ...settings, camera_mqtt_prefix: 'shellycamera-a0b1c2' };
+  const shellyRoutes = (commands = true) => ({
+    ...routes(shelly),
+    'GET /settings': { babyphone: shelly, general: { temperature_unit: 'celsius' }, cameras: { recording_enabled: false }, security: { device_commands_enabled: commands }, meta: {} },
+    'GET /babyphone/camera-settings': tuning,
+  });
+
+  it('n’interroge pas la caméra sans préfixe MQTT', async () => {
+    const fetch = mockFetch(routes());
+    renderWithProviders(<BabyphoneSettingsCard />);
+    await userEvent.type(await screen.findByLabelText('Préfixe MQTT de la caméra'), 'shellycamera-a0b1c2');
+    expect(screen.getByText(/enregistrez les réglages pour lire la vision de nuit/i)).toBeInTheDocument();
+    expect(fetch.mock.calls.some(([url]) => String(url).includes('camera-settings'))).toBe(false);
+  });
+
+  it('lit les réglages et n’envoie que ceux modifiés', async () => {
+    const fetch = mockFetch({
+      ...shellyRoutes(),
+      'PUT /babyphone/camera-settings': (init?: RequestInit) => ({
+        ...tuning,
+        settings: { ...tuning.settings, ...(JSON.parse(String(init?.body)) as Partial<CameraTuning>) },
+      }),
+    });
+    renderWithProviders(<BabyphoneSettingsCard />);
+    expect(await screen.findByLabelText('Vision de nuit')).toHaveValue('auto');
+    expect(screen.getByText(/seuil de luminosité jour\/nuit : 50/i)).toBeInTheDocument();
+    const apply = screen.getByRole('button', { name: 'Appliquer à la caméra' });
+    expect(apply).toBeDisabled();
+
+    await userEvent.click(screen.getByRole('switch', { name: /led infrarouges en mode nuit/i }));
+    await userEvent.selectOptions(screen.getByLabelText('Sensibilité du mouvement'), 'high');
+    await userEvent.selectOptions(screen.getByLabelText('Vision de nuit'), 'night');
+    expect(screen.queryByText(/seuil de luminosité jour\/nuit/i)).not.toBeInTheDocument();
+    await userEvent.click(apply);
+    await waitFor(() => expect(fetch.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(true));
+    const put = fetch.mock.calls.find(([, init]) => init?.method === 'PUT');
+    expect(String(put?.[0])).toContain('/babyphone/camera-settings');
+    expect(JSON.parse(String(put?.[1]?.body))).toEqual({ ir_leds: false, motion_sensitivity: 'high', night_vision_mode: 'night' });
+    expect(await screen.findByText('Réglages appliqués à la caméra')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Appliquer à la caméra' })).toBeDisabled());
+  });
+
+  it('reste en lecture seule si les commandes MQTT sont désactivées', async () => {
+    mockFetch(shellyRoutes(false));
+    renderWithProviders(<BabyphoneSettingsCard />);
+    await userEvent.click(await screen.findByRole('switch', { name: /led infrarouges en mode nuit/i }));
+    expect(screen.getByRole('button', { name: 'Appliquer à la caméra' })).toBeDisabled();
+    expect(screen.getByRole('link', { name: 'Sécurité' })).toHaveAttribute('href', '/settings?tab=security');
+  });
+
+  it('explique une caméra muette et masque les réglages non annoncés', async () => {
+    mockFetch({
+      ...shellyRoutes(),
+      'GET /babyphone/camera-settings': new Response(
+        JSON.stringify({ error: { code: 'unavailable', message: "la caméra n'a pas répondu en 5 s", fields: [] } }),
+        { status: 503 },
+      ),
+    });
+    const { unmount } = renderWithProviders(<BabyphoneSettingsCard />);
+    expect(await screen.findByText(/la caméra n'a pas répondu en 5 s/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /relire les réglages/i })).toBeInTheDocument();
+    unmount();
+
+    mockFetch({
+      ...shellyRoutes(),
+      'GET /babyphone/camera-settings': { ...tuning, settings: { ...tuning.settings, ir_leds: null }, unsupported: ['LED infrarouges'] },
+    });
+    renderWithProviders(<BabyphoneSettingsCard />);
+    expect(await screen.findByText('Non annoncés par la caméra : LED infrarouges.')).toBeInTheDocument();
+    expect(screen.queryByRole('switch', { name: /led infrarouges/i })).not.toBeInTheDocument();
   });
 });
 

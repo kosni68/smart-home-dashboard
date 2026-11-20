@@ -11,6 +11,8 @@ import type {
   AutomationRun,
   BabyphoneStatus,
   BabyphoneView,
+  CameraTuning,
+  CameraTuningView,
   Binding,
   BrokerAccount,
   BindingInput,
@@ -85,6 +87,8 @@ export const keys = {
   overview: ['overview'] as const,
   house: ['house'] as const,
   babyphone: ['babyphone'] as const,
+  /** Hors de `babyphone` : relue à la demande, pas à chaque mise à jour du babyphone. */
+  babyphoneCamera: ['babyphone-camera'] as const,
   sensors: ['sensors'] as const,
   kinds: ['kinds'] as const,
   history: (kind: string, range: string, ids: string) => ['history', kind, range, ids] as const,
@@ -171,6 +175,9 @@ export const api = {
   setHouseMode: (mode: HouseMode) => http.put<HouseState>('/house', { mode }),
   babyphone: () => http.get<BabyphoneView>('/babyphone'),
   setBabyphoneArmed: (armed: boolean) => http.put<BabyphoneStatus>('/babyphone/armed', { armed }),
+  /** Réglages de la caméra Shelly du babyphone, lus en RPC MQTT (administrateurs). */
+  babyphoneCameraSettings: () => http.get<CameraTuningView>('/babyphone/camera-settings'),
+  setBabyphoneCameraSettings: (changes: Partial<CameraTuning>) => http.put<CameraTuningView>('/babyphone/camera-settings', changes),
   sensors: () => http.get<SensorView[]>('/sensors'),
   kinds: () => http.get<KindInfo[]>('/measurements/kinds'),
   /** `range` : période prédéfinie (`24h`, `7d`, `30d`, `365d`) ou plage libre en millisecondes. */

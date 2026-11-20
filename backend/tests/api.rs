@@ -2929,6 +2929,176 @@ async fn babyphone_can_be_hidden_configured_and_armed(pool: PgPool) {
     assert_eq!(s, StatusCode::CONFLICT);
 }
 
+/// Caméra Shelly simulée : répond aux `expected` prochaines requêtes RPC
+/// publiées (`Camera.GetConfig`, `Camera.SetConfig` qui fusionne la
+/// configuration reçue) et renvoie les requêtes traitées.
+async fn fake_shelly_camera(app: &TestApp, config: &mut Value, expected: usize) -> Vec<(String, Value)> {
+    let start = app.publisher.published.lock().unwrap().len();
+    let mut handled = Vec::new();
+    for _ in 0..400 {
+        let next = app
+            .publisher
+            .published
+            .lock()
+            .unwrap()
+            .get(start + handled.len())
+            .cloned();
+        let Some((topic, payload)) = next else {
+            if handled.len() == expected {
+                return handled;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            continue;
+        };
+        let request: Value = serde_json::from_str(&payload).unwrap();
+        let result = match request["method"].as_str().unwrap() {
+            "Camera.GetConfig" => config.clone(),
+            "Camera.SetConfig" => {
+                for (key, value) in request["params"]["config"].as_object().unwrap() {
+                    config[key] = value.clone();
+                }
+                json!({"restart_required": false})
+            }
+            other => panic!("méthode inattendue : {other}"),
+        };
+        let reply = json!({"id": request["id"], "src": "shellycamera-a0b1c2", "dst": request["src"], "result": result});
+        processor::process_message(
+            &app.state,
+            inbound(
+                &format!("{}/rpc", request["src"].as_str().unwrap()),
+                &reply.to_string(),
+                false,
+            ),
+        )
+        .await;
+        handled.push((topic, request));
+    }
+    panic!("{} requête(s) RPC traitée(s) sur {expected}", handled.len());
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn babyphone_shelly_camera_is_tuned_over_mqtt_rpc(pool: PgPool) {
+    let mut app = setup(pool).await;
+    let _writer = app.spawn_persister();
+    let admin = app.admin().await;
+    let viewer = app.viewer().await;
+    assert!(mqtt::desired_filters(&app.state).contains("smart-home-dashboard-rpc/rpc"));
+    let uri = "/api/babyphone/camera-settings";
+
+    // Sans préfixe : rien n'est envoyé ; réglages réservés aux administrateurs.
+    let (s, body, _) = app.call(Method::GET, uri, Some(&admin), None).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{body}");
+    let (s, _, _) = app.call(Method::GET, uri, Some(&viewer), None).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, body, _) = app
+        .call(
+            Method::PUT,
+            "/api/settings/babyphone",
+            Some(&admin),
+            Some(json!({"camera_mqtt_prefix": "cameras/#"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(body["error"]["fields"][0]["field"], "camera_mqtt_prefix");
+    let (s, saved, _) = app
+        .call(
+            Method::PUT,
+            "/api/settings/babyphone",
+            Some(&admin),
+            Some(json!({"camera_mqtt_prefix": "cameras/chambre"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{saved}");
+    assert!(app.publisher.published.lock().unwrap().is_empty());
+
+    // Lecture : `Camera.GetConfig` sur `<préfixe>/rpc`, réponse sur le topic RPC du tableau de bord.
+    let mut camera = json!({
+        "id": 0,
+        "motion": {"sensitivity": "medium", "recording": {"enable": true}},
+        "night_vision": {"mode": "auto", "ir_leds": true, "light_threshold": 50, "sensitivity": 50}
+    });
+    let ((s, body, _), requests) = tokio::join!(
+        app.call(Method::GET, uri, Some(&admin), None),
+        fake_shelly_camera(&app, &mut camera, 1)
+    );
+    assert_eq!(s, StatusCode::OK, "{body}");
+    assert_eq!(requests[0].0, "cameras/chambre/rpc");
+    assert_eq!(requests[0].1["method"], "Camera.GetConfig");
+    assert_eq!(requests[0].1["params"], json!({"id": 0}));
+    assert_eq!(
+        body["settings"],
+        json!({"night_vision_mode": "auto", "ir_leds": true, "light_threshold": 50, "day_night_sensitivity": 50, "motion_sensitivity": "medium"})
+    );
+    assert_eq!(body["unsupported"], json!([]));
+    assert_eq!(app.state.rpc.pending(), 0);
+
+    // Écriture : soumise à l'autorisation des commandes, bornes vérifiées avant tout envoi.
+    let changes = json!({"ir_leds": false, "light_threshold": 50, "motion_sensitivity": "high"});
+    let (s, _, _) = app.call(Method::PUT, uri, Some(&admin), Some(changes.clone())).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    app.call(
+        Method::PUT,
+        "/api/settings/security",
+        Some(&admin),
+        Some(json!({"device_commands_enabled": true})),
+    )
+    .await;
+    let sent = app.publisher.published.lock().unwrap().len();
+    let (s, body, _) = app
+        .call(Method::PUT, uri, Some(&admin), Some(json!({"light_threshold": 150})))
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(app.publisher.published.lock().unwrap().len(), sent);
+
+    // Lecture, écriture des objets complets (autres champs conservés), relecture.
+    let ((s, body, _), requests) = tokio::join!(
+        app.call(Method::PUT, uri, Some(&admin), Some(changes)),
+        fake_shelly_camera(&app, &mut camera, 3)
+    );
+    assert_eq!(s, StatusCode::OK, "{body}");
+    let methods: Vec<&str> = requests.iter().map(|(_, r)| r["method"].as_str().unwrap()).collect();
+    assert_eq!(methods, ["Camera.GetConfig", "Camera.SetConfig", "Camera.GetConfig"]);
+    assert_eq!(
+        requests[1].1["params"],
+        json!({"id": 0, "config": {
+            "night_vision": {"mode": "auto", "ir_leds": false, "light_threshold": 50, "sensitivity": 50},
+            "motion": {"sensitivity": "high", "recording": {"enable": true}}
+        }})
+    );
+    assert_eq!(body["settings"]["ir_leds"], false);
+    assert_eq!(body["settings"]["motion_sensitivity"], "high");
+    assert_eq!(body["restart_required"], false);
+
+    let is_tuning = |e: &Value| {
+        e["message"]
+            .as_str()
+            .is_some_and(|m| m.starts_with("Réglages de la caméra Shelly"))
+    };
+    let mut events = Value::Null;
+    for _ in 0..50 {
+        events = app
+            .call(Method::GET, "/api/events?category=config", Some(&admin), None)
+            .await
+            .1;
+        if events["items"]
+            .as_array()
+            .is_some_and(|items| items.iter().any(is_tuning))
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let event = events["items"]
+        .as_array()
+        .and_then(|items| items.iter().find(|e| is_tuning(e)))
+        .unwrap_or_else(|| panic!("{events}"));
+    assert_eq!(event["source"], "user:admin");
+    assert_eq!(
+        event["message"],
+        "Réglages de la caméra Shelly « cameras/chambre » modifiés : LED infrarouges éteintes, sensibilité du mouvement élevée"
+    );
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn branches_follow_conditions_at_execution_time(pool: PgPool) {
     let app = setup(pool).await;
