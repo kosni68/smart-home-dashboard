@@ -97,6 +97,7 @@ export const keys = {
   extremesAll: ['extremes'] as const,
   comfort: ['comfort'] as const,
   comfortInsights: ['comfort-insights'] as const,
+  recordings: (cameraId: string | null) => ['recordings', cameraId] as const,
   recordingsAll: ['recordings'] as const,
   cameraTimeline: (date: string, cameraId: string | null) => ['camera-timeline', date, cameraId] as const,
   cameraTimelineAll: ['camera-timeline'] as const,
@@ -175,6 +176,9 @@ export const api = {
   setHouseMode: (mode: HouseMode) => http.put<HouseState>('/house', { mode }),
   babyphone: () => http.get<BabyphoneView>('/babyphone'),
   setBabyphoneArmed: (armed: boolean) => http.put<BabyphoneStatus>('/babyphone/armed', { armed }),
+  /** Enregistrement manuel de la caméra de la chambre (tout compte connecté). */
+  startBabyphoneRecording: (seconds: number) => http.post<RecordingRow>('/babyphone/record', { seconds }),
+  stopBabyphoneRecording: () => http.del('/babyphone/record'),
   /** Réglages de la caméra Shelly du babyphone, lus en RPC MQTT (administrateurs). */
   babyphoneCameraSettings: () => http.get<CameraTuningView>('/babyphone/camera-settings'),
   setBabyphoneCameraSettings: (changes: Partial<CameraTuning>) => http.put<CameraTuningView>('/babyphone/camera-settings', changes),
@@ -194,6 +198,8 @@ export const api = {
   comfortInsights: () => http.get<ComfortInsights>('/comfort/insights'),
   startRecording: (cameraId: string, seconds?: number) => http.post<RecordingRow>(`/cameras/${cameraId}/record`, { seconds }),
   stopRecording: (cameraId: string) => http.del(`/cameras/${cameraId}/record`),
+  recordings: (cameraId: string | null, limit = 20) => http.get<Page<RecordingRow>>(`/recordings${query({ camera_id: cameraId, limit })}`),
+  deleteRecording: (id: string) => http.del(`/recordings/${id}`),
   /** Vidéo MP4 (avance rapide possible une fois l'enregistrement terminé). */
   recordingVideoUrl: (id: string) => `/api/recordings/${id}/video`,
   cameraTimeline: (date: string, cameraId: string | null) => http.get<CameraTimeline>(`/cameras/timeline${query({ date, camera_id: cameraId })}`),

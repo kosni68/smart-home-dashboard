@@ -16,11 +16,7 @@ import { cn } from '@/lib/cn';
 import { formatDateTime, formatDuration } from '@/lib/format';
 import type { CameraDetection, CameraTimeline, CameraView, Detection, RecordingRow } from '@/types/api';
 import { detectionLabels } from './Detection';
-
-/** Date locale « AAAA-MM-JJ ». */
-export function localDate(d: Date): string {
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-}
+import { RecordingList, VideoDialog, localDate, videoFileName } from './Videos';
 
 export function shiftDate(date: string, days: number): string {
   const [y, m, d] = date.split('-').map(Number);
@@ -49,18 +45,13 @@ export function selectedVideos(detections: CameraDetection[], recordings: Record
   return [...videos.values()];
 }
 
-/** Nom du fichier téléchargé : caméra, puis date et heure locales de la vidéo. */
-export function videoFileName(camera: string, iso: string): string {
-  const d = new Date(iso);
-  const pad = (n: number) => String(n).padStart(2, '0');
-  const slug =
-    camera
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-|-$/g, '') || 'camera';
-  return `${slug}-${localDate(d)}-${pad(d.getHours())}h${pad(d.getMinutes())}m${pad(d.getSeconds())}s.mp4`;
+/**
+ * Enregistrements qu'aucune vignette ne propose : manuels, du babyphone, en
+ * cours ou en échec, sans détection couverte. Du plus récent au plus ancien.
+ */
+export function otherVideos(recordings: RecordingRow[], detections: CameraDetection[]): RecordingRow[] {
+  const shown = new Set(selectedVideos(detections, recordings).map((r) => r.id));
+  return recordings.filter((r) => !shown.has(r.id)).sort((a, b) => b.started_at.localeCompare(a.started_at));
 }
 
 /** Taille d'une copie de vidéo (Mo, Go). */
@@ -417,6 +408,7 @@ export function CameraTimelinePanel({ cameras }: { cameras: CameraView[] }) {
   const chosenIds = chosen.map((d) => d.id);
   const videos = selectedVideos(chosen, recordings);
   const savedVideos = (favorites.data?.recordings ?? []).filter((r) => r.saved_bytes != null);
+  const extraVideos = data ? otherVideos(data.recordings, data.detections) : [];
   const download = () => {
     void downloadFiles(videos.map((r) => ({ url: api.recordingVideoUrl(r.id), name: videoFileName(name(r.camera_id), r.started_at) })));
     const without = chosen.filter((d) => !recordingFor(d, recordings)).length;
@@ -545,6 +537,15 @@ export function CameraTimelinePanel({ cameras }: { cameras: CameraView[] }) {
           </p>
         </div>
       )}
+      {!favoritesOnly && kind === 'all' && extraVideos.length > 0 && (
+        <section aria-labelledby="other-videos" className="flex flex-col gap-1">
+          <h3 id="other-videos" className="text-sm font-semibold text-ink">
+            Autres vidéos ({extraVideos.length})
+          </h3>
+          <p className="text-xs text-ink-2">Enregistrements qui ne couvrent aucune détection : manuels, du babyphone, de scénarios, ou en cours.</p>
+          <RecordingList recordings={extraVideos} cameraName={name} withCamera={cameraId === null && cameras.length > 1} canDelete />
+        </section>
+      )}
 
       {source.data &&
         (detections.length === 0 ? (
@@ -623,21 +624,7 @@ export function CameraTimelinePanel({ cameras }: { cameras: CameraView[] }) {
           <img src={api.detectionSnapshotUrl(photo.id)} alt={`Photo de ${name(photo.camera_id)}`} className="w-full rounded-lg bg-black" />
         </Dialog>
       )}
-      {playing && (
-        <Dialog open wide onOpenChange={(o) => !o && setPlaying(null)} title={`${name(playing.camera_id)} — vidéo de ${time(playing.started_at)}`}>
-          <video className="aspect-video w-full rounded-lg bg-black" src={api.recordingVideoUrl(playing.id)} controls autoPlay playsInline />
-          <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-            <p className="text-xs text-muted">Si la vidéo ne se lit pas (codec H.265 selon le navigateur), activez le transcodage H.264 de la caméra.</p>
-            <a
-              href={api.recordingVideoUrl(playing.id)}
-              download={videoFileName(name(playing.camera_id), playing.started_at)}
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-sm text-ink-2 hover:bg-surface-2 hover:text-ink"
-            >
-              <Download className="size-4" aria-hidden /> Télécharger
-            </a>
-          </div>
-        </Dialog>
-      )}
+      {playing && <VideoDialog recording={playing} camera={name(playing.camera_id)} onClose={() => setPlaying(null)} />}
       <ConfirmDialog
         open={deleting !== null}
         onOpenChange={(o) => !o && setDeleting(null)}

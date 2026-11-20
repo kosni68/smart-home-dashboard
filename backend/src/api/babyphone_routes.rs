@@ -1,16 +1,21 @@
 //! Babyphone (voir [`crate::babyphone`]) : état et journal pour tout lecteur
-//! (invité du mode kiosque compris), armement de la surveillance par tout
-//! compte connecté, lecteurs compris ; réglages de la caméra Shelly de la
-//! chambre (vision de nuit, sensibilité du mouvement) par les administrateurs.
+//! (invité du mode kiosque compris), armement de la surveillance et
+//! enregistrement manuel de la caméra de la chambre par tout compte connecté,
+//! lecteurs compris ; réglages de la caméra Shelly de la chambre (vision de
+//! nuit, sensibilité du mouvement) par les administrateurs.
 
-use axum::{Json, extract::State};
+use axum::{Json, extract::State, http::StatusCode};
 use chrono::{Duration, Utc};
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 use crate::{
     auth::{Admin, Authenticated, Viewer},
     babyphone::{self, BabyphoneStatus},
-    cameras::shelly::{self, CameraTuning, CameraTuningView},
+    cameras::{
+        recording::{self, RecordingRow},
+        shelly::{self, CameraTuning, CameraTuningView},
+    },
     error::{ApiJson, ApiQuery, AppError, AppResult},
     events::{Category, EventRecord, NewEvent, Severity},
     state::AppState,
@@ -62,6 +67,47 @@ pub async fn set_armed(
     Ok(Json(
         babyphone::set_armed(&state, input.armed, &format!("user:{}", user.username)).await?,
     ))
+}
+
+/// Caméra de la chambre : module affiché et caméra choisie.
+fn room_camera(state: &AppState) -> AppResult<Uuid> {
+    let s = state.settings.get().babyphone;
+    if !s.enabled {
+        return Err(AppError::Conflict(
+            "babyphone masqué (Configuration › Babyphone)".into(),
+        ));
+    }
+    s.camera_id
+        .ok_or_else(|| AppError::Conflict("aucune caméra choisie pour le babyphone (Configuration › Babyphone)".into()))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RecordInput {
+    /// Durée demandée (durée par défaut des enregistrements sinon), bornée.
+    #[serde(default)]
+    pub seconds: Option<u32>,
+}
+
+/// Démarre (ou prolonge) l'enregistrement de la caméra de la chambre. Mêmes
+/// conditions que depuis la page Caméras (enregistrement activé, passerelle,
+/// caméra active), mais ouvert à tout compte connecté.
+pub async fn start_recording(
+    State(state): State<AppState>,
+    Authenticated(user): Authenticated,
+    ApiJson(input): ApiJson<RecordInput>,
+) -> AppResult<(StatusCode, Json<RecordingRow>)> {
+    let camera_id = room_camera(&state)?;
+    let name = state.settings.get().babyphone.name;
+    let reason = format!("{name} : enregistrement manuel par {}", user.username);
+    let row = recording::start(&state, camera_id, input.seconds, &reason, babyphone::SOURCE).await?;
+    Ok((StatusCode::ACCEPTED, Json(row)))
+}
+
+/// Arrête l'enregistrement en cours de la caméra de la chambre.
+pub async fn stop_recording(State(state): State<AppState>, Authenticated(_): Authenticated) -> AppResult<StatusCode> {
+    let camera_id = room_camera(&state)?;
+    recording::stop(&state, camera_id)?;
+    Ok(StatusCode::ACCEPTED)
 }
 
 /// Préfixe MQTT enregistré de la caméra Shelly du babyphone.

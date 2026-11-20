@@ -1,17 +1,8 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import {
-  CameraTimelinePanel,
-  PREVIEW_RATE,
-  formatSize,
-  localDate,
-  previewStart,
-  recordingFor,
-  selectedVideos,
-  shiftDate,
-  videoFileName,
-} from '@/features/cameras/Timeline';
+import { CameraTimelinePanel, PREVIEW_RATE, formatSize, otherVideos, previewStart, recordingFor, selectedVideos, shiftDate } from '@/features/cameras/Timeline';
+import { localDate, videoFileName } from '@/features/cameras/Videos';
 import type { CameraDetection, CameraFavorites, CameraTimeline, CameraView, RecordingRow } from '@/types/api';
 import { mockFetch, renderWithProviders } from './utils';
 
@@ -157,7 +148,7 @@ describe('favoris, suppression, colonnes et aperçu de la chronologie', () => {
     await userEvent.click(within(dialog).getByRole('button', { name: 'Supprimer' }));
     await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/cameras/detections/1', expect.objectContaining({ method: 'DELETE' })));
     expect(await screen.findByText('Détection supprimée')).toBeInTheDocument();
-    await waitFor(() => expect(screen.getAllByRole('listitem')).toHaveLength(1));
+    await waitFor(() => expect(screen.getAllByRole('button', { name: /Supprimer la détection de Entrée/ })).toHaveLength(1));
   });
 
   it("règle le nombre de colonnes et le conserve sur l'appareil", async () => {
@@ -294,5 +285,66 @@ describe('sélection de détections de la chronologie', () => {
     const link = await screen.findByRole('link', { name: 'Télécharger' });
     expect(link).toHaveAttribute('href', '/api/recordings/rec-1/video');
     expect(link.getAttribute('download')).toMatch(/^entree-\d{4}-\d\d-\d\d-\d\dh\d\dm\d\ds\.mp4$/);
+  });
+});
+
+describe('autres vidéos de la chronologie', () => {
+  const manual: RecordingRow = {
+    ...recording,
+    id: 'rec-manuel',
+    started_at: '2026-10-27T06:00:00Z',
+    ends_at: '2026-10-27T06:05:00Z',
+    stopped_at: '2026-10-27T06:05:00Z',
+    reason: 'Chambre : enregistrement manuel par lecteur',
+    source: 'babyphone',
+  };
+  const running: RecordingRow = { ...manual, id: 'rec-cours', started_at: '2026-10-27T22:00:00Z', ends_at: '2026-10-27T22:05:00Z', stopped_at: null, status: 'recording' };
+  const failed: RecordingRow = { ...manual, id: 'rec-echec', started_at: '2026-10-27T05:00:00Z', status: 'failed', error: 'aucune vidéo reçue' };
+
+  it('garde les enregistrements sans détection couverte, du plus récent au plus ancien', () => {
+    expect(otherVideos([recording, manual, running], [detection({})])).toEqual([running, manual]);
+    expect(otherVideos([recording], [])).toEqual([recording]);
+  });
+
+  it('liste les vidéos sans détection, lisibles et téléchargeables', async () => {
+    mockFetch({ 'GET /cameras/timeline': { ...day([detection({})]), recordings: [recording, manual, running, failed] } });
+    renderWithProviders(<CameraTimelinePanel cameras={[camera]} />, { role: 'viewer' });
+    const section = await screen.findByRole('region', { name: 'Autres vidéos (3)' });
+    const rows = within(section).getAllByRole('listitem');
+    expect(rows.map((r) => r.textContent)).toEqual([
+      expect.stringMatching(/En cours.*enregistrement manuel par lecteur/),
+      expect.stringMatching(/5 min · Chambre : enregistrement manuel par lecteur/),
+      expect.stringMatching(/Échec.*aucune vidéo reçue/),
+    ]);
+    expect(within(rows[0]!).queryByRole('link', { name: /Télécharger/ }), 'en cours : pas encore de fichier').toBeNull();
+    expect(within(rows[2]!).queryByRole('button', { name: /Voir la vidéo/ }), 'échec : aucune vidéo').toBeNull();
+    expect(within(rows[1]!).getByRole('link', { name: /Télécharger la vidéo/ })).toHaveAttribute('href', '/api/recordings/rec-manuel/video');
+    expect(within(section).queryByRole('button', { name: /Supprimer/ }), 'lecteur : pas de suppression').toBeNull();
+
+    await userEvent.click(within(rows[1]!).getByRole('button', { name: /Voir la vidéo/ }));
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog.querySelector('video')).toHaveAttribute('src', '/api/recordings/rec-manuel/video');
+
+    await userEvent.keyboard('{Escape}');
+    await userEvent.click(screen.getByRole('button', { name: 'Personnes' }));
+    expect(screen.queryByRole('region', { name: /Autres vidéos/ }), 'section propre au filtre « Tout »').toBeNull();
+  });
+
+  it('supprime une vidéo sans détection après confirmation (administrateurs)', async () => {
+    let recordings = [recording, manual];
+    const fetch = mockFetch({
+      'GET /cameras/timeline': () => ({ ...day([detection({})]), recordings }),
+      'DELETE /recordings/rec-manuel': () => {
+        recordings = [recording];
+        return new Response(null, { status: 204 });
+      },
+    });
+    renderWithProviders(<CameraTimelinePanel cameras={[camera]} />);
+    const section = await screen.findByRole('region', { name: 'Autres vidéos (1)' });
+    await userEvent.click(within(section).getByRole('button', { name: /Supprimer la vidéo de Entrée/ }));
+    await userEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Supprimer' }));
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/recordings/rec-manuel', expect.objectContaining({ method: 'DELETE' })));
+    expect(await screen.findByText('Vidéo supprimée')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole('region', { name: /Autres vidéos/ })).toBeNull());
   });
 });

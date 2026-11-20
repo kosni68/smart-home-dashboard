@@ -80,6 +80,10 @@ pub fn router(state: AppState) -> Router {
         .route("/babyphone", get(babyphone_routes::get))
         .route("/babyphone/armed", put(babyphone_routes::set_armed))
         .route(
+            "/babyphone/record",
+            post(babyphone_routes::start_recording).delete(babyphone_routes::stop_recording),
+        )
+        .route(
             "/babyphone/camera-settings",
             get(babyphone_routes::get_camera_settings).put(babyphone_routes::set_camera_settings),
         )

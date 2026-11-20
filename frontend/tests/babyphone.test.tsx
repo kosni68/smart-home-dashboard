@@ -9,7 +9,7 @@ import { defaultOverviewLayout } from '@/features/overview/layout';
 import { BabyphoneSettings as BabyphoneSettingsCard } from '@/features/settings/BabyphoneSettings';
 import { handleRealtimeMessage } from '@/hooks/useRealtime';
 import { BabyphonePage } from '@/pages/BabyphonePage';
-import type { BabyphoneSettings, BabyphoneView, CameraTuning, CameraTuningView, CameraView } from '@/types/api';
+import type { BabyphoneSettings, BabyphoneView, CameraTuning, CameraTuningView, CameraView, RecordingRow } from '@/types/api';
 import { createClient, mockFetch, renderWithProviders, sensor } from './utils';
 
 const settings: BabyphoneSettings = {
@@ -105,8 +105,23 @@ function routes(babyphone: BabyphoneSettings = settings) {
     'GET /sensors': [twinsSensor],
     'GET /alerts': { items: [], limit: 50, offset: 0, has_more: false },
     'GET /house': { mode: 'home', since: '2026-11-01T08:00:00Z', changed_by: 'system' },
+    'GET /recordings': { items: [], limit: 10, offset: 0, has_more: false },
   };
 }
+
+const roomVideo: RecordingRow = {
+  id: 'rec-1',
+  camera_id: 'cam-1',
+  path_name: 'cam-1-rec',
+  started_at: '2026-11-01T22:14:00Z',
+  ends_at: '2026-11-01T22:24:00Z',
+  stopped_at: '2026-11-01T22:16:00Z',
+  status: 'completed',
+  reason: 'Chambre des jumeaux : enregistrement manuel par lecteur',
+  source: 'babyphone',
+  error: null,
+  saved_bytes: null,
+};
 
 afterEach(() => {
   localStorage.removeItem('shd-babyphone');
@@ -206,6 +221,55 @@ describe('babyphone : page de surveillance', () => {
     await userEvent.click(screen.getByRole('button', { name: /son activé/i }));
     expect(screen.getByRole('button', { name: /son coupé/i })).toHaveAttribute('aria-pressed', 'false');
     expect(loadBabyphonePrefs().audioOnly).toBe(true);
+  });
+
+  it('enregistre la chambre à la demande d’un lecteur connecté, pour la durée choisie', async () => {
+    let until: string | null = null;
+    const fetch = mockFetch({
+      ...routes(),
+      'GET /settings': { babyphone: settings, general: { temperature_unit: 'celsius' }, cameras: { recording_enabled: true, recording_retention_days: 7 }, meta: {} },
+      'GET /cameras': () => [{ ...camera, status: { ...camera.status, recording_until: until } }],
+      'POST /babyphone/record': (init?: RequestInit) => {
+        until = new Date(Date.now() + Number(JSON.parse(String(init?.body)).seconds) * 1000).toISOString();
+        return { ...roomVideo, status: 'recording', ends_at: until, stopped_at: null };
+      },
+      'DELETE /babyphone/record': () => {
+        until = null;
+        return new Response(null, { status: 202 });
+      },
+    });
+    renderWithProviders(<BabyphonePage />, { role: 'viewer' });
+    await userEvent.selectOptions(await screen.findByRole('combobox', { name: 'Durée de l’enregistrement' }), '10 min');
+    await userEvent.click(screen.getByRole('button', { name: 'Enregistrer' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: /arrêter l’enregistrement/i })).toBeInTheDocument());
+    const post = fetch.mock.calls.find(([url, init]) => url === '/api/babyphone/record' && init?.method === 'POST');
+    expect(JSON.parse(String(post?.[1]?.body))).toEqual({ seconds: 600 });
+    expect(screen.getByLabelText('Enregistrement en cours')).toHaveTextContent(/REC · (10|9) min/);
+    expect(loadBabyphonePrefs().recordSeconds, 'durée mémorisée sur l’appareil').toBe(600);
+
+    await userEvent.click(screen.getByRole('button', { name: /arrêter l’enregistrement/i }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Enregistrer' })).toBeInTheDocument());
+    expect(fetch).toHaveBeenCalledWith('/api/babyphone/record', expect.objectContaining({ method: 'DELETE' }));
+  });
+
+  it('signale l’enregistrement désactivé sur la page', async () => {
+    mockFetch(routes());
+    renderWithProviders(<BabyphonePage />);
+    expect(await screen.findByText(/enregistrement vidéo désactivé/i)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /l’activer dans configuration › caméras/i })).toHaveAttribute('href', '/settings?tab=cameras');
+    expect(screen.queryByRole('button', { name: 'Enregistrer' })).toBeNull();
+  });
+
+  it('liste les vidéos de la chambre, lisibles depuis la page', async () => {
+    const fetch = mockFetch({ ...routes(), 'GET /recordings': { items: [roomVideo], limit: 10, offset: 0, has_more: false } });
+    renderWithProviders(<BabyphonePage />, { role: 'viewer' });
+    const card = (await screen.findByRole('heading', { name: 'Vidéos de la chambre' })).closest('section, div[class*="rounded"]') as HTMLElement;
+    expect(await within(card).findByText(/2 min · Chambre des jumeaux : enregistrement manuel par lecteur/)).toBeInTheDocument();
+    expect(fetch).toHaveBeenCalledWith('/api/recordings?camera_id=cam-1&limit=10', expect.anything());
+    expect(within(card).getByRole('link', { name: 'Toutes les caméras' })).toHaveAttribute('href', '/cameras');
+    expect(within(card).queryByRole('button', { name: /supprimer/i })).toBeNull();
+    await userEvent.click(within(card).getByRole('button', { name: /voir la vidéo de caméra chambre/i }));
+    expect((await screen.findByRole('dialog')).querySelector('video')).toHaveAttribute('src', '/api/recordings/rec-1/video');
   });
 
   it('invite à choisir une caméra', async () => {
@@ -343,9 +407,10 @@ describe('babyphone : temps réel et préférences', () => {
   });
 
   it('ignore les préférences invalides', () => {
-    localStorage.setItem('shd-babyphone', JSON.stringify({ volume: 3, chime: 'oui', audioOnly: true }));
+    localStorage.setItem('shd-babyphone', JSON.stringify({ volume: 3, chime: 'oui', audioOnly: true, recordSeconds: 45 }));
     expect(loadBabyphonePrefs()).toEqual({ ...defaultBabyphonePrefs, audioOnly: true });
-    saveBabyphonePrefs({ ...defaultBabyphonePrefs, volume: 0.5 });
+    saveBabyphonePrefs({ ...defaultBabyphonePrefs, volume: 0.5, recordSeconds: 1800 });
     expect(loadBabyphonePrefs().volume).toBe(0.5);
+    expect(loadBabyphonePrefs().recordSeconds).toBe(1800);
   });
 });

@@ -2929,6 +2929,104 @@ async fn babyphone_can_be_hidden_configured_and_armed(pool: PgPool) {
     assert_eq!(s, StatusCode::CONFLICT);
 }
 
+#[sqlx::test(migrations = "./migrations")]
+async fn babyphone_manual_recording_is_open_to_signed_in_accounts(pool: PgPool) {
+    let app = setup(pool).await;
+    let admin = app.admin().await;
+    let viewer = app.viewer().await;
+    let record = |cookie: Option<&str>, method: Method| {
+        let body = (method == Method::POST).then(|| json!({"seconds": 300}));
+        let cookie = cookie.map(str::to_string);
+        let app = &app;
+        async move { app.call(method, "/api/babyphone/record", cookie.as_deref(), body).await }
+    };
+
+    let (s, _, _) = record(None, Method::POST).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    let (s, body, _) = record(Some(&viewer), Method::POST).await;
+    assert_eq!(s, StatusCode::CONFLICT, "module masqué : {body}");
+
+    let (s, _, _) = app
+        .call(
+            Method::PUT,
+            "/api/settings/babyphone",
+            Some(&admin),
+            Some(json!({"enabled": true})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, body, _) = record(Some(&viewer), Method::POST).await;
+    assert_eq!(s, StatusCode::CONFLICT);
+    assert!(
+        body["error"]["message"].as_str().unwrap().contains("aucune caméra"),
+        "{body}"
+    );
+
+    let (_, cam, _) = app
+        .call(
+            Method::POST,
+            "/api/cameras",
+            Some(&admin),
+            Some(json!({"name": "Chambre", "stream_url": "rtsp://192.168.1.196:554/stream1"})),
+        )
+        .await;
+    let (s, _, _) = app
+        .call(
+            Method::PUT,
+            "/api/settings/babyphone",
+            Some(&admin),
+            Some(json!({"enabled": true, "camera_id": cam["id"]})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, body, _) = record(Some(&viewer), Method::POST).await;
+    assert_eq!(s, StatusCode::CONFLICT);
+    assert!(
+        body["error"]["message"].as_str().unwrap().contains("désactivé"),
+        "enregistrement désactivé par défaut : {body}"
+    );
+
+    let (s, _, _) = app
+        .call(
+            Method::PUT,
+            "/api/settings/cameras",
+            Some(&admin),
+            Some(
+                json!({"layout": "auto", "max_simultaneous_streams": 4, "recording_enabled": true,
+                        "recording_retention_days": 7, "recording_default_seconds": 60}),
+            ),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    // Un lecteur atteint la caméra de la chambre (refusé depuis la page Caméras).
+    let (s, _, _) = record(Some(&viewer), Method::POST).await;
+    assert_eq!(
+        s,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "passerelle vidéo désactivée dans les tests"
+    );
+    let (s, _, _) = app
+        .call(
+            Method::POST,
+            &format!("/api/cameras/{}/record", cam["id"].as_str().unwrap()),
+            Some(&viewer),
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, body, _) = record(Some(&viewer), Method::DELETE).await;
+    assert_eq!(s, StatusCode::CONFLICT);
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("aucun enregistrement en cours"),
+        "{body}"
+    );
+    let (s, _, _) = record(None, Method::DELETE).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+}
+
 /// Caméra Shelly simulée : répond aux `expected` prochaines requêtes RPC
 /// publiées (`Camera.GetConfig`, `Camera.SetConfig` qui fusionne la
 /// configuration reçue) et renvoie les requêtes traitées.
