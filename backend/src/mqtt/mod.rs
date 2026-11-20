@@ -11,6 +11,7 @@ pub mod backoff;
 pub mod broker;
 pub mod diagnostics;
 pub mod discovery;
+pub mod rpc;
 pub mod topic;
 
 use std::{
@@ -380,10 +381,11 @@ pub fn describe_error(err: &ConnectionError) -> (MqttState, String) {
 /// Filtres à souscrire : liaisons des capteurs, topics d'état des
 /// équipements, filtres de diagnostic et découverte automatique (`#` le
 /// temps d'un scan, `#` et `$SYS/#` tant que l'explorateur est ouvert), état
-/// du pont en mode mixte.
+/// du pont en mode mixte, réponses aux requêtes RPC des modules Shelly.
 pub fn desired_filters(state: &AppState) -> BTreeSet<String> {
     let mqtt = state.settings.get().mqtt;
     let mut filters: BTreeSet<String> = state.sensors.subscription_filters().into_iter().collect();
+    filters.insert(rpc::response_topic());
     if mqtt.mode == MqttMode::Mixed {
         filters.insert(broker::bridge_state_topic(&mqtt));
     }

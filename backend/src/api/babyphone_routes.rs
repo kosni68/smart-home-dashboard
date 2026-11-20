@@ -1,16 +1,18 @@
 //! Babyphone (voir [`crate::babyphone`]) : état et journal pour tout lecteur
 //! (invité du mode kiosque compris), armement de la surveillance par tout
-//! compte connecté, lecteurs compris.
+//! compte connecté, lecteurs compris ; réglages de la caméra Shelly de la
+//! chambre (vision de nuit, sensibilité du mouvement) par les administrateurs.
 
 use axum::{Json, extract::State};
 use chrono::{Duration, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    auth::{Authenticated, Viewer},
+    auth::{Admin, Authenticated, Viewer},
     babyphone::{self, BabyphoneStatus},
-    error::{ApiJson, ApiQuery, AppResult},
-    events::EventRecord,
+    cameras::shelly::{self, CameraTuning, CameraTuningView},
+    error::{ApiJson, ApiQuery, AppError, AppResult},
+    events::{Category, EventRecord, NewEvent, Severity},
     state::AppState,
 };
 
@@ -60,4 +62,58 @@ pub async fn set_armed(
     Ok(Json(
         babyphone::set_armed(&state, input.armed, &format!("user:{}", user.username)).await?,
     ))
+}
+
+/// Préfixe MQTT enregistré de la caméra Shelly du babyphone.
+fn camera_prefix(state: &AppState) -> AppResult<String> {
+    state
+        .settings
+        .get()
+        .babyphone
+        .camera_prefix()
+        .map(str::to_string)
+        .ok_or_else(|| {
+            AppError::Conflict(
+                "aucune caméra Shelly : renseignez et enregistrez son préfixe MQTT dans les réglages du babyphone"
+                    .into(),
+            )
+        })
+}
+
+/// Réglages actuels de la caméra Shelly, lus en RPC MQTT.
+pub async fn get_camera_settings(State(state): State<AppState>, Admin(_): Admin) -> AppResult<Json<CameraTuningView>> {
+    let prefix = camera_prefix(&state)?;
+    Ok(Json(shelly::read(&state, &prefix).await?))
+}
+
+/// Modifie les réglages de la caméra Shelly (champs absents : inchangés).
+pub async fn set_camera_settings(
+    State(state): State<AppState>,
+    Admin(user): Admin,
+    ApiJson(changes): ApiJson<CameraTuning>,
+) -> AppResult<Json<CameraTuningView>> {
+    if !state.settings.get().security.device_commands_enabled {
+        return Err(AppError::Forbidden(
+            "l'envoi de commandes MQTT est désactivé (Configuration > Sécurité)".into(),
+        ));
+    }
+    let prefix = camera_prefix(&state)?;
+    let (view, changed) = shelly::apply(&state, &prefix, &changes).await?;
+    if !changed.is_empty() {
+        let restart = if view.restart_required {
+            " (redémarrage de la caméra nécessaire)"
+        } else {
+            ""
+        };
+        state.events.emit(NewEvent::new(
+            Category::Config,
+            Severity::Info,
+            format!("user:{}", user.username),
+            format!(
+                "Réglages de la caméra Shelly « {prefix} » modifiés : {}{restart}",
+                changed.join(", ")
+            ),
+        ));
+    }
+    Ok(Json(view))
 }

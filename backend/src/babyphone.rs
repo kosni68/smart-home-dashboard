@@ -79,6 +79,9 @@ pub struct BabyphoneSettings {
     pub enabled: bool,
     pub name: String,
     pub camera_id: Option<Uuid>,
+    /// Préfixe MQTT de la caméra si c'est une Shelly (`topic_prefix`) : vision
+    /// de nuit et sensibilité du mouvement réglées en RPC ([`cameras::shelly`]).
+    pub camera_mqtt_prefix: Option<String>,
     /// Image du flux secondaire sur la page (moins de données, moins nette).
     pub use_substream: bool,
     /// Capteur de température et d'humidité de la chambre.
@@ -119,6 +122,7 @@ impl Default for BabyphoneSettings {
             enabled: false,
             name: "Babyphone".into(),
             camera_id: None,
+            camera_mqtt_prefix: None,
             use_substream: false,
             sensor_device_id: None,
             temperature_min: 18.0,
@@ -146,6 +150,11 @@ impl Default for BabyphoneSettings {
 }
 
 impl BabyphoneSettings {
+    /// Préfixe MQTT de la caméra Shelly, s'il est renseigné.
+    pub fn camera_prefix(&self) -> Option<&str> {
+        self.camera_mqtt_prefix.as_deref().filter(|p| !p.is_empty())
+    }
+
     fn noise_rule(&self) -> NoiseRule {
         NoiseRule {
             threshold_db: self.sound_threshold_db,
@@ -163,6 +172,9 @@ impl BabyphoneSettings {
 pub fn validate_settings(s: &BabyphoneSettings) -> Vec<FieldError> {
     let mut v = Validator::new();
     v.name("name", &s.name, 40);
+    if let Some(Err(e)) = s.camera_prefix().map(crate::mqtt::rpc::validate_prefix) {
+        v.add("camera_mqtt_prefix", e);
+    }
     v.check(
         s.temperature_min.is_finite() && (5.0..=35.0).contains(&s.temperature_min),
         "temperature_min",

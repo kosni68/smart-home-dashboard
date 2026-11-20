@@ -20,6 +20,7 @@ use crate::{
     mqtt::{
         InboundMessage,
         diagnostics::{BindingResult, BindingResultStatus, RawMessage},
+        rpc,
     },
     state::AppState,
     storage::persister::MeasurementRow,
@@ -48,6 +49,11 @@ pub async fn run_processor(state: AppState, mut rx: mpsc::Receiver<InboundMessag
 }
 
 pub async fn process_message(state: &AppState, msg: InboundMessage) {
+    // Réponse à une requête RPC (réglages d'une caméra Shelly) : remise à
+    // l'appel en attente ; le message reste visible dans l'explorateur.
+    if msg.topic == rpc::response_topic() {
+        state.rpc.handle_response(&msg.payload);
+    }
     let mut results = Vec::new();
     let log_measurements = state.settings.get().mqtt.log_measurement_events;
 
