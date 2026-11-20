@@ -305,7 +305,7 @@ Les portes de garage et portails ne sont **jamais exposés à la commande vocale
 - L'URL RTSP n'est **jamais** transmise au navigateur. Les identifiants éventuels (`rtsp://user:pass@...` ou champs dédiés) sont extraits, chiffrés en base et transmis uniquement à MediaMTX.
 - Destinations validées : schéma `rtsp`/`rtsps`, résolution DNS, adresse dans `ALLOWED_NETWORKS` ; boucle locale, link-local (dont `169.254.169.254`) et multicast toujours refusés.
 - Flux **à la demande** par défaut (démarré à l'ouverture, arrêté 20 s après le dernier lecteur) ; option « flux permanent ».
-- **Sous-flux** : utilisé dans la grille (charge réduite), le flux principal en plein écran.
+- **Sous-flux** : utilisé dans la grille (charge réduite). Le bouton plein écran d'un lecteur passe toujours au flux principal (y compris en kiosque et sur la page babyphone) : le sous-flux reste affiché, son compris, jusqu'à la première image du flux principal, puis revient de la même façon à la sortie du plein écran. Le délai dépend de l'intervalle entre images clés de la caméra (4 s pour la caméra installée). La définition lue est indiquée en haut à droite (« 480p », « 2160p »).
 
 ### Codec H.265 de la caméra installée
 
