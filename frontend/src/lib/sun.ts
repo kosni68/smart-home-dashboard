@@ -93,7 +93,17 @@ export function sunSchedule(date: Date = new Date()): SunSchedule {
         ? { rise: 0, set: 24 * 60, known: true }
         : { rise: 24 * 60, set: 24 * 60, known: true };
   cached = { day, schedule };
+  // Heures du jour gardées pour theme-init.js (elles changent de plusieurs heures au fil de l'année).
+  if (day === dayKey(new Date())) persist(position, schedule);
   return schedule;
+}
+
+function persist(p: Position, schedule: SunSchedule): void {
+  try {
+    localStorage.setItem(CACHE_KEY, JSON.stringify({ latitude: p.latitude, longitude: p.longitude, rise: Math.round(schedule.rise), set: Math.round(schedule.set) }));
+  } catch {
+    // stockage indisponible : la position reste connue le temps de la session
+  }
 }
 
 function polarDay(date: Date, latitude: number): boolean {
@@ -107,12 +117,8 @@ export function setHomePosition(latitude: number | null | undefined, longitude: 
   if (position && position.latitude === latitude && position.longitude === longitude) return;
   position = { latitude, longitude };
   cached = null;
-  const today = sunSchedule();
-  try {
-    localStorage.setItem(CACHE_KEY, JSON.stringify({ latitude, longitude, rise: Math.round(today.rise), set: Math.round(today.set) }));
-  } catch {
-    // stockage indisponible : la position reste connue le temps de la session
-  }
+  // Calcule et garde les heures du jour.
+  sunSchedule();
   for (const l of listeners) l();
 }
 

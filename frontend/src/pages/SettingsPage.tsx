@@ -25,11 +25,12 @@ import { SectionCard } from '@/features/settings/SectionCard';
 import { useSection } from '@/features/settings/useSection';
 import { VoiceSettings } from '@/features/settings/VoiceSettings';
 import { useAuth } from '@/hooks/useAuth';
-import { themeCategories, themeStyles, useTheme } from '@/hooks/useTheme';
+import { themeCategories, themeStyles, useTheme, type NightStyle } from '@/hooks/useTheme';
 import { useToast } from '@/hooks/useToast';
 import { cn } from '@/lib/cn';
 import { kindLabel } from '@/lib/format';
 import { useSystemReducedMotion } from '@/lib/motion';
+import { formatMinutes, sunSchedule, useHomePositionVersion } from '@/lib/sun';
 import type { EnergyRole, GeoResult, MetricRef, PushProvider, PushSettings, PushStatus, Severity, TariffMode, WebPushSettings } from '@/types/api';
 
 const adminTabs = [
@@ -191,6 +192,45 @@ function StylePreview({
   );
 }
 
+/** Style de nuit automatique, du coucher au lever du soleil à la position de la maison. */
+function NightStyleField() {
+  const { nightStyle, setNightStyle, nightActive } = useTheme();
+  useHomePositionVersion();
+  const today = sunSchedule();
+  return (
+    <Field
+      label="La nuit"
+      hint={
+        <>
+          Style appliqué en sombre du coucher au lever du soleil, avec un lent fondu au passage.{' '}
+          {today.known
+            ? `Aujourd'hui : coucher à ${formatMinutes(today.set)}, lever à ${formatMinutes(today.rise)} (position de la météo).`
+            : 'Position de la maison inconnue (Configuration › Météo) : de 20:00 à 07:00.'}
+          {nightActive && ' Appliqué en ce moment.'}
+        </>
+      }
+    >
+      {(p) => (
+        <Select {...p} value={nightStyle} onChange={(e) => setNightStyle(e.target.value as NightStyle)} className="sm:max-w-sm">
+          <option value="off">Ne pas changer</option>
+          <option value="same">Même style, en sombre</option>
+          {themeCategories.map((category) => (
+            <optgroup key={category.id} label={category.label}>
+              {themeStyles
+                .filter((s) => s.category === category.id)
+                .map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.label}
+                  </option>
+                ))}
+            </optgroup>
+          ))}
+        </Select>
+      )}
+    </Field>
+  );
+}
+
 function ThemeCard() {
   const { preference, setPreference, preferredScheme, style, setStyle, lockedScheme, motion, setMotion } = useTheme();
   const styleId = useId();
@@ -255,6 +295,7 @@ function ThemeCard() {
             <p className="text-xs text-muted">Le style {current?.label} s'affiche toujours en sombre ; ce mode s'appliquera aux autres styles.</p>
           )}
         </div>
+        <NightStyleField />
         <div className="flex flex-col gap-1.5">
           <span id={motionId} className="text-sm font-medium text-ink">
             Animations

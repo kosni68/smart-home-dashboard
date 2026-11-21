@@ -2205,6 +2205,18 @@ body::after {
   }
 }
 
+/* Passage automatique au style de nuit ou de jour (useTheme) : lent fondu de toute la
+   page, sans glissement du contenu ni flash. */
+:root.theme-fade:active-view-transition .page-main {
+  view-transition-name: none;
+}
+:root.theme-fade::view-transition-group(root),
+:root.theme-fade::view-transition-old(root),
+:root.theme-fade::view-transition-new(root) {
+  animation-duration: 1.8s;
+  animation-timing-function: ease-in-out;
+}
+
 /* Valeurs reçues en direct (components/LiveValue.tsx) : la nouvelle valeur arrive
    par le bas si elle monte, par le haut si elle baisse ; la carte s'éclaire un instant. */
 @keyframes live-roll-up {

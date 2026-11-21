@@ -1,6 +1,7 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { onDevicePrefsApplied, readPref, writePref } from '@/features/personalization/devicePrefs';
-import { notifyMotionChange } from '@/lib/motion';
+import { notifyMotionChange, withViewTransition } from '@/lib/motion';
+import { isNightAt, useHomePositionVersion } from '@/lib/sun';
 
 export type ThemePreference = 'system' | 'light' | 'dark';
 const STORAGE_KEY = 'shd-theme';
@@ -110,6 +111,22 @@ function readStyle(): ThemeStyle {
   return themeStyles.find((s) => s.id === v)?.id ?? 'classic';
 }
 
+/**
+ * Style de nuit, du coucher au lever du soleil : « off » (aucun changement), « same »
+ * (même style, en sombre) ou un autre style, toujours en sombre.
+ */
+export type NightStyle = 'off' | 'same' | ThemeStyle;
+const NIGHT_KEY = 'shd-night-style';
+
+function readNightStyle(): NightStyle {
+  const v = readPref(NIGHT_KEY);
+  if (v === 'same') return v;
+  return themeStyles.find((s) => s.id === v)?.id ?? 'off';
+}
+
+/** Intervalle de contrôle du passage au jour ou à la nuit. */
+const NIGHT_CHECK_MS = 30_000;
+
 function readMotion(): MotionPreference {
   const v = readPref(MOTION_KEY);
   return v === 'full' || v === 'reduced' ? v : 'system';
@@ -131,6 +148,12 @@ interface ThemeContextValue {
   preferredScheme: 'light' | 'dark';
   motion: MotionPreference;
   setMotion: (m: MotionPreference) => void;
+  nightStyle: NightStyle;
+  setNightStyle: (n: NightStyle) => void;
+  /** Le style de nuit est appliqué en ce moment (nuit et style de nuit choisi). */
+  nightActive: boolean;
+  /** Style réellement affiché (style de nuit compris). */
+  appliedStyle: ThemeStyle;
 }
 
 const ThemeContext = createContext<ThemeContextValue | null>(null);
@@ -140,6 +163,17 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   const [style, setStyleState] = useState<ThemeStyle>(readStyle);
   const [osDark, setOsDark] = useState<boolean>(systemDark);
   const [motion, setMotionState] = useState<MotionPreference>(readMotion);
+  const [nightStyle, setNightStyleState] = useState<NightStyle>(readNightStyle);
+  const [night, setNight] = useState<boolean>(() => isNightAt(new Date()));
+  const positionVersion = useHomePositionVersion();
+
+  // Jour ou nuit : recalculé régulièrement et quand la position de la maison devient connue.
+  useEffect(() => {
+    const check = () => setNight(isNightAt(new Date()));
+    check();
+    const id = window.setInterval(check, NIGHT_CHECK_MS);
+    return () => window.clearInterval(id);
+  }, [positionVersion]);
 
   useEffect(() => {
     if (typeof window.matchMedia !== 'function') return;
@@ -156,18 +190,30 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
         setPref(readPreference());
         setStyleState(readStyle());
         setMotionState(readMotion());
+        setNightStyleState(readNightStyle());
       }),
     [],
   );
 
   const lockedScheme = themeStyles.find((s) => s.id === style)?.scheme ?? null;
   const preferredScheme: 'light' | 'dark' = preference === 'system' ? (osDark ? 'dark' : 'light') : preference;
-  const resolved = lockedScheme ?? preferredScheme;
+  const nightActive = night && nightStyle !== 'off';
+  const appliedStyle: ThemeStyle = nightActive && nightStyle !== 'same' ? nightStyle : style;
+  const resolved = nightActive ? 'dark' : (lockedScheme ?? preferredScheme);
 
+  // Passage automatique au jour ou à la nuit : lent fondu enchaîné (aucun flash, la page
+  // Babyphone sert la nuit) ; un choix de l'utilisateur s'applique immédiatement.
+  const lastNightActive = useRef(nightActive);
   useEffect(() => {
-    document.documentElement.dataset.theme = resolved;
-    document.documentElement.dataset.style = style;
-  }, [resolved, style]);
+    const apply = () => {
+      document.documentElement.dataset.theme = resolved;
+      document.documentElement.dataset.style = appliedStyle;
+    };
+    const automatic = lastNightActive.current !== nightActive;
+    lastNightActive.current = nightActive;
+    if (automatic) withViewTransition(apply, 'theme-fade');
+    else apply();
+  }, [resolved, appliedStyle, nightActive]);
 
   useEffect(() => {
     document.documentElement.dataset.motion = motion;
@@ -189,9 +235,28 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     writePref(MOTION_KEY, m);
   }, []);
 
+  const setNightStyle = useCallback((n: NightStyle) => {
+    setNightStyleState(n);
+    writePref(NIGHT_KEY, n);
+  }, []);
+
   const value = useMemo(
-    () => ({ preference, resolved, setPreference, style, setStyle, lockedScheme, preferredScheme, motion, setMotion }),
-    [preference, resolved, setPreference, style, setStyle, lockedScheme, preferredScheme, motion, setMotion],
+    () => ({
+      preference,
+      resolved,
+      setPreference,
+      style,
+      setStyle,
+      lockedScheme,
+      preferredScheme,
+      motion,
+      setMotion,
+      nightStyle,
+      setNightStyle,
+      nightActive,
+      appliedStyle,
+    }),
+    [preference, resolved, setPreference, style, setStyle, lockedScheme, preferredScheme, motion, setMotion, nightStyle, setNightStyle, nightActive, appliedStyle],
   );
   return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;
 }
