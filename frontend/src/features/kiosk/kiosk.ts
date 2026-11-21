@@ -10,6 +10,8 @@ export interface KioskPrefs {
   nightEnd: string;
   /** Empêche la mise en veille de l'écran (Screen Wake Lock). */
   keepAwake: boolean;
+  /** Ciel animé en fond : couleurs selon l'heure du soleil, pluie, neige ou orage selon la météo. */
+  sky: boolean;
 }
 
 export const defaultKioskPrefs: KioskPrefs = {
@@ -18,6 +20,7 @@ export const defaultKioskPrefs: KioskPrefs = {
   nightStart: '22:30',
   nightEnd: '06:30',
   keepAwake: true,
+  sky: true,
 };
 
 const STORAGE_KEY = 'shd-kiosk';
@@ -34,6 +37,7 @@ export function loadKioskPrefs(): KioskPrefs {
       nightStart: typeof parsed.nightStart === 'string' && HHMM.test(parsed.nightStart) ? parsed.nightStart : defaultKioskPrefs.nightStart,
       nightEnd: typeof parsed.nightEnd === 'string' && HHMM.test(parsed.nightEnd) ? parsed.nightEnd : defaultKioskPrefs.nightEnd,
       keepAwake: typeof parsed.keepAwake === 'boolean' ? parsed.keepAwake : defaultKioskPrefs.keepAwake,
+      sky: typeof parsed.sky === 'boolean' ? parsed.sky : defaultKioskPrefs.sky,
     };
   } catch {
     return defaultKioskPrefs;
@@ -47,6 +51,20 @@ export function saveKioskPrefs(prefs: KioskPrefs): void {
 function minutesOf(hhmm: string): number | null {
   const m = HHMM.exec(hhmm);
   return m ? Number(m[1]) * 60 + Number(m[2]) : null;
+}
+
+/**
+ * Position de l'horloge de veille (anti-marquage de l'écran) : elle change chaque minute,
+ * de façon reproductible, en pourcentage de l'écran. Utilisée comme `left`/`top` et
+ * `translate` opposé, l'horloge reste entière à l'écran quelle que soit sa taille.
+ */
+export function burnInPosition(now: number): { x: number; y: number } {
+  const slot = Math.floor(now / 60_000);
+  const rand = (n: number) => {
+    const s = Math.sin(slot * 12.9898 + n * 78.233) * 43758.5453;
+    return s - Math.floor(s);
+  };
+  return { x: Math.round(10 + rand(1) * 80), y: Math.round(12 + rand(2) * 76) };
 }
 
 /** Heure locale dans la plage [début, fin[, qui peut passer minuit. */

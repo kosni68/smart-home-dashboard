@@ -36,8 +36,10 @@ describe('plan de la maison', () => {
     expect(salon.value).toBe('21,7 °C');
     expect(salon.detail).toBe('48 %');
     expect(salon.tone).toBe('cold');
-    expect(describeItem({ kind: 'device', id: 'plug', x: 0, y: 0 }, data)).toMatchObject({ value: 'Allumé', tone: 'on' });
-    expect(describeItem({ kind: 'camera', id: 'cam', x: 0, y: 0 }, data)).toMatchObject({ value: 'Personne', tone: 'hot' });
+    expect(salon.live).toBe(21.7);
+    expect(salon.effect).toBeUndefined();
+    expect(describeItem({ kind: 'device', id: 'plug', x: 0, y: 0 }, data)).toMatchObject({ value: 'Allumé', tone: 'on', effect: 'glow' });
+    expect(describeItem({ kind: 'camera', id: 'cam', x: 0, y: 0 }, data)).toMatchObject({ value: 'Personne', tone: 'hot', effect: 'ping' });
     expect(describeItem({ kind: 'device', id: 'ghost-free', x: 0, y: 0 }, data)).toMatchObject({ value: 'Aucune mesure', stale: true });
     expect(describeItem({ kind: 'camera', id: 'supprimée', x: 0, y: 0 }, data)).toBeNull();
   });

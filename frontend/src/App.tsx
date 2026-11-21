@@ -4,6 +4,7 @@ import { Navigate, Outlet, RouterProvider, createBrowserRouter, useLocation } fr
 import { AppShell } from '@/components/layout/AppShell';
 import { ErrorState, LoadingState } from '@/components/states';
 import { useDevicePrefsSync } from '@/features/personalization/devicePrefs';
+import { SunPositionSync } from '@/features/personalization/SunPositionSync';
 import { useAuth } from '@/hooks/useAuth';
 import { RealtimeProvider } from '@/hooks/useRealtime';
 import { LoginPage } from '@/pages/LoginPage';
@@ -46,6 +47,7 @@ function ProtectedLayout({ shell = true }: { shell?: boolean }) {
   if (!canView) return <Navigate to="/login" replace state={{ from: location.pathname }} />;
   return (
     <RealtimeProvider enabled>
+      <SunPositionSync />
       {shell ? (
         <AppShell>
           <Outlet />

@@ -11,6 +11,7 @@ import { useAuth } from '@/hooks/useAuth';
 import { useToast } from '@/hooks/useToast';
 import { cn } from '@/lib/cn';
 import { formatNumber } from '@/lib/format';
+import { useValueChange } from '@/lib/motion';
 import type { SwitchCommand, SwitchView } from '@/types/api';
 import { CommandHistory } from './CommandHistory';
 import { commandLabels } from './commands';
@@ -83,6 +84,29 @@ function SwitchButtons({ sw, reason, compact = false }: { sw: SwitchView; reason
   );
 }
 
+/**
+ * Icône de la prise : halo lumineux qui respire quand elle est allumée, petit rebond
+ * à chaque changement d'état rapporté.
+ */
+export function SwitchGlyph({ on, size = 'md' }: { on: boolean | null | undefined; size?: 'sm' | 'md' }) {
+  const { key } = useValueChange(on === true ? 1 : on === false ? 0 : null);
+  return (
+    <span
+      key={key}
+      aria-hidden
+      data-on={on === true}
+      className={cn(
+        'device-glyph grid shrink-0 place-items-center rounded-full',
+        size === 'md' ? 'size-11' : 'size-6',
+        on ? 'device-on text-accent' : 'text-muted',
+        key > 0 && 'device-pop',
+      )}
+    >
+      <Power className={size === 'md' ? 'size-7' : 'size-4'} />
+    </span>
+  );
+}
+
 export function SwitchCard({ sw, roomName, commandsEnabled, power }: { sw: SwitchView; roomName?: string; commandsEnabled: boolean; power?: number | null }) {
   const { isAdmin } = useAuth();
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -98,7 +122,7 @@ export function SwitchCard({ sw, roomName, commandsEnabled, power }: { sw: Switc
         {sw.configured ? <Badge tone={on ? 'accent' : 'neutral'}>{switchStateLabel(sw)}</Badge> : <Badge tone="warning">À configurer</Badge>}
       </div>
       <div className="flex items-center gap-3 rounded-lg bg-surface-2 p-3 text-sm">
-        <Power className={cn('size-8', on ? 'text-accent' : 'text-muted')} aria-hidden />
+        <SwitchGlyph on={on} />
         <div className="flex flex-col">
           <span className="font-medium text-ink">{switchStateLabel(sw)}</span>
           <span className="text-xs text-muted">
@@ -145,7 +169,7 @@ export function SwitchRow({ sw, commandsEnabled }: { sw: SwitchView; commandsEna
   const reason = disabledReason(sw, isAdmin, commandsEnabled);
   return (
     <li className="flex items-center gap-3 py-2">
-      <Power className={cn('size-4 shrink-0', sw.state?.on ? 'text-accent' : 'text-muted')} aria-hidden />
+      <SwitchGlyph on={sw.state?.on} size="sm" />
       <div className="flex min-w-0 flex-col">
         <span className="truncate text-sm text-ink">{sw.name}</span>
         <span className="text-xs text-muted">{switchStateLabel(sw)}</span>

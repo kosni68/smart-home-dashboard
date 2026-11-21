@@ -36,6 +36,7 @@ import { useAuth } from '@/hooks/useAuth';
 import { useRealtime } from '@/hooks/useRealtime';
 import { useTheme, type ThemePreference } from '@/hooks/useTheme';
 import { cn } from '@/lib/cn';
+import { useReducedMotion } from '@/lib/motion';
 
 export interface NavItem {
   to: string;
@@ -67,6 +68,7 @@ export const navItems: NavItem[] = [
 ];
 
 function NavLinks({ onNavigate, alertCount, items }: { onNavigate?: () => void; alertCount: number; items: NavItem[] }) {
+  const reducedMotion = useReducedMotion();
   return (
     <nav aria-label="Navigation principale" className="flex flex-col gap-0.5">
       {items.map(({ to, label, icon: Icon }) => (
@@ -74,6 +76,8 @@ function NavLinks({ onNavigate, alertCount, items }: { onNavigate?: () => void; 
           key={to}
           to={to}
           end={to === '/'}
+          // Fondu entre les pages (API View Transitions, styles/index.css) ; ignoré par les navigateurs qui ne la gèrent pas.
+          viewTransition={!reducedMotion}
           onClick={onNavigate}
           className={({ isActive }) =>
             cn(
@@ -121,7 +125,9 @@ function ConnectionIndicator() {
 export function AppShell({ children }: { children: ReactNode }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const { user, logout, canView } = useAuth();
-  const { preference, setPreference, lockedScheme } = useTheme();
+  const { preference, setPreference, lockedScheme, nightActive } = useTheme();
+  // Mode imposé : style toujours sombre, ou style de nuit jusqu'au lever du soleil.
+  const themeLock = nightActive ? 'Sombre, style de nuit jusqu’au lever du soleil' : lockedScheme ? 'Sombre, imposé par le style' : null;
   const location = useLocation();
   const alerts = useQuery({ queryKey: keys.alerts('active', 0), queryFn: () => api.alerts('active', 50, 0), enabled: canView, refetchInterval: 60_000 });
   const settings = useQuery({ queryKey: keys.settings, queryFn: api.settings, enabled: canView, staleTime: 30_000 });
@@ -188,12 +194,12 @@ export function AppShell({ children }: { children: ReactNode }) {
             <button
               type="button"
               onClick={() => setPreference(theme.next)}
-              disabled={lockedScheme !== null}
+              disabled={themeLock !== null}
               className="rounded-lg p-2 text-ink-2 hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent"
-              aria-label={lockedScheme ? 'Thème : sombre, imposé par le style' : `${theme.label} (cliquer pour changer)`}
-              title={lockedScheme ? 'Sombre, imposé par le style' : theme.label}
+              aria-label={themeLock ? `Thème : ${themeLock.charAt(0).toLowerCase()}${themeLock.slice(1)}` : `${theme.label} (cliquer pour changer)`}
+              title={themeLock ?? theme.label}
             >
-              <ThemeIcon className="size-4.5" />
+              {nightActive ? <Moon className="size-4.5" /> : <ThemeIcon className="size-4.5" />}
             </button>
             {user ? (
               <div className="flex items-center gap-2">
@@ -221,7 +227,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           </div>
         )}
         {/* Pas de largeur maximale : les grands écrans affichent davantage de colonnes plutôt que des marges. */}
-        <main className="w-full flex-1 px-4 py-5 sm:px-6 sm:py-6">{children}</main>
+        <main className="page-main w-full flex-1 px-4 py-5 sm:px-6 sm:py-6">{children}</main>
       </div>
     </div>
   );

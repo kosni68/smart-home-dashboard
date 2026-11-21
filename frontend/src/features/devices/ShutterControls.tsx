@@ -81,6 +81,9 @@ export function shutterDisabledReason(s: ShutterView, isAdmin: boolean, commands
 export function ShutterVisual({ shutter, size = 'md' }: { shutter: ShutterView; size?: 'sm' | 'md' }) {
   const closed = closedFraction(shutter);
   const md = size === 'md';
+  const state = shutter.state?.state;
+  // En mouvement : les lames défilent dans le sens de la course.
+  const travel = state === 'opening' ? 'shutter-opening' : state === 'closing' ? 'shutter-closing' : null;
   return (
     <div
       aria-hidden
@@ -92,12 +95,16 @@ export function ShutterVisual({ shutter, size = 'md' }: { shutter: ShutterView; 
     >
       {md && <span className="absolute inset-y-0 left-1/2 w-0.5 -translate-x-1/2 bg-line-strong/60" />}
       {closed !== null && (
-        <span className="shutter-apron absolute inset-x-0 top-0 transition-[height] duration-700 ease-out motion-reduce:transition-none" style={{ height: `${closed * 100}%` }}>
+        <span className={cn('shutter-apron absolute inset-x-0 top-0 transition-[height] duration-700 ease-out motion-reduce:transition-none', travel)} style={{ height: `${closed * 100}%` }}>
           <span className={cn('absolute inset-x-0 bottom-0 bg-ink-2', md ? 'h-1' : 'h-0.5', isMoving(shutter) && 'animate-pulse-dot')} />
         </span>
       )}
       {md && <span className="absolute inset-x-0 top-0 h-1.5 bg-line-strong" />}
-      {closed === null && <span className={cn('absolute inset-0 grid place-items-center font-semibold text-muted', md ? 'text-lg' : 'text-xs')}>?</span>}
+      {closed === null && (
+        <span className={cn('absolute inset-0 grid place-items-center font-semibold text-muted', md ? 'text-lg' : 'text-xs', travel && 'travel-bob text-accent')}>
+          {state === 'opening' ? '↑' : state === 'closing' ? '↓' : '?'}
+        </span>
+      )}
     </div>
   );
 }

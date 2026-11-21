@@ -28,10 +28,11 @@ export function Dialog({
   return (
     <RadixDialog.Root open={open} onOpenChange={onOpenChange}>
       <RadixDialog.Portal>
-        <RadixDialog.Overlay className="fixed inset-0 z-40 bg-black/40 backdrop-blur-[1px]" />
+        <RadixDialog.Overlay className="dialog-overlay fixed inset-0 z-40 bg-black/40 backdrop-blur-[1px]" />
         <RadixDialog.Content
           className={cn(
-            'card fixed inset-x-0 bottom-0 z-50 flex max-h-[92dvh] flex-col rounded-t-2xl border border-line bg-surface shadow-xl outline-none sm:inset-auto sm:top-1/2 sm:left-1/2 sm:w-[calc(100vw-2rem)] sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-2xl',
+            // dialog-sheet : monte du bas sur téléphone, apparaît en fondu zoomé ailleurs (styles/index.css).
+            'dialog-sheet card fixed inset-x-0 bottom-0 z-50 flex max-h-[92dvh] flex-col rounded-t-2xl border border-line bg-surface shadow-xl outline-none sm:inset-auto sm:top-1/2 sm:left-1/2 sm:w-[calc(100vw-2rem)] sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-2xl',
             full ? 'h-[92dvh] sm:h-[calc(100dvh-2rem)] sm:max-h-none sm:max-w-[110rem]' : wide ? 'sm:max-w-3xl' : 'sm:max-w-lg',
           )}
         >
@@ -81,8 +82,8 @@ export function ConfirmDialog({
   return (
     <RadixAlert.Root open={open} onOpenChange={onOpenChange}>
       <RadixAlert.Portal>
-        <RadixAlert.Overlay className="fixed inset-0 z-40 bg-black/40" />
-        <RadixAlert.Content className="card fixed top-1/2 left-1/2 z-50 w-[calc(100vw-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-line bg-surface p-5 shadow-xl">
+        <RadixAlert.Overlay className="dialog-overlay fixed inset-0 z-40 bg-black/40" />
+        <RadixAlert.Content className="dialog-pop card fixed top-1/2 left-1/2 z-50 w-[calc(100vw-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-line bg-surface p-5 shadow-xl">
           <RadixAlert.Title className="text-base font-semibold text-ink">{title}</RadixAlert.Title>
           <RadixAlert.Description className="mt-2 text-sm text-ink-2">{description}</RadixAlert.Description>
           <div className="mt-5 flex justify-end gap-2">

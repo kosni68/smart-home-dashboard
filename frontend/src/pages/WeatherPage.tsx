@@ -14,6 +14,7 @@ import { PollenCard } from '@/features/allergies/Pollen';
 import { colorForIndex, useChartTheme } from '@/features/charts/useChartTheme';
 import { useToast } from '@/hooks/useToast';
 import { formatNumber, formatTemperature } from '@/lib/format';
+import { WeatherIcon } from '@/components/WeatherIcon';
 import { describeWeather, windDirection } from '@/lib/weather';
 import type { WeatherSnapshot } from '@/types/api';
 
@@ -78,7 +79,7 @@ export function WeatherPage() {
 function WeatherContent({ snapshot, unit, stale }: { snapshot: WeatherSnapshot; unit: 'celsius' | 'fahrenheit'; stale: boolean }) {
   const theme = useChartTheme();
   const c = snapshot.data.current;
-  const { label, icon: Icon } = describeWeather(c.weather_code, c.is_day ?? true);
+  const { label } = describeWeather(c.weather_code, c.is_day ?? true);
   const hourly = snapshot.data.hourly.slice(0, 24).map((h) => ({
     time: h.time,
     hour: h.time.slice(11, 16),
@@ -91,7 +92,7 @@ function WeatherContent({ snapshot, unit, stale }: { snapshot: WeatherSnapshot; 
       <Card>
         <CardBody className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-center gap-4">
-            <Icon className="size-14 text-ink-2" aria-hidden />
+            <WeatherIcon code={c.weather_code} isDay={c.is_day ?? true} className="size-16 text-ink-2" />
             <div>
               <p className="text-4xl font-semibold tracking-tight text-ink">{formatTemperature(c.temperature, unit)}</p>
               <p className="text-ink-2">{label}</p>
@@ -115,7 +116,7 @@ function WeatherContent({ snapshot, unit, stale }: { snapshot: WeatherSnapshot; 
         <Card>
           <CardHeader title="Température — 24 prochaines heures" />
           <CardBody>
-            <div className="h-56" role="img" aria-label="Prévision de température horaire">
+            <div className="chart-reveal h-56" role="img" aria-label="Prévision de température horaire">
               <ResponsiveContainer width="100%" height="100%">
                 <LineChart data={hourly} margin={{ top: 8, right: 12, bottom: 0, left: 0 }}>
                   <CartesianGrid stroke={theme.grid} vertical={false} />
@@ -131,7 +132,7 @@ function WeatherContent({ snapshot, unit, stale }: { snapshot: WeatherSnapshot; 
         <Card>
           <CardHeader title="Probabilité de précipitations — 24 h" />
           <CardBody>
-            <div className="h-56" role="img" aria-label="Probabilité de précipitations horaire">
+            <div className="chart-reveal h-56" role="img" aria-label="Probabilité de précipitations horaire">
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={hourly} margin={{ top: 8, right: 12, bottom: 0, left: 0 }}>
                   <CartesianGrid stroke={theme.grid} vertical={false} />
@@ -163,13 +164,12 @@ function WeatherContent({ snapshot, unit, stale }: { snapshot: WeatherSnapshot; 
             <tbody>
               {snapshot.data.daily.map((d) => {
                 const w = describeWeather(d.weather_code, true);
-                const DayIcon = w.icon;
                 return (
                   <tr key={d.date} className="border-t border-line">
                     <td className="py-2 text-ink">{new Date(`${d.date}T12:00:00`).toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'short' })}</td>
                     <td className="py-2 text-ink-2">
                       <span className="inline-flex items-center gap-1.5">
-                        <DayIcon className="size-4" aria-hidden /> {w.label}
+                        <WeatherIcon code={d.weather_code} animated={false} className="size-5" /> {w.label}
                       </span>
                     </td>
                     <td className="py-2 text-right text-ink tabular">

@@ -1,10 +1,78 @@
-import { ArrowDown, ArrowUp, BatteryMedium, Droplets, Flame, Info } from 'lucide-react';
+import { ArrowDown, ArrowDownRight, ArrowRight, ArrowUp, ArrowUpRight, Flame, Info } from 'lucide-react';
+import { LiveFlash, LiveValue } from '@/components/LiveValue';
+import { RingGauge, type GaugeTone } from '@/components/RingGauge';
 import { StatusBadge, TimeAgo, sensorHealthStatus } from '@/components/status';
 import { Card } from '@/components/ui/card';
 import { useNow } from '@/hooks/useNow';
 import { cn } from '@/lib/cn';
-import { formatDuration, formatReading, formatTemperature, formatTime, freshnessOf, isSmokeAlarm, kindLabel, liveHealth } from '@/lib/format';
-import type { Extremes, SensorView } from '@/types/api';
+import { formatDuration, formatNumber, formatReading, formatTemperature, formatTime, freshnessOf, isSmokeAlarm, kindLabel, liveHealth } from '@/lib/format';
+import type { ComfortSettings, Extremes, Reading, SensorView } from '@/types/api';
+import { Sparkline } from './Sparkline';
+import { trendOf, withLatest, type SparkPoint, type Trend } from './sparklines';
+
+type Unit = 'celsius' | 'fahrenheit';
+
+/** Écart de température en °C converti dans l'unité affichée (sans le décalage de 32 °F). */
+export function formatTemperatureDelta(delta: number, unit: Unit = 'celsius'): string {
+  const d = unit === 'fahrenheit' ? (delta * 9) / 5 : delta;
+  return `${d > 0 ? '+' : d < 0 ? '−' : '±'}${formatNumber(Math.abs(d), 1)} ${unit === 'fahrenheit' ? '°F' : '°C'}`;
+}
+
+/** Variation de température sous laquelle elle est dite stable (°C sur environ 1 h). */
+const TREND_THRESHOLD = 0.3;
+
+function TrendMark({ trend, unit }: { trend: Trend; unit: Unit }) {
+  const minutes = Math.round(trend.spanMs / 60_000);
+  const span = minutes >= 55 ? 'en 1 h' : `en ${minutes} min`;
+  const delta = formatTemperatureDelta(trend.delta, unit);
+  const { icon: Icon, text, className } =
+    trend.direction === 'up'
+      ? { icon: ArrowUpRight, text: `En hausse : ${delta} ${span}`, className: 'text-serious' }
+      : trend.direction === 'down'
+        ? { icon: ArrowDownRight, text: `En baisse : ${delta} ${span}`, className: 'text-accent' }
+        : { icon: ArrowRight, text: `Stable : ${delta} ${span}`, className: 'text-muted' };
+  return (
+    <span className={cn('inline-flex items-center gap-0.5 text-xs font-medium tabular', className)} title={text} aria-label={text}>
+      <Icon className="size-4" aria-hidden />
+      {trend.direction !== 'flat' && <span aria-hidden>{delta}</span>}
+    </span>
+  );
+}
+
+function humidityTone(value: number, comfort?: ComfortSettings): GaugeTone {
+  if (!comfort) return 'accent';
+  return value >= comfort.humidity_min && value <= comfort.humidity_max ? 'good' : 'warning';
+}
+
+function batteryTone(value: number): GaugeTone {
+  return value >= 50 ? 'good' : value >= 20 ? 'warning' : 'critical';
+}
+
+/** Humidité et batterie en jauges circulaires (le texte central reste la valeur). */
+function ReadingGauges({ humidity, battery, comfort, small }: { humidity?: Reading; battery?: Reading; comfort?: ComfortSettings; small: boolean }) {
+  if (!humidity && !battery) return null;
+  const size = small ? 'sm' : 'md';
+  return (
+    <div className="ml-auto flex items-center gap-1.5">
+      {humidity && (
+        <RingGauge
+          value={humidity.value}
+          tone={humidityTone(humidity.value, comfort)}
+          band={comfort ? { min: comfort.humidity_min, max: comfort.humidity_max } : undefined}
+          label={`Humidité relative ${formatReading(humidity)}`}
+          size={size}
+        >
+          {formatReading(humidity)}
+        </RingGauge>
+      )}
+      {battery && (
+        <RingGauge value={battery.value} tone={batteryTone(battery.value)} label={`Batterie ${formatReading(battery)}`} size={size}>
+          {formatReading(battery)}
+        </RingGauge>
+      )}
+    </div>
+  );
+}
 
 export function SensorCard({
   sensor,
@@ -12,13 +80,19 @@ export function SensorCard({
   showHumidity = true,
   compact = false,
   extremes,
+  history,
+  comfort,
 }: {
   sensor: SensorView;
-  temperatureUnit?: 'celsius' | 'fahrenheit';
+  temperatureUnit?: Unit;
   showHumidity?: boolean;
   compact?: boolean;
   /** Minimum et maximum de température de la journée. */
   extremes?: Extremes;
+  /** Températures des dernières 24 h (mini-courbe et tendance). */
+  history?: SparkPoint[];
+  /** Plages de confort (fond de la mini-courbe, couleur de la jauge d'humidité). */
+  comfort?: ComfortSettings;
 }) {
   const now = useNow();
   const temperature = sensor.readings.find((r) => r.kind === 'temperature');
@@ -34,9 +108,16 @@ export function SensorCard({
   const health = liveHealth(sensor.health, freshness);
   const lastError = sensor.bindings.find((b) => b.last_error && (!b.last_valid_at || (b.last_error_at ?? '') > b.last_valid_at));
   const dimmed = !smokeAlarm && (health === 'offline' || health === 'stale');
+  const spark = temperature ? withLatest(history, { ts: temperature.ts, value: temperature.value }) : [];
+  const trend = temperature && !dimmed ? trendOf(spark, TREND_THRESHOLD) : null;
+  const sparkValues = spark.map((p) => p.v);
 
   return (
-    <Card className={cn('flex flex-col gap-3 p-4 animate-fade-in', smokeAlarm && 'border-critical bg-critical-soft')} data-testid={`sensor-${sensor.device_id}`}>
+    <Card
+      className={cn('relative flex flex-col gap-3 p-4 animate-fade-in', smokeAlarm && 'border-critical bg-critical-soft')}
+      data-testid={`sensor-${sensor.device_id}`}
+    >
+      <LiveFlash value={smokeAlarm ? undefined : primary?.value} />
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
           <h3 className="truncate text-sm font-semibold text-ink">{sensor.room_name ?? sensor.name}</h3>
@@ -46,10 +127,10 @@ export function SensorCard({
       </div>
 
       {primary ? (
-        <div className={cn('flex items-end gap-4', dimmed && 'opacity-60')}>
+        <div className={cn('flex flex-wrap items-center gap-x-3 gap-y-2', dimmed && 'opacity-60')}>
           <p
             className={cn(
-              'inline-flex items-center gap-2 font-semibold tracking-tight',
+              'inline-flex items-center gap-2 font-semibold tracking-tight whitespace-nowrap',
               smokeAlarm ? 'text-critical' : 'text-ink',
               primary.kind === 'smoke' ? 'text-2xl' : compact ? 'text-3xl' : 'text-4xl',
             )}
@@ -57,27 +138,24 @@ export function SensorCard({
             aria-label={`${kindLabel(primary.kind)} ${formatReading(primary, temperatureUnit)}`}
           >
             {smokeAlarm && <Flame className="size-6 shrink-0" aria-hidden />}
-            {formatReading(primary, temperatureUnit)}
+            <LiveValue value={primary.value}>{formatReading(primary, temperatureUnit)}</LiveValue>
           </p>
-          <div className="mb-1 flex flex-col gap-0.5 text-sm text-ink-2">
-            {showHumidity && humidity && (
-              <span className="inline-flex items-center gap-1" title="Humidité relative">
-                <Droplets className="size-3.5" aria-hidden />
-                {formatReading(humidity)}
-              </span>
-            )}
-            {battery && (
-              <span className="inline-flex items-center gap-1" title="Batterie">
-                <BatteryMedium className="size-3.5" aria-hidden />
-                {formatReading(battery)}
-              </span>
-            )}
-          </div>
+          {trend && primary === temperature && <TrendMark trend={trend} unit={temperatureUnit} />}
+          <ReadingGauges humidity={showHumidity ? humidity : undefined} battery={battery} comfort={comfort} small={compact} />
         </div>
       ) : (
         <p className="text-sm text-ink-2">
           Aucune mesure reçue — surveillance depuis {formatDuration((now - new Date(sensor.monitoring_since).getTime()) / 1000)}.
         </p>
+      )}
+
+      {primary === temperature && spark.length >= 2 && (
+        <Sparkline
+          points={spark}
+          band={comfort ? { min: comfort.temperature_min, max: comfort.temperature_max } : undefined}
+          label={`Température des dernières 24 h : de ${formatTemperature(Math.min(...sparkValues), temperatureUnit)} à ${formatTemperature(Math.max(...sparkValues), temperatureUnit)}`}
+          className={cn(dimmed && 'opacity-60')}
+        />
       )}
 
       {extremes && temperature && extremes.count > 1 && (

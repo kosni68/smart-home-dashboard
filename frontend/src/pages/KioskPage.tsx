@@ -12,7 +12,9 @@ import { Switch } from '@/components/ui/switch';
 import { CameraPlayer } from '@/features/cameras/CameraPlayer';
 import { VentilationAdvice } from '@/features/comfort/VentilationAdvice';
 import { HouseModeSelector } from '@/features/house/HouseMode';
-import { isWithin, loadKioskPrefs, saveKioskPrefs, type KioskPrefs } from '@/features/kiosk/kiosk';
+import { burnInPosition, isWithin, loadKioskPrefs, saveKioskPrefs, type KioskPrefs } from '@/features/kiosk/kiosk';
+import { KioskSky } from '@/features/kiosk/KioskSky';
+import { setHomePosition } from '@/lib/sun';
 import { OverviewGrid } from '@/features/overview/OverviewGrid';
 import { defaultKioskLayout, isDefaultLayout, loadKioskLayout, saveKioskLayout, type OverviewLayout } from '@/features/overview/layout';
 import { useOverviewWidgets } from '@/features/overview/widgets';
@@ -22,7 +24,11 @@ import { useWakeLock } from '@/hooks/useWakeLock';
 import { cn } from '@/lib/cn';
 import { formatNumber, formatTemperature, formatTime, freshnessOf } from '@/lib/format';
 import { describeWeather } from '@/lib/weather';
-import type { Extremes, Overview, SensorView, SettingsResponse } from '@/types/api';
+import { Sparkline } from '@/features/sensors/Sparkline';
+import { useSparklines, withLatest, type SparkPoint } from '@/features/sensors/sparklines';
+import { LiveFlash, LiveValue } from '@/components/LiveValue';
+import { WeatherIcon } from '@/components/WeatherIcon';
+import type { ComfortSettings, Extremes, Overview, SensorView, SettingsResponse } from '@/types/api';
 
 /** Durée d'affichage après un toucher pendant la veille de nuit. */
 const WAKE_MS = 60_000;
@@ -56,6 +62,9 @@ export function KioskPage() {
   // Pas de veille pendant la personnalisation de la disposition.
   const sleeping = prefs.nightEnabled && isWithin(date, prefs.nightStart, prefs.nightEnd) && now > wakeUntil && !arranging;
   useWakeLock(prefs.keepAwake);
+  // Position de la maison pour les heures du soleil (ciel) : réglages de la météo, à défaut lieu des prévisions.
+  const position = settings.data?.weather?.latitude != null ? settings.data.weather : overview.data?.weather.snapshot?.location;
+  useEffect(() => setHomePosition(position?.latitude, position?.longitude), [position?.latitude, position?.longitude]);
 
   const update = (next: KioskPrefs) => {
     setPrefs(next);
@@ -68,25 +77,34 @@ export function KioskPage() {
   };
 
   if (sleeping) {
+    // L'horloge change de place chaque minute (glissement lent) : rien ne reste figé sur l'écran toute la nuit.
+    const spot = burnInPosition(now);
     return (
       <button
         type="button"
-        className="flex min-h-dvh w-full cursor-pointer flex-col items-center justify-center gap-3 bg-black text-neutral-500"
+        className="relative min-h-dvh w-full cursor-pointer overflow-hidden bg-black text-neutral-500"
         onClick={() => setWakeUntil(Date.now() + WAKE_MS)}
         aria-label="Veille de nuit : toucher pour afficher le tableau de bord"
       >
-        <span className="text-7xl font-light tabular">{date.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}</span>
-        {(overview.data?.active_alert_count ?? 0) > 0 && (
-          <span className="inline-flex items-center gap-2 text-lg text-red-400">
-            <BellRing className="size-5" aria-hidden /> {overview.data!.active_alert_count} alerte(s) active(s)
-          </span>
-        )}
+        <span
+          className="sleep-clock absolute flex flex-col items-center gap-3"
+          data-testid="sleep-clock"
+          style={{ left: `${spot.x}%`, top: `${spot.y}%`, translate: `-${spot.x}% -${spot.y}%` }}
+        >
+          <span className="text-7xl font-light tabular">{date.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}</span>
+          {(overview.data?.active_alert_count ?? 0) > 0 && (
+            <span className="inline-flex items-center gap-2 text-lg text-red-400">
+              <BellRing className="size-5" aria-hidden /> {overview.data!.active_alert_count} alerte(s) active(s)
+            </span>
+          )}
+        </span>
       </button>
     );
   }
 
   return (
-    <div className="min-h-dvh px-4 py-4 sm:px-6">
+    <div className="relative isolate min-h-dvh px-4 py-4 sm:px-6">
+      {prefs.sky && <KioskSky now={now} weatherCode={overview.data?.weather.snapshot?.data.current.weather_code} />}
       <header className="mb-4 flex flex-wrap items-center gap-x-6 gap-y-2">
         <div className="flex items-baseline gap-4">
           <span className="text-5xl font-semibold tracking-tight text-ink tabular sm:text-6xl">
@@ -166,33 +184,61 @@ function KioskIcon({ label, onClick, children }: { label: string; onClick: () =>
 function WeatherNow({ data, unit }: { data: Overview; unit: 'celsius' | 'fahrenheit' }) {
   const c = data.weather.snapshot?.data.current;
   if (!c || c.temperature === null) return null;
-  const { label, icon: Icon } = describeWeather(c.weather_code, c.is_day ?? true);
+  const { label } = describeWeather(c.weather_code, c.is_day ?? true);
   return (
     <div className="flex items-center gap-2 text-ink-2">
-      <Icon className="size-8" aria-hidden />
-      <span className="text-3xl font-medium text-ink tabular">{formatTemperature(c.temperature, unit)}</span>
+      <WeatherIcon code={c.weather_code} isDay={c.is_day ?? true} className="size-11" />
+      <span className="text-3xl font-medium text-ink tabular">
+        <LiveValue value={c.temperature}>{formatTemperature(c.temperature, unit)}</LiveValue>
+      </span>
       <span className="text-base">{label}</span>
     </div>
   );
 }
 
-function RoomTile({ sensor, unit, now, extremes }: { sensor: SensorView; unit: 'celsius' | 'fahrenheit'; now: number; extremes?: Extremes }) {
+function RoomTile({
+  sensor,
+  unit,
+  now,
+  extremes,
+  history,
+  comfort,
+}: {
+  sensor: SensorView;
+  unit: 'celsius' | 'fahrenheit';
+  now: number;
+  extremes?: Extremes;
+  history?: SparkPoint[];
+  comfort?: ComfortSettings;
+}) {
   const t = sensor.readings.find((r) => r.kind === 'temperature');
   const h = sensor.readings.find((r) => r.kind === 'humidity');
   const freshness = freshnessOf(sensor.last_update, t?.ts_source, now, sensor.stale_after_seconds, sensor.offline_after_seconds);
   const stale = freshness !== 'fresh';
+  const spark = t ? withLatest(history, { ts: t.ts, value: t.value }) : [];
   return (
-    <Card className={cn('flex flex-col gap-1 p-4', stale && 'opacity-60')}>
+    <Card className={cn('relative flex flex-col gap-1 p-4', stale && 'opacity-60')}>
+      <LiveFlash value={t?.value} />
       <span className="truncate text-base font-medium text-ink-2">{sensor.room_name ?? sensor.name}</span>
       <div className="flex items-end gap-4">
-        <span className="text-5xl font-semibold tracking-tight text-ink tabular">{t ? formatTemperature(t.value, unit) : '—'}</span>
+        <span className="text-5xl font-semibold tracking-tight text-ink tabular">
+          <LiveValue value={t?.value}>{t ? formatTemperature(t.value, unit) : '—'}</LiveValue>
+        </span>
         {h && (
           <span className="mb-1.5 inline-flex items-center gap-1 text-xl text-ink-2 tabular">
             <Droplets className="size-5" aria-hidden />
-            {formatNumber(h.value, 0)} %
+            <LiveValue value={h.value}>{formatNumber(h.value, 0)} %</LiveValue>
           </span>
         )}
       </div>
+      {spark.length >= 2 && (
+        <Sparkline
+          points={spark}
+          band={comfort ? { min: comfort.temperature_min, max: comfort.temperature_max } : undefined}
+          label={`${sensor.room_name ?? sensor.name} : températures des dernières 24 h`}
+          className="my-1 h-10"
+        />
+      )}
       <div className="flex flex-wrap gap-x-4 text-sm text-ink-2">
         {extremes && extremes.count > 1 && (
           <>
@@ -241,6 +287,7 @@ function KioskBoard({
   });
   const babyphone = useBabyphoneSettings();
   const rooms = data.sensors.filter((s) => s.enabled);
+  const sparklines = useSparklines('temperature', rooms.filter((s) => s.readings.some((r) => r.kind === 'temperature')).map((s) => s.device_id));
   const camera = data.cameras.find((c) => c.id === cameraId && c.enabled);
 
   const widgets = {
@@ -249,7 +296,15 @@ function KioskBoard({
       rooms.length > 0 ? (
         <section aria-label="Températures" className="grid grid-cols-1 content-start gap-3 @md:grid-cols-2 @4xl:grid-cols-3 @7xl:grid-cols-4 @[100rem]:grid-cols-5 @[120rem]:grid-cols-6">
           {rooms.map((s) => (
-            <RoomTile key={s.device_id} sensor={s} unit={unit} now={now} extremes={extremes.data?.items.find((e) => e.device_id === s.device_id)} />
+            <RoomTile
+              key={s.device_id}
+              sensor={s}
+              unit={unit}
+              now={now}
+              extremes={extremes.data?.items.find((e) => e.device_id === s.device_id)}
+              history={sparklines.get(s.device_id)}
+              comfort={settings?.comfort}
+            />
           ))}
         </section>
       ) : null,
@@ -323,6 +378,12 @@ function KioskSettings({
             <Field label="Fin">{(p) => <Input {...p} type="time" value={prefs.nightEnd} onChange={(e) => e.target.value && onChange({ ...prefs, nightEnd: e.target.value })} />}</Field>
           </div>
         )}
+        <Switch
+          checked={prefs.sky}
+          onCheckedChange={(sky) => onChange({ ...prefs, sky })}
+          label="Ciel animé en fond"
+          description="Couleurs du ciel selon l'heure du soleil (aube, jour, crépuscule, nuit) ; pluie, neige ou orage selon la météo."
+        />
         <Switch
           checked={prefs.keepAwake}
           onCheckedChange={(keepAwake) => onChange({ ...prefs, keepAwake })}

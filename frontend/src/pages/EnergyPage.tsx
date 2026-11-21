@@ -144,7 +144,7 @@ function PvForecastCard({ forecast }: { forecast: PvForecast | null }) {
           ))}
         </ul>
         {hourly.length > 0 && (
-          <div className="h-48" role="img" aria-label="Puissance estimée heure par heure sur 48 heures (kW)">
+          <div className="chart-reveal h-48" role="img" aria-label="Puissance estimée heure par heure sur 48 heures (kW)">
             <ResponsiveContainer width="100%" height="100%">
               <AreaChart data={hourly} margin={{ top: 8, right: 12, bottom: 0, left: 0 }}>
                 <CartesianGrid stroke={theme.grid} vertical={false} />
@@ -265,7 +265,7 @@ function EnergyHistoryChart({ role, period }: { role: EnergyRole; period: 'day' 
   }));
   if (rows.length === 0) return <EmptyState title="Pas encore de données sur cette période" />;
   return (
-    <div className="h-64" role="img" aria-label="Énergie par période en kWh">
+    <div className="chart-reveal h-64" role="img" aria-label="Énergie par période en kWh">
       <ResponsiveContainer width="100%" height="100%">
         <BarChart data={rows} margin={{ top: 8, right: 12, bottom: 0, left: 0 }}>
           <CartesianGrid stroke={theme.grid} vertical={false} />

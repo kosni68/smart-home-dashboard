@@ -10,6 +10,7 @@ import { ComfortInsightsPanel } from '@/features/comfort/ComfortInsights';
 import { HistoryChart, type ChartSeries, type ComfortBand, type HistoryRange } from '@/features/sensors/HistoryChart';
 import { CustomRangeFields, RangePresets } from '@/features/sensors/RangePicker';
 import { SensorCard } from '@/features/sensors/SensorCard';
+import { useSparklines } from '@/features/sensors/sparklines';
 import { kindLabel } from '@/lib/format';
 
 export function TemperaturesPage() {
@@ -28,6 +29,7 @@ export function TemperaturesPage() {
   }, [all]);
   const rooms = useMemo(() => [...new Map(all.filter((s) => s.room_id).map((s) => [s.room_id!, s.room_name ?? ''])).entries()], [all]);
   const visible = useMemo(() => all.filter((s) => room === 'all' || s.room_id === room), [all, room]);
+  const sparklines = useSparklines('temperature', all.filter((s) => s.readings.some((r) => r.kind === 'temperature')).map((s) => s.device_id));
   // La couleur suit l'entité (rang dans la liste complète), pas sa position filtrée.
   const series: ChartSeries[] = useMemo(
     () =>
@@ -69,6 +71,8 @@ export function TemperaturesPage() {
                 temperatureUnit={unit}
                 showHumidity={settings.data?.general?.show_humidity ?? true}
                 extremes={extremes.data?.items.find((e) => e.device_id === s.device_id)}
+                history={sparklines.get(s.device_id)}
+                comfort={comfort}
               />
             ))}
           </div>
