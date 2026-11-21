@@ -25,7 +25,7 @@ import { SectionCard } from '@/features/settings/SectionCard';
 import { useSection } from '@/features/settings/useSection';
 import { VoiceSettings } from '@/features/settings/VoiceSettings';
 import { useAuth } from '@/hooks/useAuth';
-import { themeStyles, useTheme } from '@/hooks/useTheme';
+import { themeCategories, themeStyles, useTheme } from '@/hooks/useTheme';
 import { useToast } from '@/hooks/useToast';
 import { cn } from '@/lib/cn';
 import { kindLabel } from '@/lib/format';
@@ -142,6 +142,54 @@ export function SettingsPage() {
   );
 }
 
+/** Aperçu d'un style : il porte ses propres attributs, couleurs, polices, formes et effets y sont ceux du style. */
+function StylePreview({
+  style,
+  checked,
+  scheme,
+  descriptionId,
+  onSelect,
+}: {
+  style: (typeof themeStyles)[number];
+  checked: boolean;
+  scheme: 'light' | 'dark';
+  descriptionId: string;
+  onSelect: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      role="radio"
+      aria-checked={checked}
+      aria-label={style.label}
+      aria-describedby={descriptionId}
+      onClick={onSelect}
+      data-style={style.id}
+      data-theme={scheme}
+      className={cn(
+        'style-preview flex flex-col gap-2.5 rounded-xl border p-2.5 text-left transition-colors',
+        checked ? 'border-accent ring-1 ring-accent' : 'border-line hover:border-line-strong',
+      )}
+    >
+      <span className="card flex flex-col gap-1 rounded-lg border border-line px-3 py-2.5">
+        <span className="heading flex items-center gap-2 text-sm font-semibold text-ink">
+          {style.label}
+          {checked && <Check className="ml-auto size-4 shrink-0 text-accent" aria-hidden />}
+        </span>
+        <span id={descriptionId} className="text-xs text-ink-2">
+          {style.description}
+        </span>
+      </span>
+      <span className="flex items-center gap-1.5 px-0.5" aria-hidden>
+        <span className="h-2 w-8 rounded-full bg-accent" />
+        <span className="h-2 w-4 rounded-full bg-line-strong" />
+        <span className="h-2 w-4 rounded-full bg-surface-2" />
+        {style.scheme && <span className="ml-auto text-xs text-muted">toujours sombre</span>}
+      </span>
+    </button>
+  );
+}
+
 function ThemeCard() {
   const { preference, setPreference, preferredScheme, style, setStyle, lockedScheme } = useTheme();
   const styleId = useId();
@@ -155,44 +203,25 @@ function ThemeCard() {
           <span id={styleId} className="text-sm font-medium text-ink">
             Style
           </span>
-          <div role="radiogroup" aria-labelledby={styleId} className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-            {themeStyles.map((s) => {
-              const checked = style === s.id;
-              return (
-                // L'aperçu porte ses propres attributs : couleurs, polices, formes et effets y sont ceux du style.
-                <button
-                  key={s.id}
-                  type="button"
-                  role="radio"
-                  aria-checked={checked}
-                  aria-label={s.label}
-                  aria-describedby={`${styleId}-${s.id}`}
-                  onClick={() => setStyle(s.id)}
-                  data-style={s.id}
-                  data-theme={s.scheme ?? preferredScheme}
-                  className={cn(
-                    'style-preview flex flex-col gap-2.5 rounded-xl border p-2.5 text-left transition-colors',
-                    checked ? 'border-accent ring-1 ring-accent' : 'border-line hover:border-line-strong',
-                  )}
-                >
-                  <span className="card flex flex-col gap-1 rounded-lg border border-line px-3 py-2.5">
-                    <span className="heading flex items-center gap-2 text-sm font-semibold text-ink">
-                      {s.label}
-                      {checked && <Check className="ml-auto size-4 shrink-0 text-accent" aria-hidden />}
-                    </span>
-                    <span id={`${styleId}-${s.id}`} className="text-xs text-ink-2">
-                      {s.description}
-                    </span>
-                  </span>
-                  <span className="flex items-center gap-1.5 px-0.5" aria-hidden>
-                    <span className="h-2 w-8 rounded-full bg-accent" />
-                    <span className="h-2 w-4 rounded-full bg-line-strong" />
-                    <span className="h-2 w-4 rounded-full bg-surface-2" />
-                    {s.scheme && <span className="ml-auto text-xs text-muted">toujours sombre</span>}
-                  </span>
-                </button>
-              );
-            })}
+          {/* Un seul groupe de boutons radio, découpé en catégories (groupes nommés). */}
+          <div role="radiogroup" aria-labelledby={styleId} className="flex flex-col gap-5">
+            {themeCategories.map((category) => (
+              <div key={category.id} role="group" aria-labelledby={`${styleId}-cat-${category.id}`} className="flex flex-col gap-2">
+                <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                  <h3 id={`${styleId}-cat-${category.id}`} className="text-sm font-semibold text-ink">
+                    {category.label}
+                  </h3>
+                  <p className="text-xs text-muted">{category.description}</p>
+                </div>
+                <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
+                  {themeStyles
+                    .filter((s) => s.category === category.id)
+                    .map((s) => (
+                      <StylePreview key={s.id} style={s} checked={style === s.id} scheme={s.scheme ?? preferredScheme} descriptionId={`${styleId}-${s.id}`} onSelect={() => setStyle(s.id)} />
+                    ))}
+                </div>
+              </div>
+            ))}
           </div>
         </div>
         <div className="flex flex-col gap-1.5">

@@ -123,6 +123,10 @@ describe('styles d’affichage', () => {
     const styles = screen.getByRole('radiogroup', { name: 'Style' });
     const modes = screen.getByRole('radiogroup', { name: 'Mode' });
     expect(within(styles).getByRole('radio', { name: 'Classique' })).toHaveAttribute('aria-checked', 'true');
+    // Les styles sont rangés par catégorie.
+    const tech = within(styles).getByRole('group', { name: 'Informatique et geek' });
+    expect(within(tech).getByRole('radio', { name: 'Geek' })).toBeInTheDocument();
+    expect(within(tech).queryByRole('radio', { name: 'Classique' })).not.toBeInTheDocument();
 
     await userEvent.click(within(styles).getByRole('radio', { name: 'Geek' }));
     expect(within(styles).getByRole('radio', { name: 'Geek' })).toHaveAttribute('aria-checked', 'true');

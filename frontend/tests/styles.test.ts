@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { themeStyles } from '@/hooks/useTheme';
+import { themeCategories, themeStyles } from '@/hooks/useTheme';
 
 // Lecture directe des sources (chemins relatifs à frontend/, d'où Vitest est lancé) :
 // avec `css: false`, Vitest vide les imports CSS, même en `?raw`.
@@ -68,6 +68,13 @@ describe('styles d’affichage (feuille de style)', () => {
       const selector = id === 'classic' ? ":root, [data-style='classic']" : `[data-style='${id}']`;
       expect(blocks.has(selector), id).toBe(true);
     }
+  });
+
+  it('range chaque style dans une catégorie, sans catégorie vide ni style en double', () => {
+    expect(new Set(themeStyles.map((s) => s.id)).size).toBe(themeStyles.length);
+    const categories = themeCategories.map((c) => c.id);
+    for (const s of themeStyles) expect(categories, s.id).toContain(s.category);
+    for (const c of categories) expect(themeStyles.some((s) => s.category === c), c).toBe(true);
   });
 
   it('applique le sombre avant le premier rendu pour les styles toujours sombres', () => {

@@ -127,7 +127,7 @@
 
 /* Les autres styles suivent. Ceux qui n'existent qu'en sombre (Geek, Futuriste,
    Spatial, Cyberpunk, Verre, Synthwave, Pixel, Art déco, Plan d'architecte,
-   Volcan) reçoivent toujours
+   Volcan, BIOS, Terminal ambre, Circuit imprimé) reçoivent toujours
    data-theme='dark' : statuts et séries des graphiques viennent alors du bloc
    sombre ci-dessus. Contrastes vérifiés : au moins 4,5:1 pour les textes, les
    liens et le texte des boutons. */
@@ -1318,6 +1318,539 @@
     radial-gradient(rgba(255, 210, 63, 0.08) 2px, transparent 2.5px) 7px 7px / 14px 14px;
 }
 
+/* Moderne : police Inter, ombres douces en couches, accent indigo et halos
+   colorés en haut de page. Clair ou sombre. */
+[data-style='modern'] {
+  --page: #f6f7fb;
+  --surface: #ffffff;
+  --surface-2: #f1f3f9;
+  --ink: #0f172a;
+  --ink-2: #475569;
+  --muted: #5d6b80;
+  --line: #e4e7f0;
+  --line-strong: #cbd1df;
+  --accent: #5b4ff5;
+  --accent-ink: #4338ca;
+  --accent-soft: #eceafe;
+  --on-accent: #ffffff;
+  --grid: #e9ecf3;
+  --body-font: 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --display-font: var(--body-font);
+  --font-mono: 'JetBrains Mono', ui-monospace, Consolas, monospace;
+  --display-case: none;
+  --display-tracking: -0.01em;
+  --title-tracking: -0.025em;
+  --display-shadow: none;
+  --radius-md: 0.5rem;
+  --radius-lg: 0.625rem;
+  --radius-xl: 0.875rem;
+  --radius-2xl: 1rem;
+  --card-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 4px 16px -6px rgba(15, 23, 42, 0.08);
+  --card-decor: none;
+  --card-clip: none;
+  --accent-glow: 0 4px 14px -4px rgba(91, 79, 245, 0.45);
+  --backdrop:
+    radial-gradient(ellipse 60% 45% at 0% 0%, rgba(91, 79, 245, 0.1), transparent 70%),
+    radial-gradient(ellipse 50% 40% at 100% 0%, rgba(14, 165, 233, 0.08), transparent 70%);
+}
+[data-style='modern'][data-theme='dark'] {
+  --page: #0b0d14;
+  --surface: #12151f;
+  --surface-2: #1a1e2b;
+  --ink: #f1f5f9;
+  --ink-2: #b4bfd0;
+  --muted: #8592a8;
+  --line: #222737;
+  --line-strong: #31384c;
+  --accent: #8b83ff;
+  --accent-ink: #c4bfff;
+  --accent-soft: #1f1c46;
+  --on-accent: #0b0a24;
+  --grid: #1c2030;
+  --card-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.03), 0 8px 24px -12px rgba(0, 0, 0, 0.6);
+  --accent-glow: 0 4px 14px -4px rgba(139, 131, 255, 0.45);
+  --backdrop:
+    radial-gradient(ellipse 60% 45% at 0% 0%, rgba(139, 131, 255, 0.1), transparent 70%),
+    radial-gradient(ellipse 50% 40% at 100% 0%, rgba(14, 165, 233, 0.07), transparent 70%);
+}
+
+/* Cupertino : épuré à la manière d'Apple. Police système (SF sur les appareils
+   Apple, Inter ailleurs), gris clair, bleu système et grands arrondis. */
+[data-style='cupertino'] {
+  --page: #f5f5f7;
+  --surface: #ffffff;
+  --surface-2: #f0f0f2;
+  --ink: #1d1d1f;
+  --ink-2: #424245;
+  --muted: #6e6e73;
+  --line: #e5e5ea;
+  --line-strong: #d2d2d7;
+  --accent: #0071e3;
+  --accent-ink: #0058b0;
+  --accent-soft: #e8f1fc;
+  --on-accent: #ffffff;
+  --grid: #ececf0;
+  --body-font: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Helvetica Neue', 'Segoe UI', sans-serif;
+  --display-font: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Inter', 'Helvetica Neue', 'Segoe UI', sans-serif;
+  --font-mono: ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, monospace;
+  --display-case: none;
+  --display-tracking: -0.01em;
+  --title-tracking: -0.03em;
+  --display-shadow: none;
+  --radius-md: 0.625rem;
+  --radius-lg: 0.75rem;
+  --radius-xl: 1.125rem;
+  --radius-2xl: 1.375rem;
+  --card-shadow: 0 2px 12px rgba(0, 0, 0, 0.06);
+  --card-decor: none;
+  --card-clip: none;
+  --accent-glow: none;
+  --backdrop: none;
+}
+[data-style='cupertino'][data-theme='dark'] {
+  --page: #000000;
+  --surface: #1c1c1e;
+  --surface-2: #2c2c2e;
+  --ink: #f5f5f7;
+  --ink-2: #c7c7cc;
+  --muted: #98989d;
+  --line: #38383a;
+  --line-strong: #48484a;
+  --accent: #4da3ff;
+  --accent-ink: #9ccbff;
+  --accent-soft: #0f2a47;
+  --on-accent: #00172e;
+  --grid: #2c2c2e;
+  --card-shadow: none;
+}
+
+/* Habitacle : écran de voiture électrique à la manière de Tesla. Aplats gris,
+   titres en capitales espacées et route en perspective au bas de la page.
+   Clair « jour » ou sombre « nuit ». */
+[data-style='habitacle'] {
+  --page: #f4f4f4;
+  --surface: #ffffff;
+  --surface-2: #eeeeee;
+  --ink: #171a20;
+  --ink-2: #393c41;
+  --muted: #5c5e62;
+  --line: #e6e6e6;
+  --line-strong: #d0d1d2;
+  --accent: #3e6ae1;
+  --accent-ink: #2d50b3;
+  --accent-soft: #e8eefc;
+  --on-accent: #ffffff;
+  --grid: #ececec;
+  --body-font: 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --display-font: 'Montserrat', var(--body-font);
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --display-case: uppercase;
+  --display-tracking: 0.1em;
+  --title-tracking: 0.14em;
+  --display-shadow: none;
+  --radius-md: 0.375rem;
+  --radius-lg: 0.5rem;
+  --radius-xl: 0.75rem;
+  --radius-2xl: 0.75rem;
+  --card-shadow: none;
+  --card-decor: none;
+  --card-clip: none;
+  --accent-glow: none;
+  /* Deux lignes de voie qui s'écartent depuis l'horizon, et un pointillé central. */
+  --backdrop:
+    linear-gradient(to bottom, var(--page), transparent 70%) center bottom / 100% 360px no-repeat,
+    repeating-linear-gradient(to bottom, var(--page) 0 18px, transparent 18px 36px) center bottom / 4px 360px no-repeat,
+    linear-gradient(rgba(23, 26, 32, 0.1), rgba(23, 26, 32, 0.1)) center bottom / 2px 360px no-repeat,
+    conic-gradient(
+        from 180deg at 50% 0%,
+        transparent 0 29.4deg,
+        rgba(23, 26, 32, 0.09) 29.4deg 30deg,
+        transparent 30deg 330deg,
+        rgba(23, 26, 32, 0.09) 330deg 330.6deg,
+        transparent 330.6deg
+      )
+      center bottom / 100% 360px no-repeat;
+}
+[data-style='habitacle'][data-theme='dark'] {
+  --page: #0a0a0b;
+  --surface: #171a20;
+  --surface-2: #22252c;
+  --ink: #f4f4f4;
+  --ink-2: #c9cacc;
+  --muted: #9a9ca0;
+  --line: #262a31;
+  --line-strong: #393c41;
+  --accent: #6f92ff;
+  --accent-ink: #b3c6ff;
+  --accent-soft: #1c2747;
+  --on-accent: #0a0f24;
+  --grid: #22252c;
+  --backdrop:
+    linear-gradient(to bottom, var(--page), transparent 70%) center bottom / 100% 360px no-repeat,
+    repeating-linear-gradient(to bottom, var(--page) 0 18px, transparent 18px 36px) center bottom / 4px 360px no-repeat,
+    linear-gradient(rgba(255, 255, 255, 0.08), rgba(255, 255, 255, 0.08)) center bottom / 2px 360px no-repeat,
+    conic-gradient(
+        from 180deg at 50% 0%,
+        transparent 0 29.4deg,
+        rgba(255, 255, 255, 0.07) 29.4deg 30deg,
+        transparent 30deg 330deg,
+        rgba(255, 255, 255, 0.07) 330deg 330.6deg,
+        transparent 330.6deg
+      )
+      center bottom / 100% 360px no-repeat;
+}
+
+/* Nordique : bleus glacier, titres arrondis et montagnes au bas de la page.
+   Clair « neige » ou sombre « nuit polaire » (aurore en haut de page). Chaque
+   sommet est fait de deux triangles de même taille, accolés. */
+[data-style='nordic'] {
+  --page: #eceff4;
+  --surface: #f8f9fb;
+  --surface-2: #e5e9f0;
+  --ink: #2e3440;
+  --ink-2: #434c5e;
+  --muted: #4c566a;
+  --line: #d8dee9;
+  --line-strong: #b8c2d3;
+  --accent: #4c6f99;
+  --accent-ink: #3b5a80;
+  --accent-soft: #dde6f1;
+  --on-accent: #ffffff;
+  --grid: #dfe4ec;
+  --body-font: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', sans-serif;
+  --display-font: 'Nunito', var(--body-font);
+  --font-mono: 'JetBrains Mono', ui-monospace, Consolas, monospace;
+  --display-case: none;
+  --display-tracking: normal;
+  --title-tracking: -0.01em;
+  --display-shadow: none;
+  --radius-md: 0.5rem;
+  --radius-lg: 0.625rem;
+  --radius-xl: 0.875rem;
+  --radius-2xl: 1.125rem;
+  --card-shadow: 0 1px 2px rgba(46, 52, 64, 0.06), 0 8px 24px -16px rgba(46, 52, 64, 0.25);
+  --card-decor: linear-gradient(#88c0d0, #5e81ac) left / 3px 100% no-repeat;
+  --card-clip: none;
+  --accent-glow: none;
+  --backdrop:
+    linear-gradient(to top left, rgba(76, 86, 106, 0.12) 50%, transparent 50%) left 28% bottom 0 / 180px 100px no-repeat,
+    linear-gradient(to top right, rgba(76, 86, 106, 0.12) 50%, transparent 50%) left calc(28% + 180px) bottom 0 / 180px 100px no-repeat,
+    linear-gradient(to top left, rgba(76, 86, 106, 0.1) 50%, transparent 50%) right calc(3% + 140px) bottom 0 / 140px 80px no-repeat,
+    linear-gradient(to top right, rgba(76, 86, 106, 0.1) 50%, transparent 50%) right 3% bottom 0 / 140px 80px no-repeat,
+    linear-gradient(to top left, rgba(94, 129, 172, 0.1) 50%, transparent 50%) right calc(14% + 260px) bottom 0 / 260px 150px no-repeat,
+    linear-gradient(to top right, rgba(94, 129, 172, 0.1) 50%, transparent 50%) right 14% bottom 0 / 260px 150px no-repeat,
+    linear-gradient(to bottom, rgba(136, 192, 208, 0.18), transparent 320px);
+}
+[data-style='nordic'][data-theme='dark'] {
+  --page: #242933;
+  --surface: #2e3440;
+  --surface-2: #3b4252;
+  --ink: #eceff4;
+  --ink-2: #d8dee9;
+  --muted: #a3adbf;
+  --line: #3b4252;
+  --line-strong: #4c566a;
+  --accent: #88c0d0;
+  --accent-ink: #b8dbe4;
+  --accent-soft: #34475a;
+  --on-accent: #1f2530;
+  --grid: #3b4252;
+  --card-shadow: 0 8px 24px -16px rgba(0, 0, 0, 0.6);
+  --backdrop:
+    linear-gradient(to top left, rgba(46, 52, 64, 0.9) 50%, transparent 50%) left 28% bottom 0 / 180px 100px no-repeat,
+    linear-gradient(to top right, rgba(46, 52, 64, 0.9) 50%, transparent 50%) left calc(28% + 180px) bottom 0 / 180px 100px no-repeat,
+    linear-gradient(to top left, rgba(46, 52, 64, 0.8) 50%, transparent 50%) right calc(3% + 140px) bottom 0 / 140px 80px no-repeat,
+    linear-gradient(to top right, rgba(46, 52, 64, 0.8) 50%, transparent 50%) right 3% bottom 0 / 140px 80px no-repeat,
+    linear-gradient(to top left, rgba(59, 66, 82, 0.7) 50%, transparent 50%) right calc(14% + 260px) bottom 0 / 260px 150px no-repeat,
+    linear-gradient(to top right, rgba(59, 66, 82, 0.7) 50%, transparent 50%) right 14% bottom 0 / 260px 150px no-repeat,
+    radial-gradient(ellipse 45% 30% at 70% 0%, rgba(163, 190, 140, 0.14), transparent 70%),
+    radial-gradient(ellipse 40% 28% at 30% 0%, rgba(180, 142, 173, 0.12), transparent 70%);
+}
+
+/* Prestige : maison de luxe, capitales fines et très espacées, filet doré en
+   tête de carte. Clair « ivoire et bordeaux » ou sombre « marine et champagne ». */
+[data-style='prestige'] {
+  --page: #f7f3ec;
+  --surface: #fffdf9;
+  --surface-2: #f2ebdf;
+  --ink: #1c1917;
+  --ink-2: #4a423b;
+  --muted: #6d625a;
+  --line: #e9e0d2;
+  --line-strong: #c8b28a;
+  --accent: #7a1f2b;
+  --accent-ink: #5e1520;
+  --accent-soft: #f4e3e1;
+  --on-accent: #fffaf2;
+  --grid: #ece4d6;
+  --body-font: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', sans-serif;
+  --display-font: 'Cormorant Garamond', Garamond, Georgia, serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --display-case: uppercase;
+  --display-tracking: 0.14em;
+  --title-tracking: 0.18em;
+  --display-shadow: none;
+  --radius-md: 2px;
+  --radius-lg: 2px;
+  --radius-xl: 2px;
+  --radius-2xl: 2px;
+  --card-shadow: 0 1px 2px rgba(60, 40, 20, 0.04), 0 16px 40px -28px rgba(60, 40, 20, 0.25);
+  --card-decor: linear-gradient(#b8965a, #b8965a) top center / 56px 2px no-repeat;
+  --card-clip: none;
+  --accent-glow: none;
+  --backdrop: radial-gradient(ellipse 70% 45% at 50% 0%, rgba(184, 150, 90, 0.1), transparent 70%);
+}
+[data-style='prestige'][data-theme='dark'] {
+  --page: #0c1220;
+  --surface: #121a2c;
+  --surface-2: #1a2338;
+  --ink: #f3ecdf;
+  --ink-2: #d3c8b4;
+  --muted: #a69b86;
+  --line: #222c44;
+  --line-strong: #3a4560;
+  --accent: #d8bf8a;
+  --accent-ink: #ecdcb6;
+  --accent-soft: #2a2a30;
+  --on-accent: #111827;
+  --grid: #1c2539;
+  --card-shadow: 0 16px 40px -28px rgba(0, 0, 0, 0.8);
+  --card-decor: linear-gradient(#d8bf8a, #d8bf8a) top center / 56px 2px no-repeat;
+  --backdrop: radial-gradient(ellipse 70% 45% at 50% 0%, rgba(216, 191, 138, 0.08), transparent 70%);
+}
+
+/* Couture : magazine de mode, noir et blanc, titres en Didot (italique pour le
+   titre de page), angles vifs et aucun décor. */
+[data-style='couture'] {
+  --page: #f7f5f2;
+  --surface: #ffffff;
+  --surface-2: #f1eee9;
+  --ink: #0a0a0a;
+  --ink-2: #3a3a3a;
+  --muted: #6a6a6a;
+  --line: #e2ded8;
+  --line-strong: #0a0a0a;
+  --accent: #0a0a0a;
+  --accent-ink: #0a0a0a;
+  --accent-soft: #efe9e1;
+  --on-accent: #ffffff;
+  --grid: #ebe7e1;
+  --body-font: 'Jost', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --display-font: 'Bodoni Moda', 'Didot', 'Bodoni 72', Georgia, serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --display-case: none;
+  --display-tracking: -0.005em;
+  --title-tracking: -0.02em;
+  --display-shadow: none;
+  --radius-md: 0;
+  --radius-lg: 0;
+  --radius-xl: 0;
+  --radius-2xl: 0;
+  --card-shadow: none;
+  --card-decor: none;
+  --card-clip: none;
+  --accent-glow: none;
+  --backdrop: none;
+}
+[data-style='couture'][data-theme='dark'] {
+  --page: #0b0b0b;
+  --surface: #121212;
+  --surface-2: #1c1c1c;
+  --ink: #f5f2ed;
+  --ink-2: #cfcac2;
+  --muted: #9c978f;
+  --line: #2a2a2a;
+  --line-strong: #f5f2ed;
+  --accent: #f5f2ed;
+  --accent-ink: #f5f2ed;
+  --accent-soft: #2a2724;
+  --on-accent: #0b0b0b;
+  --grid: #222222;
+}
+
+/* Éditeur de code : palette de coloration syntaxique (aussi pour les courbes),
+   police à ligatures, onglet actif en tête de carte et titre de page en balise.
+   Sombre par défaut des éditeurs, ou clair. */
+[data-style='code'] {
+  --page: #f3f4f6;
+  --surface: #fafafa;
+  --surface-2: #eeeff2;
+  --ink: #24292f;
+  --ink-2: #4b535d;
+  --muted: #5f6773;
+  --line: #e1e4e8;
+  --line-strong: #c4c9d0;
+  --accent: #0b62c4;
+  --accent-ink: #094c99;
+  --accent-soft: #e3eefb;
+  --on-accent: #ffffff;
+  --series-1: #0b62c4;
+  --series-2: #e36209;
+  --series-3: #22863a;
+  --series-4: #b08800;
+  --series-5: #d73a49;
+  --series-6: #1b7c83;
+  --series-7: #6f42c1;
+  --series-8: #6a737d;
+  --grid: #e6e8eb;
+  --body-font: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', sans-serif;
+  --display-font: 'Fira Code', ui-monospace, Consolas, monospace;
+  --font-mono: 'Fira Code', ui-monospace, Consolas, monospace;
+  --display-case: none;
+  --display-tracking: normal;
+  --title-tracking: -0.01em;
+  --display-shadow: none;
+  --radius-md: 4px;
+  --radius-lg: 6px;
+  --radius-xl: 6px;
+  --radius-2xl: 6px;
+  --card-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
+  --card-decor: linear-gradient(var(--accent), var(--accent)) top left / 96px 2px no-repeat;
+  --card-clip: none;
+  --accent-glow: none;
+  --backdrop: none;
+}
+[data-style='code'][data-theme='dark'] {
+  --page: #1b1e24;
+  --surface: #22262e;
+  --surface-2: #2a2f38;
+  --ink: #d7dae0;
+  --ink-2: #abb2bf;
+  --muted: #8a93a3;
+  --line: #303541;
+  --line-strong: #3e4451;
+  --accent: #61afef;
+  --accent-ink: #9ccdf5;
+  --accent-soft: #1e3347;
+  --on-accent: #0d1a26;
+  --series-1: #61afef;
+  --series-2: #d19a66;
+  --series-3: #98c379;
+  --series-4: #e5c07b;
+  --series-5: #e06c75;
+  --series-6: #56b6c2;
+  --series-7: #c678dd;
+  --series-8: #abb2bf;
+  --grid: #2c313a;
+  --card-shadow: 0 0 0 1px rgba(0, 0, 0, 0.2), 0 8px 24px -14px rgba(0, 0, 0, 0.6);
+}
+
+/* BIOS : écran de configuration d'un vieux PC, bleu franc, chasse fixe en
+   capitales, cadres doubles et ombre portée noire. */
+[data-style='bios'] {
+  --page: #00007a;
+  --surface: #0000aa;
+  --surface-2: #1414c0;
+  --ink: #ffffff;
+  --ink-2: #d8d8d8;
+  --muted: #aaaaaa;
+  --line: #aaaaaa;
+  --line-strong: #ffffff;
+  --accent: #ffff55;
+  --accent-ink: #ffff55;
+  --accent-soft: #2a2ad0;
+  --on-accent: #0000aa;
+  --grid: #1a1ab8;
+  --axis: #aaaaaa;
+  --body-font: 'IBM Plex Mono', ui-monospace, Consolas, monospace;
+  --display-font: var(--body-font);
+  --font-mono: var(--body-font);
+  --display-case: uppercase;
+  --display-tracking: 0.04em;
+  --title-tracking: 0.06em;
+  --display-shadow: none;
+  --radius-md: 0;
+  --radius-lg: 0;
+  --radius-xl: 0;
+  --radius-2xl: 0;
+  --card-shadow: inset 0 0 0 3px var(--surface), inset 0 0 0 4px var(--line), 8px 8px 0 rgba(0, 0, 0, 0.45);
+  --card-decor: none;
+  --card-clip: none;
+  --accent-glow: none;
+  --backdrop: none;
+}
+
+/* Terminal ambre : écran cathodique à phosphore ambre, lignes de balayage,
+   titre de page en police de terminal et curseur plein. */
+[data-style='amber'] {
+  --page: #0d0802;
+  --surface: #140c03;
+  --surface-2: #1f1406;
+  --ink: #ffcc80;
+  --ink-2: #f0b050;
+  --muted: #c88a2e;
+  --line: #33220a;
+  --line-strong: #4d330f;
+  --accent: #ffb000;
+  --accent-ink: #ffd27a;
+  --accent-soft: #2e1f05;
+  --on-accent: #1a0f00;
+  --grid: #261906;
+  --body-font: 'IBM Plex Mono', ui-monospace, Consolas, monospace;
+  --display-font: var(--body-font);
+  --font-mono: var(--body-font);
+  --display-case: none;
+  --display-tracking: normal;
+  --title-tracking: normal;
+  --display-shadow: 0 0 8px rgba(255, 176, 0, 0.55);
+  --radius-md: 0;
+  --radius-lg: 0;
+  --radius-xl: 0;
+  --radius-2xl: 0;
+  --card-shadow: 0 0 22px -8px rgba(255, 176, 0, 0.3);
+  --card-decor: none;
+  --card-clip: none;
+  --accent-glow: 0 0 12px -2px rgba(255, 176, 0, 0.6);
+  --backdrop: radial-gradient(ellipse at 50% 0%, rgba(255, 176, 0, 0.08), transparent 60%);
+  --overlay:
+    repeating-linear-gradient(to bottom, transparent 0 2px, rgba(0, 0, 0, 0.18) 2px 3px),
+    radial-gradient(ellipse at center, transparent 55%, rgba(0, 0, 0, 0.5) 100%);
+}
+
+/* Circuit imprimé : vernis vert, pistes de cuivre et pastilles percées aux
+   coins des cartes. Les pistes du fond se croisent sur des vias. */
+[data-style='circuit'] {
+  --page: #062b1a;
+  --surface: #0a3a24;
+  --surface-2: #0f4a2f;
+  --ink: #e8f5ec;
+  --ink-2: #b9dcc5;
+  --muted: #8fc2a1;
+  --line: #1a5a3a;
+  --line-strong: #2b7a52;
+  --accent: #e8b04a;
+  --accent-ink: #f3d08c;
+  --accent-soft: #2a3a1a;
+  --on-accent: #08261a;
+  --grid: #124a30;
+  --body-font: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', sans-serif;
+  --display-font: 'Oxanium', var(--body-font);
+  --font-mono: 'JetBrains Mono', ui-monospace, Consolas, monospace;
+  --display-case: uppercase;
+  --display-tracking: 0.06em;
+  --title-tracking: 0.08em;
+  --display-shadow: none;
+  --radius-md: 2px;
+  --radius-lg: 3px;
+  --radius-xl: 4px;
+  --radius-2xl: 6px;
+  --card-shadow: 0 0 0 1px rgba(232, 176, 74, 0.12), 0 10px 30px -18px rgba(0, 0, 0, 0.7);
+  --card-decor:
+    radial-gradient(circle, var(--surface) 0 1.5px, #c9963c 2px 3.5px, transparent 4px) top 5px left 5px / 8px 8px no-repeat,
+    radial-gradient(circle, var(--surface) 0 1.5px, #c9963c 2px 3.5px, transparent 4px) top 5px right 5px / 8px 8px no-repeat,
+    radial-gradient(circle, var(--surface) 0 1.5px, #c9963c 2px 3.5px, transparent 4px) bottom 5px left 5px / 8px 8px no-repeat,
+    radial-gradient(circle, var(--surface) 0 1.5px, #c9963c 2px 3.5px, transparent 4px) bottom 5px right 5px / 8px 8px no-repeat;
+  --card-clip: none;
+  --accent-glow: 0 0 12px -3px rgba(232, 176, 74, 0.55);
+  --backdrop:
+    radial-gradient(circle at 54px 38px, rgba(201, 150, 60, 0.3) 0 3px, transparent 3.5px) 0 0 / 190px 140px,
+    radial-gradient(circle at 149px 108px, rgba(201, 150, 60, 0.25) 0 2.5px, transparent 3px) 0 0 / 190px 140px,
+    linear-gradient(rgba(201, 150, 60, 0.1) 2px, transparent 2px) 0 37px / 100% 140px,
+    linear-gradient(90deg, rgba(201, 150, 60, 0.08) 2px, transparent 2px) 53px 0 / 190px 100%,
+    linear-gradient(rgba(201, 150, 60, 0.06) 1px, transparent 1px) 0 108px / 100% 140px,
+    linear-gradient(90deg, rgba(201, 150, 60, 0.05) 1px, transparent 1px) 149px 0 / 190px 100%;
+}
+
 html,
 body,
 #root {
@@ -1499,6 +2032,31 @@ body::after {
   color: transparent;
   text-shadow: none;
   filter: drop-shadow(0 0 10px rgba(255, 106, 43, 0.45));
+}
+[data-style='couture'] h1 {
+  font-style: italic;
+}
+[data-style='couture'] .app-header {
+  border-bottom-color: var(--ink);
+}
+[data-style='code'] h1::before {
+  content: '<';
+  color: var(--muted);
+}
+[data-style='code'] h1::after {
+  content: ' />';
+  color: var(--muted);
+}
+[data-style='amber'] h1 {
+  font-family: 'VT323', var(--font-mono);
+  font-size: 2.25rem;
+  line-height: 1;
+  letter-spacing: 0.02em;
+}
+[data-style='amber'] h1::after {
+  content: '█';
+  margin-left: 0.15em;
+  animation: blink 1.1s steps(1) infinite;
 }
 
 /* Animations discrètes, désactivées si l'utilisateur le demande. */
