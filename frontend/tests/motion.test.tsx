@@ -41,7 +41,7 @@ describe('animations réduites', () => {
 
 describe('suivi des valeurs en direct', () => {
   it("ne rejoue rien au premier affichage, puis donne le sens de chaque variation", () => {
-    const { result, rerender } = renderHook(({ v }: { v: number | null }) => useValueChange(v), { initialProps: { v: 21.5 } });
+    const { result, rerender } = renderHook(({ v }: { v: number | null }) => useValueChange(v), { initialProps: { v: 21.5 as number | null } });
     expect(result.current).toEqual({ key: 0, direction: null });
     rerender({ v: 21.5 });
     expect(result.current.key).toBe(0);

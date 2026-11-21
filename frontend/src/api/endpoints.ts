@@ -93,6 +93,8 @@ export const keys = {
   kinds: ['kinds'] as const,
   history: (kind: string, range: string, ids: string) => ['history', kind, range, ids] as const,
   historyAll: ['history'] as const,
+  /** Mini-courbes des cartes : hors de « history », pas relancées à chaque mesure reçue. */
+  sparklines: (kind: string, ids: string) => ['sparklines', kind, ids] as const,
   extremes: (kind: string) => ['extremes', kind] as const,
   extremesAll: ['extremes'] as const,
   comfort: ['comfort'] as const,

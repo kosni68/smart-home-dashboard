@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 
 /**
  * Animations de l'interface. Elles sont coupées quand le système demande moins de
@@ -67,15 +67,17 @@ export function withViewTransition(update: () => void, className?: string): void
  * Sert à rejouer une animation CSS par un élément remonté (clé React).
  */
 export function useValueChange(value: number | null | undefined): { key: number; direction: 'up' | 'down' | null } {
-  const previous = useRef(value);
-  const [state, setState] = useState<{ key: number; direction: 'up' | 'down' | null }>({ key: 0, direction: null });
-  useEffect(() => {
-    const before = previous.current;
-    previous.current = value;
-    if (before === undefined || before === null || value === undefined || value === null || before === value) return;
-    setState((s) => ({ key: s.key + 1, direction: value > before ? 'up' : 'down' }));
-  }, [value]);
-  return state;
+  const [state, setState] = useState<{ value: number | null | undefined; key: number; direction: 'up' | 'down' | null }>({ value, key: 0, direction: null });
+  // Calculé pendant le rendu (et non dans un effet) : la nouvelle valeur s'affiche
+  // directement dans l'élément remonté, sans rendu intermédiaire sous l'ancienne clé.
+  if (value !== state.value) {
+    const before = state.value;
+    const changed = before !== undefined && before !== null && value !== undefined && value !== null;
+    const next = { value, key: changed ? state.key + 1 : state.key, direction: changed ? (value > before ? 'up' : 'down') : state.direction } as const;
+    setState(next);
+    return { key: next.key, direction: next.direction };
+  }
+  return { key: state.key, direction: state.direction };
 }
 
 /**

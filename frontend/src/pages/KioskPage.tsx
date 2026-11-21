@@ -22,7 +22,10 @@ import { useWakeLock } from '@/hooks/useWakeLock';
 import { cn } from '@/lib/cn';
 import { formatNumber, formatTemperature, formatTime, freshnessOf } from '@/lib/format';
 import { describeWeather } from '@/lib/weather';
-import type { Extremes, Overview, SensorView, SettingsResponse } from '@/types/api';
+import { Sparkline } from '@/features/sensors/Sparkline';
+import { useSparklines, withLatest, type SparkPoint } from '@/features/sensors/sparklines';
+import { LiveFlash, LiveValue } from '@/components/LiveValue';
+import type { ComfortSettings, Extremes, Overview, SensorView, SettingsResponse } from '@/types/api';
 
 /** Durée d'affichage après un toucher pendant la veille de nuit. */
 const WAKE_MS = 60_000;
@@ -176,23 +179,49 @@ function WeatherNow({ data, unit }: { data: Overview; unit: 'celsius' | 'fahrenh
   );
 }
 
-function RoomTile({ sensor, unit, now, extremes }: { sensor: SensorView; unit: 'celsius' | 'fahrenheit'; now: number; extremes?: Extremes }) {
+function RoomTile({
+  sensor,
+  unit,
+  now,
+  extremes,
+  history,
+  comfort,
+}: {
+  sensor: SensorView;
+  unit: 'celsius' | 'fahrenheit';
+  now: number;
+  extremes?: Extremes;
+  history?: SparkPoint[];
+  comfort?: ComfortSettings;
+}) {
   const t = sensor.readings.find((r) => r.kind === 'temperature');
   const h = sensor.readings.find((r) => r.kind === 'humidity');
   const freshness = freshnessOf(sensor.last_update, t?.ts_source, now, sensor.stale_after_seconds, sensor.offline_after_seconds);
   const stale = freshness !== 'fresh';
+  const spark = t ? withLatest(history, { ts: t.ts, value: t.value }) : [];
   return (
-    <Card className={cn('flex flex-col gap-1 p-4', stale && 'opacity-60')}>
+    <Card className={cn('relative flex flex-col gap-1 p-4', stale && 'opacity-60')}>
+      <LiveFlash value={t?.value} />
       <span className="truncate text-base font-medium text-ink-2">{sensor.room_name ?? sensor.name}</span>
       <div className="flex items-end gap-4">
-        <span className="text-5xl font-semibold tracking-tight text-ink tabular">{t ? formatTemperature(t.value, unit) : '—'}</span>
+        <span className="text-5xl font-semibold tracking-tight text-ink tabular">
+          <LiveValue value={t?.value}>{t ? formatTemperature(t.value, unit) : '—'}</LiveValue>
+        </span>
         {h && (
           <span className="mb-1.5 inline-flex items-center gap-1 text-xl text-ink-2 tabular">
             <Droplets className="size-5" aria-hidden />
-            {formatNumber(h.value, 0)} %
+            <LiveValue value={h.value}>{formatNumber(h.value, 0)} %</LiveValue>
           </span>
         )}
       </div>
+      {spark.length >= 2 && (
+        <Sparkline
+          points={spark}
+          band={comfort ? { min: comfort.temperature_min, max: comfort.temperature_max } : undefined}
+          label={`${sensor.room_name ?? sensor.name} : températures des dernières 24 h`}
+          className="my-1 h-10"
+        />
+      )}
       <div className="flex flex-wrap gap-x-4 text-sm text-ink-2">
         {extremes && extremes.count > 1 && (
           <>
@@ -241,6 +270,7 @@ function KioskBoard({
   });
   const babyphone = useBabyphoneSettings();
   const rooms = data.sensors.filter((s) => s.enabled);
+  const sparklines = useSparklines('temperature', rooms.filter((s) => s.readings.some((r) => r.kind === 'temperature')).map((s) => s.device_id));
   const camera = data.cameras.find((c) => c.id === cameraId && c.enabled);
 
   const widgets = {
@@ -249,7 +279,15 @@ function KioskBoard({
       rooms.length > 0 ? (
         <section aria-label="Températures" className="grid grid-cols-1 content-start gap-3 @md:grid-cols-2 @4xl:grid-cols-3 @7xl:grid-cols-4 @[100rem]:grid-cols-5 @[120rem]:grid-cols-6">
           {rooms.map((s) => (
-            <RoomTile key={s.device_id} sensor={s} unit={unit} now={now} extremes={extremes.data?.items.find((e) => e.device_id === s.device_id)} />
+            <RoomTile
+              key={s.device_id}
+              sensor={s}
+              unit={unit}
+              now={now}
+              extremes={extremes.data?.items.find((e) => e.device_id === s.device_id)}
+              history={sparklines.get(s.device_id)}
+              comfort={settings?.comfort}
+            />
           ))}
         </section>
       ) : null,

@@ -3,6 +3,7 @@ import { BellRing, Blinds, CloudSun, Cpu, Flower2, ListChecks, Map as MapIcon, M
 import type { ReactNode } from 'react';
 import { Link } from 'react-router';
 import { api, keys } from '@/api/endpoints';
+import { LiveFlash, LiveValue } from '@/components/LiveValue';
 import { EmptyState, NotConfigured } from '@/components/states';
 import { StatusBadge, TimeAgo, cameraStatus, mqttStatus, sensorHealthStatus, severityStatus } from '@/components/status';
 import { Card, CardBody, CardHeader } from '@/components/ui/card';
@@ -17,6 +18,7 @@ import { GateRow } from '@/features/devices/GateControls';
 import { SwitchRow } from '@/features/devices/SwitchControls';
 import { PlanCanvas, usePlanData } from '@/features/plan/FloorPlan';
 import { SensorCard } from '@/features/sensors/SensorCard';
+import { useSparklines } from '@/features/sensors/sparklines';
 import { useAuth } from '@/hooks/useAuth';
 import { useNow } from '@/hooks/useNow';
 import { cn } from '@/lib/cn';
@@ -56,6 +58,9 @@ export function useOverviewWidgets({ data, unit, showHumidity, previews, outdoor
   const cameras = data.cameras.filter((c) => c.enabled).slice(0, previews);
   const babyphoneSettings = useBabyphoneSettings();
   const babyphone = useBabyphone(babyphoneSettings.enabled);
+  const settings = useQuery({ queryKey: keys.settings, queryFn: api.settings, staleTime: 60_000 });
+  const comfort = settings.data?.comfort;
+  const sparklines = useSparklines('temperature', data.sensors.filter((s) => s.readings.some((r) => r.kind === 'temperature')).map((s) => s.device_id));
 
   return {
     babyphone: babyphoneSettings.settings?.enabled ? (
@@ -71,6 +76,7 @@ export function useOverviewWidgets({ data, unit, showHumidity, previews, outdoor
         icon={<Thermometer className="size-4" aria-hidden />}
         label="Extérieur (capteur)"
         value={outdoorTemp ? formatTemperature(outdoorTemp.value, unit) : '—'}
+        live={outdoorTemp?.value}
         hint={outdoor ? (outdoorTemp ? <TimeAgo iso={outdoorTemp.ts} /> : 'aucune mesure reçue') : 'capteur extérieur non défini'}
       />
     ),
@@ -97,6 +103,7 @@ export function useOverviewWidgets({ data, unit, showHumidity, previews, outdoor
         icon={<Cpu className="size-4" aria-hidden />}
         label="Capteurs à jour"
         value={`${available} / ${data.sensors.length}`}
+        live={available}
         hint={
           <span className="inline-flex items-center gap-1.5">
             MQTT <StatusBadge def={mqttStatus(data.mqtt.state)} />
@@ -109,6 +116,7 @@ export function useOverviewWidgets({ data, unit, showHumidity, previews, outdoor
         icon={<BellRing className="size-4" aria-hidden />}
         label="Alertes actives"
         value={String(data.active_alert_count)}
+        live={data.active_alert_count}
         hint={data.active_alert_count === 0 ? 'aucune alerte' : <Link to="/alerts" className="text-accent hover:underline">voir les alertes</Link>}
       />
     ),
@@ -135,6 +143,8 @@ export function useOverviewWidgets({ data, unit, showHumidity, previews, outdoor
                 showHumidity={showHumidity}
                 compact
                 extremes={extremes.data?.items.find((e) => e.device_id === s.device_id)}
+                history={sparklines.get(s.device_id)}
+                comfort={comfort}
               />
             ))}
           </div>
@@ -426,14 +436,18 @@ function OverviewPlan({ plan }: { plan: FloorPlan }) {
   );
 }
 
-function StatTile({ icon, label, value, hint }: { icon: ReactNode; label: string; value: string; hint?: ReactNode }) {
+/** `live` : valeur numérique suivie en direct (animation à chaque changement). */
+function StatTile({ icon, label, value, hint, live }: { icon: ReactNode; label: string; value: string; hint?: ReactNode; live?: number | null }) {
   return (
-    <Card className="flex flex-col gap-1 p-4">
+    <Card className="relative flex flex-col gap-1 p-4">
+      <LiveFlash value={live} />
       <span className="flex items-center gap-1.5 text-xs font-medium text-ink-2">
         {icon}
         {label}
       </span>
-      <span className="text-2xl font-semibold tracking-tight text-ink sm:text-3xl">{value}</span>
+      <span className="text-2xl font-semibold tracking-tight text-ink sm:text-3xl">
+        <LiveValue value={live}>{value}</LiveValue>
+      </span>
       {hint && <span className="text-xs text-muted">{hint}</span>}
     </Card>
   );
