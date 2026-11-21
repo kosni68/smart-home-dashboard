@@ -94,6 +94,10 @@ describe('styles d’affichage (feuille de style)', () => {
     for (const token of ['--ink', '--ink-2', '--muted', '--accent']) {
       expect(contrast(over(parseColor(v[token]!), surface), surface), `${token} sur --surface`).toBeGreaterThanOrEqual(4.5);
     }
+    // Titre et sous-titre de chaque page sont posés sur le fond de page, hors des cartes.
+    for (const token of ['--ink', '--ink-2', '--muted']) {
+      expect(contrast(over(parseColor(v[token]!), page), page), `${token} sur --page`).toBeGreaterThanOrEqual(4.5);
+    }
     expect(contrast(parseColor(v['--on-accent']!), accent), '--on-accent sur --accent').toBeGreaterThanOrEqual(4.5);
     const soft = over(parseColor(v['--accent-soft']!), surface);
     expect(contrast(parseColor(v['--accent-ink']!), soft), '--accent-ink sur --accent-soft').toBeGreaterThanOrEqual(4.5);
