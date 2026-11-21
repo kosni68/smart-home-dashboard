@@ -42,8 +42,12 @@ export type ThemeStyle =
   | 'comic';
 const STYLE_KEY = 'shd-style';
 
-/** Animations de l'interface sur cet appareil (« réduites » : comme prefers-reduced-motion). */
-export type MotionPreference = 'full' | 'reduced';
+/**
+ * Animations de l'interface sur cet appareil : selon le système (prefers-reduced-motion,
+ * soit « Afficher les animations dans Windows » ou « Réduire les animations » du téléphone),
+ * toujours (même si le système les réduit) ou réduites.
+ */
+export type MotionPreference = 'system' | 'full' | 'reduced';
 const MOTION_KEY = 'shd-motion';
 
 export type ThemeCategory = 'essentials' | 'elegance' | 'tech' | 'retro' | 'nature' | 'playful';
@@ -107,7 +111,8 @@ function readStyle(): ThemeStyle {
 }
 
 function readMotion(): MotionPreference {
-  return readPref(MOTION_KEY) === 'reduced' ? 'reduced' : 'full';
+  const v = readPref(MOTION_KEY);
+  return v === 'full' || v === 'reduced' ? v : 'system';
 }
 
 function systemDark(): boolean {

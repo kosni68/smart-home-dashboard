@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button';
 import { readPref, writePref } from '@/features/personalization/devicePrefs';
 import { cn } from '@/lib/cn';
 import { celsiusToFahrenheit, formatNumber, kindLabel } from '@/lib/format';
+import { useFirstReveal } from '@/lib/motion';
 import type { HistoryResponse } from '@/types/api';
 import {
   coversExtent,
@@ -430,6 +431,8 @@ export function HistoryChart({ kind, range, series, temperatureUnit = 'celsius',
   const showRange = rangeChoice ?? visible.length === 1;
   const domain: TimeWindow | null = view ?? extent;
   const shown = view ? sliceWindow(rows, view) : rows;
+  // Courbes tracées de gauche à droite au premier affichage seulement (ni zoom ni rechargement).
+  const reveal = useFirstReveal(rows.length > 0);
   const inView = domain ? shown.filter((r) => r.ts >= domain[0] && r.ts <= domain[1]) : shown;
   const band = comfort ? { min: round2(convert(comfort.min)), max: round2(convert(comfort.max)) } : undefined;
   const values: number[] = [];
@@ -687,6 +690,7 @@ export function HistoryChart({ kind, range, series, temperatureUnit = 'celsius',
             className={cn(
               'h-72 w-full touch-pan-y rounded-md select-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent',
               gestures.panning ? 'cursor-grabbing' : 'cursor-crosshair',
+              reveal && 'chart-reveal',
             )}
           >
             <ResponsiveContainer width="100%" height="100%">

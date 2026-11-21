@@ -116,7 +116,7 @@ function WeatherContent({ snapshot, unit, stale }: { snapshot: WeatherSnapshot; 
         <Card>
           <CardHeader title="Température — 24 prochaines heures" />
           <CardBody>
-            <div className="h-56" role="img" aria-label="Prévision de température horaire">
+            <div className="chart-reveal h-56" role="img" aria-label="Prévision de température horaire">
               <ResponsiveContainer width="100%" height="100%">
                 <LineChart data={hourly} margin={{ top: 8, right: 12, bottom: 0, left: 0 }}>
                   <CartesianGrid stroke={theme.grid} vertical={false} />
@@ -132,7 +132,7 @@ function WeatherContent({ snapshot, unit, stale }: { snapshot: WeatherSnapshot; 
         <Card>
           <CardHeader title="Probabilité de précipitations — 24 h" />
           <CardBody>
-            <div className="h-56" role="img" aria-label="Probabilité de précipitations horaire">
+            <div className="chart-reveal h-56" role="img" aria-label="Probabilité de précipitations horaire">
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={hourly} margin={{ top: 8, right: 12, bottom: 0, left: 0 }}>
                   <CartesianGrid stroke={theme.grid} vertical={false} />

@@ -6,13 +6,24 @@ import { useTheme } from '@/hooks/useTheme';
 import { motionReduced, useFirstReveal, useValueChange } from '@/lib/motion';
 import { renderWithProviders } from './utils';
 
+const next = { system: 'reduced', reduced: 'full', full: 'system' } as const;
+
 function MotionToggle() {
   const { motion, setMotion } = useTheme();
   return (
-    <button type="button" onClick={() => setMotion(motion === 'full' ? 'reduced' : 'full')}>
+    <button type="button" onClick={() => setMotion(next[motion])}>
       Animations : {motion}
     </button>
   );
+}
+
+/** Système qui demande moins d'animations (Windows : « Afficher les animations » décoché). */
+function systemReduces(reduce: boolean) {
+  const original = window.matchMedia;
+  window.matchMedia = ((query: string) => ({ ...original(query), matches: reduce && query.includes('reduce') })) as typeof window.matchMedia;
+  return () => {
+    window.matchMedia = original;
+  };
 }
 
 afterEach(() => {
@@ -20,15 +31,25 @@ afterEach(() => {
   delete document.documentElement.dataset.motion;
 });
 
-describe('animations réduites', () => {
-  it("coupe les animations de l'appareil et enregistre le choix", async () => {
-    renderWithProviders(<MotionToggle />);
-    expect(document.documentElement.dataset.motion).toBe('full');
+describe('choix des animations', () => {
+  it("suit le système par défaut, puis coupe ou force les animations de l'appareil", async () => {
+    const restore = systemReduces(true);
+    try {
+      renderWithProviders(<MotionToggle />);
+      expect(document.documentElement.dataset.motion).toBe('system');
+      expect(motionReduced()).toBe(true);
+      await userEvent.click(screen.getByRole('button', { name: 'Animations : system' }));
+      expect(document.documentElement.dataset.motion).toBe('reduced');
+      expect(localStorage.getItem('shd-motion')).toBe('reduced');
+      expect(motionReduced()).toBe(true);
+      // « Toujours » : animations malgré le réglage du système.
+      await userEvent.click(screen.getByRole('button', { name: 'Animations : reduced' }));
+      expect(document.documentElement.dataset.motion).toBe('full');
+      expect(motionReduced()).toBe(false);
+    } finally {
+      restore();
+    }
     expect(motionReduced()).toBe(false);
-    await userEvent.click(screen.getByRole('button', { name: 'Animations : full' }));
-    expect(document.documentElement.dataset.motion).toBe('reduced');
-    expect(localStorage.getItem('shd-motion')).toBe('reduced');
-    expect(motionReduced()).toBe(true);
   });
 
   it('relit le choix enregistré au démarrage', () => {

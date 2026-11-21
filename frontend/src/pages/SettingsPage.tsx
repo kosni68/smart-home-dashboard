@@ -29,6 +29,7 @@ import { themeCategories, themeStyles, useTheme } from '@/hooks/useTheme';
 import { useToast } from '@/hooks/useToast';
 import { cn } from '@/lib/cn';
 import { kindLabel } from '@/lib/format';
+import { useSystemReducedMotion } from '@/lib/motion';
 import type { EnergyRole, GeoResult, MetricRef, PushProvider, PushSettings, PushStatus, Severity, TariffMode, WebPushSettings } from '@/types/api';
 
 const adminTabs = [
@@ -195,6 +196,7 @@ function ThemeCard() {
   const styleId = useId();
   const modeId = useId();
   const motionId = useId();
+  const systemReducesMotion = useSystemReducedMotion();
   const current = themeStyles.find((s) => s.id === style);
   return (
     <Card>
@@ -260,7 +262,8 @@ function ThemeCard() {
           <div role="radiogroup" aria-labelledby={motionId} className="flex flex-wrap gap-2">
             {(
               [
-                ['full', 'Complètes'],
+                ['system', 'Selon le système'],
+                ['full', 'Toujours'],
                 ['reduced', 'Réduites'],
               ] as const
             ).map(([value, label]) => (
@@ -270,9 +273,13 @@ function ThemeCard() {
             ))}
           </div>
           <p className="text-xs text-muted">
-            « Réduites » coupe les mouvements (valeurs qui défilent, icônes météo, ciel du kiosque, transitions) sur cet appareil, comme le réglage
-            « Réduire les animations » du système, qui est toujours respecté. Utile sur une tablette ancienne.
+            Valeurs qui défilent, icônes météo, ciel du kiosque, équipements animés et transitions. « Selon le système » suit « Afficher les animations
+            dans Windows » ou « Réduire les animations » du téléphone : si elles y sont coupées, rien ne bouge ici non plus. « Toujours » anime
+            malgré ce réglage ; « Réduites » coupe tout (tablette ancienne).
           </p>
+          {motion === 'system' && systemReducesMotion && (
+            <p className="text-xs text-ink">Le système de cet appareil demande moins d'animations : choisissez « Toujours » pour les voir.</p>
+          )}
         </div>
       </CardBody>
     </Card>

@@ -2086,14 +2086,15 @@ body::after {
   animation: pulse-dot 1.6s ease-in-out infinite;
 }
 
-/* Mouvements réduits : réglage du système (prefers-reduced-motion) ou de l'appareil
-   (data-motion, Configuration › Thème › Animations). Toute animation et toute
-   transition s'arrêtent : les changements d'affichage deviennent instantanés.
-   Les animations pilotées en JavaScript suivent les mêmes conditions (lib/motion.ts). */
+/* Mouvements réduits : réglage de l'appareil (data-motion, Configuration › Thème ›
+   Animations) ; « system » suit prefers-reduced-motion (sous Windows : « Afficher les
+   animations dans Windows »), « full » anime malgré lui, « reduced » coupe tout. Toute
+   animation et toute transition s'arrêtent : les changements deviennent instantanés.
+   Les animations pilotées en JavaScript suivent les mêmes règles (lib/motion.ts). */
 @media (prefers-reduced-motion: reduce) {
-  *,
-  ::before,
-  ::after {
+  :root:not([data-motion='full']) *,
+  :root:not([data-motion='full']) ::before,
+  :root:not([data-motion='full']) ::after {
     animation: none !important;
     transition: none !important;
   }
@@ -2197,9 +2198,9 @@ body::after {
   animation: page-in 260ms cubic-bezier(0.2, 0.8, 0.2, 1) 60ms both;
 }
 @media (prefers-reduced-motion: reduce) {
-  ::view-transition-group(*),
-  ::view-transition-old(*),
-  ::view-transition-new(*) {
+  :root:not([data-motion='full'])::view-transition-group(*),
+  :root:not([data-motion='full'])::view-transition-old(*),
+  :root:not([data-motion='full'])::view-transition-new(*) {
     animation: none !important;
   }
 }
@@ -2238,6 +2239,22 @@ body::after {
   animation: live-flash 1.4s ease-out forwards;
 }
 
+/* Graphiques (.chart-reveal) : à leur apparition, les courbes et surfaces se tracent de
+   gauche à droite et les barres montent ; axes et grille restent immobiles. */
+.chart-reveal :is(.recharts-line, .recharts-area) {
+  animation: reveal-x 1s cubic-bezier(0.3, 0.7, 0.2, 1) both;
+}
+.chart-reveal .recharts-bar-rectangle {
+  transform-box: fill-box;
+  transform-origin: bottom;
+  animation: bar-grow 700ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+@keyframes bar-grow {
+  from {
+    transform: scaleY(0);
+  }
+}
+
 /* Mini-courbe : dévoilée de gauche à droite à l'affichage, point pulsé sur la dernière valeur. */
 @keyframes reveal-x {
   from {
@@ -2263,9 +2280,18 @@ body::after {
       0 0 0 9px color-mix(in oklab, var(--accent) 0%, transparent);
   }
 }
+@keyframes spark-dot-in {
+  from {
+    opacity: 0;
+    transform: scale(0.3);
+  }
+}
 .spark-dot {
   box-shadow: 0 0 0 2px var(--surface);
-  animation: spark-ping 2.4s ease-out 900ms infinite;
+  /* Le point apparaît quand le tracé l'atteint, puis pulse. */
+  animation:
+    spark-dot-in 250ms ease-out 750ms both,
+    spark-ping 2.4s ease-out 1s infinite;
 }
 
 /* Icônes météo (components/WeatherIcon.tsx), animées seulement avec .wx-animated.
@@ -2512,13 +2538,19 @@ body::after {
   transform: skewX(-10deg);
   mask-image: linear-gradient(to bottom, black 20%, transparent 90%);
 }
+/* Gouttes : traînées fines (ellipses de 1 px sur 12 environ) réparties sur un motif de 90 px de haut. */
 .sky-rain {
+  --drop: color-mix(in oklab, var(--accent) 70%, var(--ink-2));
   top: -90px;
   bottom: 0;
-  background-image: linear-gradient(to bottom, transparent 0 40px, color-mix(in oklab, var(--accent) 35%, transparent) 40px 62px, transparent 62px);
+  background-image:
+    radial-gradient(1px 12px at 8px 18px, var(--drop), transparent),
+    radial-gradient(1px 10px at 31px 52px, var(--drop), transparent),
+    radial-gradient(1px 14px at 19px 78px, var(--drop), transparent),
+    radial-gradient(1px 9px at 42px 34px, var(--drop), transparent);
   background-size: 48px 90px;
   animation: sky-fall-90 0.55s linear infinite;
-  opacity: 0.55;
+  opacity: 0.6;
 }
 .sky-drizzle {
   opacity: 0.3;
@@ -2529,20 +2561,29 @@ body::after {
     transform: translateY(90px);
   }
 }
+/* Flocons : blancs sur un fond sombre, gris perle sur un fond clair. */
 .sky-snow {
+  --flake: color-mix(in oklab, #ffffff 62%, var(--ink-2));
   top: -140px;
   bottom: 0;
   background:
-    radial-gradient(2px 2px at 20px 30px, rgba(255, 255, 255, 0.85), transparent),
-    radial-gradient(2.5px 2.5px at 90px 100px, rgba(255, 255, 255, 0.7), transparent);
+    radial-gradient(2.5px 2.5px at 20px 30px, var(--flake), transparent),
+    radial-gradient(3.5px 3.5px at 97px 104px, var(--flake), transparent),
+    radial-gradient(2px 2px at 63px 71px, var(--flake), transparent),
+    radial-gradient(3px 3px at 122px 12px, var(--flake), transparent);
   background-size: 140px 140px;
   mask-image: linear-gradient(to bottom, black 30%, transparent 95%);
   animation: sky-fall-140 7s linear infinite;
 }
+/* Second plan : motif d'une autre taille (le premier ne se répète pas avec lui), plus lent et plus pâle. */
 .sky-snow-far {
-  background-size: 140px 140px;
-  background-position: 60px 50px;
-  opacity: 0.5;
+  top: -140px;
+  background:
+    radial-gradient(1.5px 1.5px at 41px 57px, var(--flake), transparent),
+    radial-gradient(2px 2px at 9px 118px, var(--flake), transparent),
+    radial-gradient(1.5px 1.5px at 88px 15px, var(--flake), transparent);
+  background-size: 110px 140px;
+  opacity: 0.6;
   animation-duration: 12s;
 }
 @keyframes sky-fall-140 {

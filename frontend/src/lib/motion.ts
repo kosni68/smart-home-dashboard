@@ -1,10 +1,10 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 
 /**
- * Animations de l'interface. Elles sont coupées quand le système demande moins de
- * mouvements (prefers-reduced-motion) ou quand l'appareil a choisi « Animations
- * réduites » (attribut data-motion de <html>, posé par useTheme et theme-init.js).
- * Les animations CSS suivent les mêmes deux conditions (styles/index.css).
+ * Animations de l'interface, selon le choix de l'appareil (attribut data-motion de
+ * <html>, posé par useTheme et theme-init.js) : « system » suit prefers-reduced-motion
+ * (sous Windows, « Afficher les animations dans Windows »), « full » anime toujours,
+ * « reduced » coupe tout. Les animations CSS suivent les mêmes règles (styles/index.css).
  */
 
 const QUERY = '(prefers-reduced-motion: reduce)';
@@ -15,7 +15,9 @@ function systemReduced(): boolean {
 
 /** Mouvements à éviter maintenant (système ou réglage de l'appareil). */
 export function motionReduced(): boolean {
-  if (typeof document !== 'undefined' && document.documentElement.dataset.motion === 'reduced') return true;
+  const choice = typeof document !== 'undefined' ? document.documentElement.dataset.motion : undefined;
+  if (choice === 'reduced') return true;
+  if (choice === 'full') return false;
   return systemReduced();
 }
 
@@ -38,6 +40,11 @@ function subscribe(listener: () => void): () => void {
 
 export function useReducedMotion(): boolean {
   return useSyncExternalStore(subscribe, motionReduced, () => false);
+}
+
+/** Le système demande moins d'animations (indépendamment du choix de l'appareil). */
+export function useSystemReducedMotion(): boolean {
+  return useSyncExternalStore(subscribe, systemReduced, () => false);
 }
 
 /**
