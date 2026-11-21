@@ -21,6 +21,7 @@ import type { DisplayDevice } from '@/types/api';
 export const devicePrefKeys = [
   'shd-theme',
   'shd-style',
+  'shd-motion',
   'shd-overview-layout',
   'shd-kiosk-layout',
   'shd-kiosk',

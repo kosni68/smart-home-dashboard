@@ -2085,12 +2085,121 @@ body::after {
 .animate-pulse-dot {
   animation: pulse-dot 1.6s ease-in-out infinite;
 }
+
+/* Mouvements réduits : réglage du système (prefers-reduced-motion) ou de l'appareil
+   (data-motion, Configuration › Thème › Animations). Toute animation et toute
+   transition s'arrêtent : les changements d'affichage deviennent instantanés.
+   Les animations pilotées en JavaScript suivent les mêmes conditions (lib/motion.ts). */
 @media (prefers-reduced-motion: reduce) {
-  .animate-fade-in,
-  .animate-pulse-dot,
-  .animate-spin,
-  .animate-pulse,
-  h1::after {
+  *,
+  ::before,
+  ::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+:root[data-motion='reduced'] *,
+:root[data-motion='reduced'] ::before,
+:root[data-motion='reduced'] ::after {
+  animation: none !important;
+  transition: none !important;
+}
+:root[data-motion='reduced']::view-transition-group(*),
+:root[data-motion='reduced']::view-transition-old(*),
+:root[data-motion='reduced']::view-transition-new(*) {
+  animation: none !important;
+}
+
+/* Fenêtres : fondu du voile ; sur téléphone, la fenêtre monte du bas, ailleurs elle
+   apparaît en fondu zoomé. La fermeture est animée aussi (Radix attend sa fin). Seul
+   « transform » est animé : la position (utilitaires translate) n'est pas touchée. */
+@keyframes overlay-in {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes overlay-out {
+  to {
+    opacity: 0;
+  }
+}
+@keyframes sheet-in {
+  from {
+    transform: translateY(100%);
+  }
+}
+@keyframes sheet-out {
+  to {
+    transform: translateY(100%);
+  }
+}
+@keyframes pop-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+}
+@keyframes pop-out {
+  to {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+}
+.dialog-overlay[data-state='open'] {
+  animation: overlay-in 180ms ease-out;
+}
+.dialog-overlay[data-state='closed'] {
+  animation: overlay-out 160ms ease-in forwards;
+}
+.dialog-sheet[data-state='open'] {
+  animation: sheet-in 300ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+.dialog-sheet[data-state='closed'] {
+  animation: sheet-out 200ms ease-in forwards;
+}
+.dialog-pop[data-state='open'] {
+  animation: pop-in 200ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+.dialog-pop[data-state='closed'] {
+  animation: pop-out 140ms ease-in forwards;
+}
+@media (min-width: 40rem) {
+  .dialog-sheet[data-state='open'] {
+    animation: pop-in 220ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .dialog-sheet[data-state='closed'] {
+    animation: pop-out 150ms ease-in forwards;
+  }
+}
+
+/* Changement de page (liens de navigation, API View Transitions) : l'ancienne page
+   s'efface, la nouvelle monte légèrement en fondu ; en-tête et menu ne bougent pas.
+   Nommée pendant la transition seulement : un nom permanent ferait de <main> une
+   racine de fond, et le flou des cartes du style Verre ne verrait plus l'aurore. */
+:root:active-view-transition .page-main {
+  view-transition-name: page;
+}
+@keyframes page-out {
+  to {
+    opacity: 0;
+  }
+}
+@keyframes page-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+}
+::view-transition-old(page) {
+  animation: page-out 120ms ease-in both;
+}
+::view-transition-new(page) {
+  animation: page-in 260ms cubic-bezier(0.2, 0.8, 0.2, 1) 60ms both;
+}
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
     animation: none !important;
   }
 }

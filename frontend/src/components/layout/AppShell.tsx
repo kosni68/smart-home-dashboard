@@ -36,6 +36,7 @@ import { useAuth } from '@/hooks/useAuth';
 import { useRealtime } from '@/hooks/useRealtime';
 import { useTheme, type ThemePreference } from '@/hooks/useTheme';
 import { cn } from '@/lib/cn';
+import { useReducedMotion } from '@/lib/motion';
 
 export interface NavItem {
   to: string;
@@ -67,6 +68,7 @@ export const navItems: NavItem[] = [
 ];
 
 function NavLinks({ onNavigate, alertCount, items }: { onNavigate?: () => void; alertCount: number; items: NavItem[] }) {
+  const reducedMotion = useReducedMotion();
   return (
     <nav aria-label="Navigation principale" className="flex flex-col gap-0.5">
       {items.map(({ to, label, icon: Icon }) => (
@@ -74,6 +76,8 @@ function NavLinks({ onNavigate, alertCount, items }: { onNavigate?: () => void; 
           key={to}
           to={to}
           end={to === '/'}
+          // Fondu entre les pages (API View Transitions, styles/index.css) ; ignoré par les navigateurs qui ne la gèrent pas.
+          viewTransition={!reducedMotion}
           onClick={onNavigate}
           className={({ isActive }) =>
             cn(
@@ -221,7 +225,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           </div>
         )}
         {/* Pas de largeur maximale : les grands écrans affichent davantage de colonnes plutôt que des marges. */}
-        <main className="w-full flex-1 px-4 py-5 sm:px-6 sm:py-6">{children}</main>
+        <main className="page-main w-full flex-1 px-4 py-5 sm:px-6 sm:py-6">{children}</main>
       </div>
     </div>
   );

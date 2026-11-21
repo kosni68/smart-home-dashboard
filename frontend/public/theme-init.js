@@ -11,6 +11,8 @@
       darkOnly.indexOf(style) !== -1 || pref === 'dark' || (pref === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
     document.documentElement.dataset.theme = dark ? 'dark' : 'light';
     document.documentElement.dataset.style = style;
+    // Animations réduites sur cet appareil (Configuration › Thème), en plus de prefers-reduced-motion.
+    document.documentElement.dataset.motion = localStorage.getItem('shd-motion') === 'reduced' ? 'reduced' : 'full';
   } catch (e) {
     document.documentElement.dataset.theme = 'light';
   }

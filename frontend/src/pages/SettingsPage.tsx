@@ -191,9 +191,10 @@ function StylePreview({
 }
 
 function ThemeCard() {
-  const { preference, setPreference, preferredScheme, style, setStyle, lockedScheme } = useTheme();
+  const { preference, setPreference, preferredScheme, style, setStyle, lockedScheme, motion, setMotion } = useTheme();
   const styleId = useId();
   const modeId = useId();
+  const motionId = useId();
   const current = themeStyles.find((s) => s.id === style);
   return (
     <Card>
@@ -251,6 +252,27 @@ function ThemeCard() {
           {lockedScheme && (
             <p className="text-xs text-muted">Le style {current?.label} s'affiche toujours en sombre ; ce mode s'appliquera aux autres styles.</p>
           )}
+        </div>
+        <div className="flex flex-col gap-1.5">
+          <span id={motionId} className="text-sm font-medium text-ink">
+            Animations
+          </span>
+          <div role="radiogroup" aria-labelledby={motionId} className="flex flex-wrap gap-2">
+            {(
+              [
+                ['full', 'Complètes'],
+                ['reduced', 'Réduites'],
+              ] as const
+            ).map(([value, label]) => (
+              <Button key={value} role="radio" aria-checked={motion === value} variant={motion === value ? 'primary' : 'secondary'} onClick={() => setMotion(value)}>
+                {label}
+              </Button>
+            ))}
+          </div>
+          <p className="text-xs text-muted">
+            « Réduites » coupe les mouvements (valeurs qui défilent, icônes météo, ciel du kiosque, transitions) sur cet appareil, comme le réglage
+            « Réduire les animations » du système, qui est toujours respecté. Utile sur une tablette ancienne.
+          </p>
         </div>
       </CardBody>
     </Card>

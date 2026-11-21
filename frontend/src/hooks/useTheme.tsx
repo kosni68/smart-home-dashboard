@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { onDevicePrefsApplied, readPref, writePref } from '@/features/personalization/devicePrefs';
+import { notifyMotionChange } from '@/lib/motion';
 
 export type ThemePreference = 'system' | 'light' | 'dark';
 const STORAGE_KEY = 'shd-theme';
@@ -40,6 +41,10 @@ export type ThemeStyle =
   | 'candy'
   | 'comic';
 const STYLE_KEY = 'shd-style';
+
+/** Animations de l'interface sur cet appareil (« réduites » : comme prefers-reduced-motion). */
+export type MotionPreference = 'full' | 'reduced';
+const MOTION_KEY = 'shd-motion';
 
 export type ThemeCategory = 'essentials' | 'elegance' | 'tech' | 'retro' | 'nature' | 'playful';
 
@@ -101,6 +106,10 @@ function readStyle(): ThemeStyle {
   return themeStyles.find((s) => s.id === v)?.id ?? 'classic';
 }
 
+function readMotion(): MotionPreference {
+  return readPref(MOTION_KEY) === 'reduced' ? 'reduced' : 'full';
+}
+
 function systemDark(): boolean {
   return typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(prefers-color-scheme: dark)').matches;
 }
@@ -115,6 +124,8 @@ interface ThemeContextValue {
   lockedScheme: 'dark' | null;
   /** Mode issu de la préférence seule, appliqué aux styles qui n'imposent rien. */
   preferredScheme: 'light' | 'dark';
+  motion: MotionPreference;
+  setMotion: (m: MotionPreference) => void;
 }
 
 const ThemeContext = createContext<ThemeContextValue | null>(null);
@@ -123,6 +134,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   const [preference, setPref] = useState<ThemePreference>(readPreference);
   const [style, setStyleState] = useState<ThemeStyle>(readStyle);
   const [osDark, setOsDark] = useState<boolean>(systemDark);
+  const [motion, setMotionState] = useState<MotionPreference>(readMotion);
 
   useEffect(() => {
     if (typeof window.matchMedia !== 'function') return;
@@ -138,6 +150,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       onDevicePrefsApplied(() => {
         setPref(readPreference());
         setStyleState(readStyle());
+        setMotionState(readMotion());
       }),
     [],
   );
@@ -151,6 +164,11 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     document.documentElement.dataset.style = style;
   }, [resolved, style]);
 
+  useEffect(() => {
+    document.documentElement.dataset.motion = motion;
+    notifyMotionChange();
+  }, [motion]);
+
   const setPreference = useCallback((p: ThemePreference) => {
     setPref(p);
     writePref(STORAGE_KEY, p);
@@ -161,9 +179,14 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     writePref(STYLE_KEY, s);
   }, []);
 
+  const setMotion = useCallback((m: MotionPreference) => {
+    setMotionState(m);
+    writePref(MOTION_KEY, m);
+  }, []);
+
   const value = useMemo(
-    () => ({ preference, resolved, setPreference, style, setStyle, lockedScheme, preferredScheme }),
-    [preference, resolved, setPreference, style, setStyle, lockedScheme, preferredScheme],
+    () => ({ preference, resolved, setPreference, style, setStyle, lockedScheme, preferredScheme, motion, setMotion }),
+    [preference, resolved, setPreference, style, setStyle, lockedScheme, preferredScheme, motion, setMotion],
   );
   return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;
 }
