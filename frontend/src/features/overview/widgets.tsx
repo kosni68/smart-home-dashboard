@@ -4,6 +4,7 @@ import type { ReactNode } from 'react';
 import { Link } from 'react-router';
 import { api, keys } from '@/api/endpoints';
 import { LiveFlash, LiveValue } from '@/components/LiveValue';
+import { WeatherIcon } from '@/components/WeatherIcon';
 import { EmptyState, NotConfigured } from '@/components/states';
 import { StatusBadge, TimeAgo, cameraStatus, mqttStatus, sensorHealthStatus, severityStatus } from '@/components/status';
 import { Card, CardBody, CardHeader } from '@/components/ui/card';
@@ -465,11 +466,11 @@ function Row({ label, value }: { label: string; value: ReactNode }) {
 function WeatherMini({ data, unit }: { data: Overview; unit: 'celsius' | 'fahrenheit' }) {
   const snap = data.weather.snapshot!;
   const c = snap.data.current;
-  const { label, icon: Icon } = describeWeather(c.weather_code, c.is_day ?? true);
+  const { label } = describeWeather(c.weather_code, c.is_day ?? true);
   return (
     <div className="flex flex-col gap-2 text-sm">
       <div className="flex items-center gap-3">
-        <Icon className="size-10 text-ink-2" aria-hidden />
+        <WeatherIcon code={c.weather_code} isDay={c.is_day ?? true} className="size-12 text-ink-2" />
         <div>
           <p className="text-2xl font-semibold text-ink">{formatTemperature(c.temperature, unit)}</p>
           <p className="text-ink-2">{label}</p>

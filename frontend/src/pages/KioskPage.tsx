@@ -25,6 +25,7 @@ import { describeWeather } from '@/lib/weather';
 import { Sparkline } from '@/features/sensors/Sparkline';
 import { useSparklines, withLatest, type SparkPoint } from '@/features/sensors/sparklines';
 import { LiveFlash, LiveValue } from '@/components/LiveValue';
+import { WeatherIcon } from '@/components/WeatherIcon';
 import type { ComfortSettings, Extremes, Overview, SensorView, SettingsResponse } from '@/types/api';
 
 /** Durée d'affichage après un toucher pendant la veille de nuit. */
@@ -169,11 +170,13 @@ function KioskIcon({ label, onClick, children }: { label: string; onClick: () =>
 function WeatherNow({ data, unit }: { data: Overview; unit: 'celsius' | 'fahrenheit' }) {
   const c = data.weather.snapshot?.data.current;
   if (!c || c.temperature === null) return null;
-  const { label, icon: Icon } = describeWeather(c.weather_code, c.is_day ?? true);
+  const { label } = describeWeather(c.weather_code, c.is_day ?? true);
   return (
     <div className="flex items-center gap-2 text-ink-2">
-      <Icon className="size-8" aria-hidden />
-      <span className="text-3xl font-medium text-ink tabular">{formatTemperature(c.temperature, unit)}</span>
+      <WeatherIcon code={c.weather_code} isDay={c.is_day ?? true} className="size-11" />
+      <span className="text-3xl font-medium text-ink tabular">
+        <LiveValue value={c.temperature}>{formatTemperature(c.temperature, unit)}</LiveValue>
+      </span>
       <span className="text-base">{label}</span>
     </div>
   );
