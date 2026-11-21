@@ -127,10 +127,10 @@ export function SensorCard({
       </div>
 
       {primary ? (
-        <div className={cn('flex items-center gap-3', dimmed && 'opacity-60')}>
+        <div className={cn('flex flex-wrap items-center gap-x-3 gap-y-2', dimmed && 'opacity-60')}>
           <p
             className={cn(
-              'inline-flex items-center gap-2 font-semibold tracking-tight',
+              'inline-flex items-center gap-2 font-semibold tracking-tight whitespace-nowrap',
               smokeAlarm ? 'text-critical' : 'text-ink',
               primary.kind === 'smoke' ? 'text-2xl' : compact ? 'text-3xl' : 'text-4xl',
             )}
