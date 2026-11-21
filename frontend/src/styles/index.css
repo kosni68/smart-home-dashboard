@@ -2404,6 +2404,180 @@ body::after {
   animation-direction: reverse;
 }
 
+/* Ciel du kiosque (features/kiosk/KioskSky.tsx). Teintes mêlées au fond du style
+   (contraste des textes conservé), fondus de deux minutes entre les moments du jour.
+   Pluie et neige : motifs déplacés par transform (composités, légers pour une tablette). */
+.sky-layer {
+  transition: opacity 120s linear;
+}
+.sky-day {
+  background: linear-gradient(
+    to bottom,
+    color-mix(in oklab, #4f9dff 30%, var(--page)),
+    color-mix(in oklab, #a8d4ff 14%, var(--page)) 45%,
+    var(--page) 85%
+  );
+}
+.sky-dawn {
+  background: linear-gradient(
+    to bottom,
+    color-mix(in oklab, #6b6fd8 24%, var(--page)),
+    color-mix(in oklab, #ff9a76 24%, var(--page)) 38%,
+    color-mix(in oklab, #ffd39a 14%, var(--page)) 60%,
+    var(--page) 88%
+  );
+}
+.sky-dusk {
+  background: linear-gradient(
+    to bottom,
+    color-mix(in oklab, #3a2f7a 32%, var(--page)),
+    color-mix(in oklab, #d4587a 24%, var(--page)) 40%,
+    color-mix(in oklab, #ff9f5a 14%, var(--page)) 62%,
+    var(--page) 88%
+  );
+}
+.sky-night {
+  background: linear-gradient(to bottom, color-mix(in oklab, #0a1640 42%, var(--page)), color-mix(in oklab, #1b2a6b 16%, var(--page)) 50%, var(--page) 88%);
+}
+/* Étoiles : l'opacité du calque suit le moment du jour (en ligne), deux semis scintillent en alternance. */
+.sky-stars {
+  mask-image: linear-gradient(to bottom, black, transparent 70%);
+  transition: opacity 120s linear;
+}
+.sky-stars::before,
+.sky-stars::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+}
+.sky-stars::before {
+  background:
+    radial-gradient(1.2px 1.2px at 30px 40px, rgba(255, 255, 255, 0.85), transparent) 0 0 / 190px 170px,
+    radial-gradient(1px 1px at 120px 90px, rgba(255, 255, 255, 0.6), transparent) 0 0 / 230px 210px;
+  animation: sky-twinkle 6s ease-in-out infinite alternate;
+}
+.sky-stars::after {
+  background:
+    radial-gradient(1.5px 1.5px at 70px 140px, rgba(215, 225, 255, 0.8), transparent) 0 0 / 310px 260px,
+    radial-gradient(1px 1px at 200px 30px, rgba(255, 255, 255, 0.7), transparent) 0 0 / 270px 240px;
+  animation: sky-twinkle 6s ease-in-out -3s infinite alternate;
+}
+@keyframes sky-twinkle {
+  to {
+    opacity: 0.35;
+  }
+}
+.sky-body {
+  border-radius: 50%;
+  translate: -50% -50%;
+  transition:
+    left 60s linear,
+    top 60s linear,
+    opacity 60s linear;
+}
+.sky-sun {
+  width: 26vmin;
+  height: 26vmin;
+  background: radial-gradient(
+    circle,
+    color-mix(in oklab, #ffd36b 60%, transparent) 0 16%,
+    color-mix(in oklab, #ffcf6b 22%, transparent) 30%,
+    transparent 68%
+  );
+  animation: sky-breathe 8s ease-in-out infinite;
+}
+.sky-moon {
+  width: 16vmin;
+  height: 16vmin;
+  background: radial-gradient(
+    circle,
+    color-mix(in oklab, #eef1ff 55%, transparent) 0 18%,
+    color-mix(in oklab, #c9d3ff 14%, transparent) 34%,
+    transparent 66%
+  );
+}
+@keyframes sky-breathe {
+  50% {
+    transform: scale(1.06);
+  }
+}
+.sky-overcast {
+  background: linear-gradient(to bottom, color-mix(in oklab, #8a93a3 34%, var(--page)), transparent 80%);
+  opacity: 0.85;
+}
+.sky-fog {
+  background: linear-gradient(to bottom, color-mix(in oklab, #b9bec7 30%, var(--page)), color-mix(in oklab, #b9bec7 18%, var(--page)) 60%, transparent);
+}
+.sky-rain-wrap {
+  transform: skewX(-10deg);
+  mask-image: linear-gradient(to bottom, black 20%, transparent 90%);
+}
+.sky-rain {
+  top: -90px;
+  bottom: 0;
+  background-image: linear-gradient(to bottom, transparent 0 40px, color-mix(in oklab, var(--accent) 35%, transparent) 40px 62px, transparent 62px);
+  background-size: 48px 90px;
+  animation: sky-fall-90 0.55s linear infinite;
+  opacity: 0.55;
+}
+.sky-drizzle {
+  opacity: 0.3;
+  animation-duration: 0.9s;
+}
+@keyframes sky-fall-90 {
+  to {
+    transform: translateY(90px);
+  }
+}
+.sky-snow {
+  top: -140px;
+  bottom: 0;
+  background:
+    radial-gradient(2px 2px at 20px 30px, rgba(255, 255, 255, 0.85), transparent),
+    radial-gradient(2.5px 2.5px at 90px 100px, rgba(255, 255, 255, 0.7), transparent);
+  background-size: 140px 140px;
+  mask-image: linear-gradient(to bottom, black 30%, transparent 95%);
+  animation: sky-fall-140 7s linear infinite;
+}
+.sky-snow-far {
+  background-size: 140px 140px;
+  background-position: 60px 50px;
+  opacity: 0.5;
+  animation-duration: 12s;
+}
+@keyframes sky-fall-140 {
+  to {
+    transform: translateY(140px);
+  }
+}
+.sky-lightning {
+  background: rgba(255, 255, 255, 0.16);
+  opacity: 0;
+  animation: sky-flash 11s linear infinite;
+}
+@keyframes sky-flash {
+  0%,
+  93%,
+  95.5%,
+  100% {
+    opacity: 0;
+  }
+  94% {
+    opacity: 1;
+  }
+  96.5% {
+    opacity: 0.6;
+  }
+}
+
+/* Veille du kiosque : l'horloge glisse lentement vers sa nouvelle place chaque minute. */
+.sleep-clock {
+  transition:
+    left 20s ease-in-out,
+    top 20s ease-in-out,
+    translate 20s ease-in-out;
+}
+
 /* Jauges circulaires : l'arc suit la valeur en douceur. */
 .ring-gauge-arc {
   transition: stroke-dashoffset 800ms cubic-bezier(0.2, 0.8, 0.2, 1), stroke 400ms;

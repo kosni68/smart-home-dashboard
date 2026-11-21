@@ -12,7 +12,9 @@ import { Switch } from '@/components/ui/switch';
 import { CameraPlayer } from '@/features/cameras/CameraPlayer';
 import { VentilationAdvice } from '@/features/comfort/VentilationAdvice';
 import { HouseModeSelector } from '@/features/house/HouseMode';
-import { isWithin, loadKioskPrefs, saveKioskPrefs, type KioskPrefs } from '@/features/kiosk/kiosk';
+import { burnInPosition, isWithin, loadKioskPrefs, saveKioskPrefs, type KioskPrefs } from '@/features/kiosk/kiosk';
+import { KioskSky } from '@/features/kiosk/KioskSky';
+import { setHomePosition } from '@/lib/sun';
 import { OverviewGrid } from '@/features/overview/OverviewGrid';
 import { defaultKioskLayout, isDefaultLayout, loadKioskLayout, saveKioskLayout, type OverviewLayout } from '@/features/overview/layout';
 import { useOverviewWidgets } from '@/features/overview/widgets';
@@ -60,6 +62,9 @@ export function KioskPage() {
   // Pas de veille pendant la personnalisation de la disposition.
   const sleeping = prefs.nightEnabled && isWithin(date, prefs.nightStart, prefs.nightEnd) && now > wakeUntil && !arranging;
   useWakeLock(prefs.keepAwake);
+  // Position de la maison pour les heures du soleil (ciel) : réglages de la météo, à défaut lieu des prévisions.
+  const position = settings.data?.weather?.latitude != null ? settings.data.weather : overview.data?.weather.snapshot?.location;
+  useEffect(() => setHomePosition(position?.latitude, position?.longitude), [position?.latitude, position?.longitude]);
 
   const update = (next: KioskPrefs) => {
     setPrefs(next);
@@ -72,25 +77,34 @@ export function KioskPage() {
   };
 
   if (sleeping) {
+    // L'horloge change de place chaque minute (glissement lent) : rien ne reste figé sur l'écran toute la nuit.
+    const spot = burnInPosition(now);
     return (
       <button
         type="button"
-        className="flex min-h-dvh w-full cursor-pointer flex-col items-center justify-center gap-3 bg-black text-neutral-500"
+        className="relative min-h-dvh w-full cursor-pointer overflow-hidden bg-black text-neutral-500"
         onClick={() => setWakeUntil(Date.now() + WAKE_MS)}
         aria-label="Veille de nuit : toucher pour afficher le tableau de bord"
       >
-        <span className="text-7xl font-light tabular">{date.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}</span>
-        {(overview.data?.active_alert_count ?? 0) > 0 && (
-          <span className="inline-flex items-center gap-2 text-lg text-red-400">
-            <BellRing className="size-5" aria-hidden /> {overview.data!.active_alert_count} alerte(s) active(s)
-          </span>
-        )}
+        <span
+          className="sleep-clock absolute flex flex-col items-center gap-3"
+          data-testid="sleep-clock"
+          style={{ left: `${spot.x}%`, top: `${spot.y}%`, translate: `-${spot.x}% -${spot.y}%` }}
+        >
+          <span className="text-7xl font-light tabular">{date.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}</span>
+          {(overview.data?.active_alert_count ?? 0) > 0 && (
+            <span className="inline-flex items-center gap-2 text-lg text-red-400">
+              <BellRing className="size-5" aria-hidden /> {overview.data!.active_alert_count} alerte(s) active(s)
+            </span>
+          )}
+        </span>
       </button>
     );
   }
 
   return (
-    <div className="min-h-dvh px-4 py-4 sm:px-6">
+    <div className="relative isolate min-h-dvh px-4 py-4 sm:px-6">
+      {prefs.sky && <KioskSky now={now} weatherCode={overview.data?.weather.snapshot?.data.current.weather_code} />}
       <header className="mb-4 flex flex-wrap items-center gap-x-6 gap-y-2">
         <div className="flex items-baseline gap-4">
           <span className="text-5xl font-semibold tracking-tight text-ink tabular sm:text-6xl">
@@ -364,6 +378,12 @@ function KioskSettings({
             <Field label="Fin">{(p) => <Input {...p} type="time" value={prefs.nightEnd} onChange={(e) => e.target.value && onChange({ ...prefs, nightEnd: e.target.value })} />}</Field>
           </div>
         )}
+        <Switch
+          checked={prefs.sky}
+          onCheckedChange={(sky) => onChange({ ...prefs, sky })}
+          label="Ciel animé en fond"
+          description="Couleurs du ciel selon l'heure du soleil (aube, jour, crépuscule, nuit) ; pluie, neige ou orage selon la météo."
+        />
         <Switch
           checked={prefs.keepAwake}
           onCheckedChange={(keepAwake) => onChange({ ...prefs, keepAwake })}
