@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { ArrowDown, ArrowUp, Fence, Footprints, History, Power, Square, Warehouse, type LucideIcon } from 'lucide-react';
-import { useState } from 'react';
+import { useState, type CSSProperties } from 'react';
 import { errorMessage } from '@/api/client';
 import { api, keys } from '@/api/endpoints';
 import { StatusBadge, TimeAgo, commandStatus } from '@/components/status';
@@ -68,6 +68,53 @@ export function gateCommands(g: GateView): GateCommand[] {
 export function needsConfirmation(cmd: GateCommand, state: PhysicalState | null | undefined): boolean {
   if (cmd === 'open' || cmd === 'pedestrian') return true;
   return cmd === 'pulse' && state !== 'open' && state !== 'opening' && state !== 'closing';
+}
+
+/**
+ * Ouverture illustrée (0 : fermé, 1 : ouvert) ; en mouvement ou arrêté en cours de
+ * course, la position réelle est inconnue : l'illustration se place à mi-course.
+ */
+export function gateOpenFraction(state: PhysicalState | null | undefined): number | null {
+  if (state === 'closed') return 0;
+  if (state === 'open') return 1;
+  if (state === 'opening' || state === 'closing' || state === 'stopped') return 0.5;
+  return null;
+}
+
+/**
+ * Porte de garage (tablier à panneaux qui remonte) ou portail (deux vantaux qui
+ * pivotent), animés selon l'état rapporté ; en mouvement, les panneaux défilent ou
+ * les vantaux oscillent dans le sens de la course. Décoratif : l'état est aussi écrit.
+ */
+export function GateVisual({ gate }: { gate: Pick<GateView, 'kind' | 'state'> }) {
+  const s = gate.state?.state;
+  const open = gateOpenFraction(s);
+  const travel = s === 'opening' ? 'gate-opening' : s === 'closing' ? 'gate-closing' : null;
+  if (gate.kind === 'garage_door') {
+    return (
+      <div aria-hidden data-open={open ?? 'inconnu'} className={cn('gate-visual garage-visual relative h-14 w-16 shrink-0', open === null && 'opacity-60')}>
+        <span className="absolute inset-x-0 top-0 h-3 [clip-path:polygon(50%_0,100%_100%,0_100%)] bg-line-strong" />
+        <span className="absolute inset-x-1 top-3 bottom-0 overflow-hidden rounded-t-sm border-2 border-b-0 border-line-strong bg-surface">
+          <span
+            className={cn('garage-door absolute inset-x-0 top-0', travel)}
+            style={{ height: open === null ? '100%' : `${Math.max(8, (1 - open) * 100)}%` }}
+          />
+          {open === null && <span className="absolute inset-0 grid place-items-center text-sm font-semibold text-muted">?</span>}
+        </span>
+      </div>
+    );
+  }
+  const angle = open === null ? 0 : open * 68;
+  return (
+    <div aria-hidden data-open={open ?? 'inconnu'} className={cn('gate-visual relative flex h-14 w-20 shrink-0 items-end [perspective:140px]', open === null && 'opacity-60')}>
+      <span className="absolute bottom-0 left-0 h-12 w-1.5 rounded-sm bg-line-strong" />
+      <span className="absolute right-0 bottom-0 h-12 w-1.5 rounded-sm bg-line-strong" />
+      <span className="absolute inset-x-1.5 bottom-1 flex h-9">
+        <span className={cn('gate-leaf gate-leaf-left h-full w-1/2', travel)} style={{ '--leaf': `${angle}deg` } as CSSProperties} />
+        <span className={cn('gate-leaf gate-leaf-right h-full w-1/2', travel)} style={{ '--leaf': `${-angle}deg` } as CSSProperties} />
+      </span>
+    </div>
+  );
 }
 
 /** Raison pour laquelle les commandes sont indisponibles (ou `null`). */
@@ -145,12 +192,10 @@ export function GatePanel({ gate, commandsEnabled }: { gate: GateView; commandsE
   const { isAdmin } = useAuth();
   const [historyOpen, setHistoryOpen] = useState(false);
   const reason = gateDisabledReason(gate, isAdmin, commandsEnabled);
-  const Icon = gateKindIcons[gate.kind];
-  const s = gate.state?.state;
   return (
     <div className="flex flex-col gap-3">
       <div className="flex items-center gap-3 rounded-lg bg-surface-2 p-3 text-sm">
-        <Icon className={cn('size-8', s === 'open' || s === 'stopped' ? 'text-warning' : s === 'opening' || s === 'closing' ? 'text-accent' : 'text-muted')} aria-hidden />
+        <GateVisual gate={gate} />
         <div className="flex flex-col">
           <span className="font-medium text-ink">{gateStateLabel(gate)}</span>
           <span className="text-xs text-muted">

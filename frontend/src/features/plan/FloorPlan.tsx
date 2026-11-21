@@ -3,6 +3,7 @@ import { Blinds, Gauge, ImagePlus, Power, Thermometer, Video, X, type LucideIcon
 import { useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react';
 import { errorMessage } from '@/api/client';
 import { api, keys } from '@/api/endpoints';
+import { LiveValue } from '@/components/LiveValue';
 import { cameraStatus } from '@/components/status';
 import { Dialog } from '@/components/ui/dialog';
 import { CameraPlayer } from '@/features/cameras/CameraPlayer';
@@ -59,6 +60,10 @@ export interface MarkerInfo {
   tone: Tone;
   icon: LucideIcon;
   stale: boolean;
+  /** Animation du repère : halo (prise allumée), onde (détection caméra), pulsation (ouvrant en mouvement). */
+  effect?: 'glow' | 'ping' | 'moving';
+  /** Valeur numérique suivie en direct (la valeur affichée glisse quand elle change). */
+  live?: number;
   /** Élément interactif (caméra : lecteur, prise : bascule, volet, porte de garage ou portail : commandes). */
   camera?: CameraView;
   sw?: SwitchView;
@@ -81,6 +86,7 @@ export function describeItem(item: PlanItem, data: PlanData): MarkerInfo | null 
       tone: unreachable ? 'alert' : a?.person || a?.motion ? 'hot' : 'neutral',
       icon: Video,
       stale: !camera.enabled,
+      effect: !unreachable && (a?.person || a?.motion) ? 'ping' : undefined,
       camera,
     };
   }
@@ -96,6 +102,7 @@ export function describeItem(item: PlanItem, data: PlanData): MarkerInfo | null 
       tone: 'neutral',
       icon: Blinds,
       stale: !state,
+      effect: state?.state === 'opening' || state?.state === 'closing' ? 'moving' : undefined,
       shutter: s,
     };
   }
@@ -108,6 +115,7 @@ export function describeItem(item: PlanItem, data: PlanData): MarkerInfo | null 
       tone: state === 'open' || state === 'stopped' ? 'hot' : state === 'closed' ? 'ok' : 'neutral',
       icon: gateKindIcons[device.kind],
       stale: !state,
+      effect: state === 'opening' || state === 'closing' ? 'moving' : undefined,
       gate: g,
     };
   }
@@ -123,6 +131,7 @@ export function describeItem(item: PlanItem, data: PlanData): MarkerInfo | null 
       tone: on ? 'on' : 'neutral',
       icon: Power,
       stale: on === undefined || on === null,
+      effect: on ? 'glow' : undefined,
       sw,
     };
   }
@@ -132,7 +141,7 @@ export function describeItem(item: PlanItem, data: PlanData): MarkerInfo | null 
   if (t) {
     const c = data.comfort;
     const tone: Tone = !c ? 'neutral' : t.value < c.temperature_min ? 'cold' : t.value > c.temperature_max ? 'hot' : 'ok';
-    return { name: device.name, value: formatTemperature(t.value, data.unit), detail: h ? `${formatNumber(h.value, 0)} %` : undefined, tone, icon: Thermometer, stale };
+    return { name: device.name, value: formatTemperature(t.value, data.unit), detail: h ? `${formatNumber(h.value, 0)} %` : undefined, tone, icon: Thermometer, stale, live: t.value };
   }
   const first = sensor?.readings[0];
   return {
@@ -159,7 +168,9 @@ function MarkerBody({ info }: { info: MarkerInfo }) {
   return (
     <>
       <Icon className="size-3.5 shrink-0" aria-hidden />
-      <span className="font-semibold tabular">{info.value}</span>
+      <span className="font-semibold tabular">
+        <LiveValue value={info.live}>{info.value}</LiveValue>
+      </span>
       {info.detail && <span className="text-[0.7rem] opacity-80 tabular">{info.detail}</span>}
     </>
   );
@@ -251,6 +262,7 @@ export function PlanCanvas({
           'absolute flex -translate-x-1/2 -translate-y-1/2 items-center gap-1 rounded-full border-2 px-2 py-0.5 text-xs shadow-md whitespace-nowrap',
           info ? toneClasses[info.tone] : 'border-critical bg-surface text-critical',
           info?.stale && 'opacity-60',
+          !editing && info?.effect && `marker-${info.effect}`,
         );
         const name = info?.name ?? 'Élément supprimé';
         if (editing) {
