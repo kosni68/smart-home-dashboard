@@ -25,7 +25,7 @@ chrono-tz = "0.10"
 dns-lookup = "4"
 futures-util = { version = "0.3", default-features = false, features = ["std", "sink"] }
 hkdf = "0.12"
-hmac = "0.12"
+hmac = "0.13"
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
 ipnet = "2"
 md-5 = "0.10"
