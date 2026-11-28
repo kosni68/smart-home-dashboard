@@ -5,7 +5,7 @@ Tableau de bord domotique centralisé, auto-hébergé sur le réseau local : vid
 - **Backend** : Rust (Tokio, Axum 0.8, SQLx/PostgreSQL, rumqttc)
 - **Frontend** : React 19 + TypeScript strict, Vite, Tailwind CSS 4, Radix UI, Recharts, TanStack Query
 - **Passerelle vidéo** : MediaMTX (WebRTC faible latence, HLS en secours, FFmpeg uniquement si un transcodage est demandé)
-- **Déploiement** : Docker Compose (5 services, plus Caddy pour le HTTPS optionnel), caméras **externes** ; broker MQTT existant du réseau local, intégré (Mosquitto) ou les deux reliés, au choix dans l'interface
+- **Déploiement** : Docker Compose (6 services dont la sauvegarde automatique, plus Caddy pour le HTTPS optionnel), caméras **externes** ; broker MQTT existant du réseau local, intégré (Mosquitto) ou les deux reliés, au choix dans l'interface
 
 ---
 
@@ -106,6 +106,7 @@ Aucune donnée fictive n'est affichée en fonctionnement normal (pas de mode dé
 - **PostgreSQL** est sur un réseau Docker `internal` sans accès extérieur. Les données sont dans le volume `postgres-data`.
 - **MediaMTX** reçoit les flux RTSP et les sert en WebRTC/HLS. Les chemins des caméras sont créés par le backend : aucune URL ni identifiant de caméra n'est écrit dans un fichier.
 - **Mosquitto** est le broker MQTT intégré, piloté par le backend : arrêté si le tableau de bord utilise le broker existant, sinon broker des modules, éventuellement relié au broker existant (voir [Broker externe, interne ou mixte](#broker-externe-interne-ou-mixte)).
+- **backup** sauvegarde chaque jour la base et copie les vidéos des favoris dans `BACKUP_DIR` (voir [Sauvegarde automatique](#sauvegarde-automatique)).
 
 Flux d'une mesure : message MQTT → file bornée → décodage et validation → état courant → file de persistance (lots, reprise) → événement interne → WebSocket → mise à jour de l'interface sans rechargement.
 
@@ -130,7 +131,7 @@ cd smart-home-dashboard
 cp .env.example .env
 # Éditez .env : mots de passe, APP_SECRET_KEY, MQTT_PASSWORD, WEBRTC_PUBLIC_HOST...
 docker compose up -d --build
-docker compose ps        # les 5 services doivent être « healthy »
+docker compose ps        # les 6 services doivent être « healthy »
 ```
 
 Ouvrez ensuite `http://<adresse-IP-de-la-machine>:8080` et connectez-vous avec `ADMIN_USERNAME` / `ADMIN_INITIAL_PASSWORD`. **Changez ce mot de passe** (Configuration › Mon compte).
@@ -168,6 +169,11 @@ Le fichier `.env` n'est **jamais versionné** (`.gitignore`). Modèle : [`.env.e
 | `HTTP_PORT` | Port HTTP publié sur l'hôte | `8080` |
 | `HTTP_BIND` | Interface d'écoute (`127.0.0.1` pour un accès local uniquement) | `0.0.0.0` |
 | `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD` | Base de données | — |
+| `BACKUP_ENABLED`, `BACKUP_TIME` | Sauvegarde automatique de la base, chaque jour à cette heure (`TZ`) ; `false` la désactive | `true`, `03:30` |
+| `BACKUP_KEEP` | Sauvegardes de la base conservées (`0` = toutes), et jours de conservation d'une vidéo retirée des favoris | `14` |
+| `BACKUP_VIDEOS` | Copie des vidéos des favoris avec les sauvegardes | `true` |
+| `BACKUP_DIR` | Dossier des sauvegardes sur l'hôte (de préférence un autre disque ou un partage réseau) | `./backups` |
+| `BACKUP_USER` | Linux : propriétaire des fichiers de sauvegarde (`id -u`:`id -g`) | `0:0` (root) |
 | `APP_SECRET_KEY` | Clé de chiffrement des secrets stockés en base (≥ 32 caractères, `openssl rand -hex 32`) | **obligatoire** |
 | `ADMIN_USERNAME`, `ADMIN_INITIAL_PASSWORD` | Premier compte administrateur, créé si aucun compte n'existe (≥ 12 caractères) | `admin` / — |
 | `ALLOWED_NETWORKS` | Réseaux autorisés pour les caméras et le broker (anti-SSRF) | `192.168.1.0/24` |
@@ -477,6 +483,26 @@ Points de santé : `GET /health` (processus vivant) et `GET /ready` (base de don
 
 ## Sauvegarde, restauration, mise à jour
 
+### Sauvegarde automatique
+
+Le service `backup`, lancé avec les autres par `docker compose up -d`, fait tout seul :
+
+- **la base**, chaque jour à `BACKUP_TIME` (`03:30` par défaut, heure de `TZ`), dans `BACKUP_DIR` (`./backups` par défaut), au même format et avec la même rotation que les scripts ci-dessous. Si la machine était éteinte ou Docker arrêté à l'heure prévue, la sauvegarde manquée est faite dès que le service tourne de nouveau (il vérifie toutes les 5 minutes). Une sauvegarde faite à la main dans le même dossier compte aussi ;
+- **les vidéos des favoris**, copiées dans `BACKUP_DIR/videos` dans les 5 minutes qui suivent leur mise en favori. Une vidéo retirée des favoris passe dans `BACKUP_DIR/videos-retirees` et y reste `BACKUP_KEEP` jours, le temps que les sauvegardes de la base qui la citent soient remplacées. `BACKUP_VIDEOS=false` coupe cette copie (une vidéo 4K de quelques minutes pèse plusieurs centaines de Mo).
+
+Commandes utiles :
+
+```bash
+docker compose logs backup                                            # sauvegardes faites, erreurs
+docker compose exec backup sh /usr/local/bin/sauvegarde-auto.sh maintenant   # sauvegarder tout de suite
+```
+
+`docker compose ps` affiche le service `unhealthy` si la sauvegarde du jour manque encore une heure après l'échéance (base injoignable, dossier plein ou inaccessible).
+
+Placez de préférence `BACKUP_DIR` sur un autre disque ou un partage réseau : une sauvegarde sur le disque des données ne protège pas d'une panne de ce disque. Sous Windows, écrivez le chemin avec des barres obliques (`BACKUP_DIR=D:/Sauvegardes/smart-home`). Sous Linux, les fichiers appartiennent à root, sauf avec `BACKUP_USER=1000:1000` (`id -u`:`id -g`, le dossier doit alors exister et vous appartenir).
+
+### Sauvegarde et restauration à la main
+
 | Action | Linux / macOS | Windows (PowerShell) |
 |---|---|---|
 | Sauvegarder | `./deploy/scripts/backup.sh` | `.\deploy\scripts\backup.ps1` |
@@ -484,12 +510,11 @@ Points de santé : `GET /health` (processus vivant) et `GET /ready` (base de don
 | Mettre à jour | `./deploy/scripts/update.sh` | `git pull` puis `docker compose up -d --build` |
 
 - Les sauvegardes (format `pg_dump` personnalisé) vont dans `backups/`, ignoré par Git. Elles contiennent l'historique domestique : conservez-les en lieu sûr.
-- **Rotation** : après chaque sauvegarde réussie, seules les **14 plus récentes** sont conservées. Réglable par le second argument (`./deploy/scripts/backup.sh backups 30`), `-Keep 30` sous Windows, ou la variable `BACKUP_KEEP` ; `0` conserve tout. Seuls les fichiers `smarthome-AAAA-MM-JJ_HHMMSS.dump` créés par le script sont supprimés : renommez une sauvegarde pour la garder indéfiniment. Une sauvegarde interrompue n'est jamais conservée ni comptée.
+- **Rotation** : après chaque sauvegarde réussie, seules les **14 plus récentes** sont conservées. Réglable par le second argument (`./deploy/scripts/backup.sh backups 30`), `-Keep 30` sous Windows, ou la variable `BACKUP_KEEP` ; `0` conserve tout. Seuls les fichiers `smarthome-AAAA-MM-JJ_HHMMSS.dump` (créés par les scripts et par le service `backup`) sont supprimés : renommez une sauvegarde pour la garder indéfiniment. Une sauvegarde interrompue n'est jamais conservée ni comptée.
+- La **restauration** arrête le backend et le service `backup`, remplace la base, puis remet dans le volume les vidéos des dossiers `videos` et `videos-retirees` situés à côté du fichier restauré ; le backend efface ensuite celles que la base restaurée ne connaît pas. `-Yes` (Windows) passe la confirmation.
 - Une restauration nécessite la **même `APP_SECRET_KEY`** pour relire les secrets chiffrés (mots de passe MQTT/RTSP saisis dans l'interface). Conservez cette clé avec vos sauvegardes, séparément.
 - La mise à jour sauvegarde d'abord, reconstruit les images et redémarre. Le volume `postgres-data` est conservé et les migrations s'appliquent automatiquement.
-- Les vidéos enregistrées sont dans le volume `recordings` (supprimées automatiquement après la durée de conservation réglée). Les copies des vidéos des favoris, conservées sans limite de durée, sont dans le volume `saved-videos`. Ni les unes ni les autres ne font partie des sauvegardes de la base : une base restaurée sans ce volume refait les copies tant que la passerelle a encore les vidéos.
-
-Exemple de sauvegarde quotidienne conservant un mois d'historique (crontab) : `0 3 * * * cd /opt/smart-home-dashboard && ./deploy/scripts/backup.sh backups 30`.
+- Les vidéos enregistrées sont dans le volume `recordings` (supprimées automatiquement après la durée de conservation réglée) et ne sont pas sauvegardées. Les copies des vidéos des favoris, conservées sans limite de durée, sont dans le volume `saved-videos`, copié par le service `backup`. Une base restaurée sans ces copies refait celles dont la passerelle a encore la vidéo.
 
 ### Export et import de la configuration
 
@@ -626,8 +651,9 @@ deploy/
   caddy/            Terminaison HTTPS optionnelle (autorité de certification locale)
   mediamtx/         Configuration de la passerelle vidéo
   mosquitto/        Broker MQTT intégré (configuration, supervision pilotée par le backend)
+  backup/           Sauvegarde automatique (service backup)
   scripts/          Sauvegarde, restauration, mise à jour
 docs/               Référence de l'API, guide de développement
-compose.yaml        Services frontend, backend, postgres, mediamtx, mosquitto (+ caddy, profil https ; matter-bridge, profil matter)
+compose.yaml        Services frontend, backend, postgres, backup, mediamtx, mosquitto (+ caddy, profil https ; matter-bridge, profil matter)
 .env.example        Modèle de configuration (valeurs fictives)
 ```
