@@ -77,6 +77,28 @@ MATTER_BRIDGE_TOKEN=... BACKEND_URL=http://localhost:8080 npm start
 - Le pont n'ouvre son nœud Matter qu'après avoir lu les équipements exposés (présenté vide, il ferait oublier ses appareils aux assistants), puis signale tous ses appareils hors ligne (`reachable`) après 30 s de coupure du canal temps réel.
 - Journal au niveau `notice` par défaut ; `MATTER_LOG_LEVEL=debug` détaille les échanges Matter. Supprimer `.matter/` revient à un pont jamais associé.
 
+## Tests de bout en bout
+
+Le dossier `e2e/` lance Playwright contre la vraie stack Docker : nginx, backend, PostgreSQL et MediaMTX, avec la configuration initiale. Le projet Compose `shd-e2e` (`e2e/e2e.env`, valeurs de test versionnées) a ses propres volumes, ses images étiquetées `e2e` et ses ports (`127.0.0.1:18080`, WebRTC `18189/udp`) : il cohabite avec une stack déjà lancée sur la même machine.
+
+```bash
+cd e2e
+npm ci
+# Images « e2e » : construites depuis la copie de travail…
+docker compose -p shd-e2e --env-file e2e.env -f ../compose.yaml build backend frontend
+# …ou, pour aller vite, copie des images déjà construites :
+# docker tag smart-home-dashboard/backend:latest smart-home-dashboard/backend:e2e (idem frontend)
+npm run stack:up
+E2E_CHANNEL=msedge npm test     # navigateur installé (chrome, msedge) ; sans E2E_CHANNEL : npx playwright install chromium
+npm run stack:down              # supprime aussi les volumes du projet shd-e2e
+```
+
+- Une session administrateur est ouverte une fois (`tests/auth.setup.ts`) puis réutilisée ; les tests de connexion partent d'un navigateur vierge.
+- Les tests s'exécutent l'un après l'autre sur une seule base : un test qui crée une donnée la nomme de façon unique et la supprime.
+- Sélecteurs par rôle et nom accessibles (`getByRole`, `getByLabel`), comme le ferait un lecteur d'écran : renommer un bouton ou un titre casse le test correspondant.
+- En CI, le job « Bout en bout » reconstruit les images depuis le cache du job « Images Docker » ; en cas d'échec, l'artefact `rapport-bout-en-bout` contient le rapport HTML, les traces (`npx playwright show-trace`) et les journaux des conteneurs.
+- Nouveau job de CI : l'ajouter aussi à `REQUIRED_CHECKS` dans `.claude/hooks/garde-fusion.mjs`.
+
 ## Organisation du code
 
 | Dossier | Rôle |

@@ -50,6 +50,20 @@ updates:
       matter-mineures:
         update-types: [minor, patch]
 
+  - package-ecosystem: npm
+    directory: /e2e
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/Paris
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      e2e-mineures:
+        update-types: [minor, patch]
+
   # Images de base des trois Dockerfiles.
   - package-ecosystem: docker
     directories: [/backend, /frontend, /matter-bridge]

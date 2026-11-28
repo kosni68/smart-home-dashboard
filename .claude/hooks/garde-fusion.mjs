@@ -15,8 +15,9 @@
 import { spawnSync } from 'node:child_process';
 
 // Noms des jobs de .github/workflows/ci.yml. À tenir à jour si un job est ajouté ou
-// renommé : « Images Docker » n'apparaît qu'après les trois autres (needs), d'où la liste.
-export const REQUIRED_CHECKS = ['Backend Rust', 'Frontend React', 'Pont Matter', 'Images Docker'];
+// renommé : « Images Docker » et « Bout en bout » n'apparaissent qu'après les autres
+// (needs), d'où la liste.
+export const REQUIRED_CHECKS = ['Backend Rust', 'Frontend React', 'Pont Matter', 'Images Docker', 'Bout en bout'];
 
 const PASSING_BUCKETS = new Set(['pass', 'skipping']);
 
