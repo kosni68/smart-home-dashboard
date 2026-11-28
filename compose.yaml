@@ -133,7 +133,7 @@ services:
   # Docker et MQTT_BROKER_PORT.
   mosquitto:
     <<: *restart
-    image: eclipse-mosquitto:2.1.2-alpine
+    image: eclipse-mosquitto:2.1.4-alpine
     # Volume partagé créé par le backend, avec son propriétaire.
     depends_on:
       backend:
@@ -167,7 +167,7 @@ services:
 
   mediamtx:
     <<: *restart
-    image: bluenviron/mediamtx:1.21.3-ffmpeg
+    image: bluenviron/mediamtx:1.21.4-ffmpeg
     volumes:
       - ./deploy/mediamtx/mediamtx.yml:/mediamtx.yml:ro
       # Enregistrements vidéo sur événement (durée de conservation réglable).
@@ -209,7 +209,7 @@ services:
   # notifications Web Push.
   caddy:
     <<: *restart
-    image: caddy:2.11.7-alpine
+    image: caddy:2.11.9-alpine
     profiles: [https]
     depends_on:
       frontend:
