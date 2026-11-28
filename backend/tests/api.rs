@@ -3027,51 +3027,62 @@ async fn babyphone_manual_recording_is_open_to_signed_in_accounts(pool: PgPool) 
     assert_eq!(s, StatusCode::UNAUTHORIZED);
 }
 
-/// Caméra Shelly simulée : répond aux `expected` prochaines requêtes RPC
-/// publiées (`Camera.GetConfig`, `Camera.SetConfig` qui fusionne la
-/// configuration reçue) et renvoie les requêtes traitées.
-async fn fake_shelly_camera(app: &TestApp, config: &mut Value, expected: usize) -> Vec<(String, Value)> {
+/// Caméra Shelly simulée pendant `call` : répond à chaque requête RPC publiée
+/// (`Camera.GetConfig`, `Camera.SetConfig` qui fusionne la configuration
+/// reçue) jusqu'à la fin de l'appel, puis renvoie son résultat et les requêtes
+/// traitées. Aucun délai propre : sur une CI lente, l'appel peut mettre
+/// plusieurs secondes à publier, et seul le délai RPC du serveur borne
+/// l'attente d'une réponse.
+async fn with_fake_shelly_camera<T>(
+    app: &TestApp,
+    config: &mut Value,
+    call: impl Future<Output = T>,
+) -> (T, Vec<(String, Value)>) {
+    // Relevé avant le premier poll de l'appel : aucune requête ne peut précéder.
     let start = app.publisher.published.lock().unwrap().len();
     let mut handled = Vec::new();
-    for _ in 0..400 {
-        let next = app
-            .publisher
-            .published
-            .lock()
-            .unwrap()
-            .get(start + handled.len())
-            .cloned();
-        let Some((topic, payload)) = next else {
-            if handled.len() == expected {
-                return handled;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-            continue;
-        };
-        let request: Value = serde_json::from_str(&payload).unwrap();
-        let result = match request["method"].as_str().unwrap() {
-            "Camera.GetConfig" => config.clone(),
-            "Camera.SetConfig" => {
-                for (key, value) in request["params"]["config"].as_object().unwrap() {
-                    config[key] = value.clone();
+    let mut call = std::pin::pin!(call);
+    loop {
+        loop {
+            let next = app
+                .publisher
+                .published
+                .lock()
+                .unwrap()
+                .get(start + handled.len())
+                .cloned();
+            let Some((topic, payload)) = next else {
+                break;
+            };
+            let request: Value = serde_json::from_str(&payload).unwrap();
+            let result = match request["method"].as_str().unwrap() {
+                "Camera.GetConfig" => config.clone(),
+                "Camera.SetConfig" => {
+                    for (key, value) in request["params"]["config"].as_object().unwrap() {
+                        config[key] = value.clone();
+                    }
+                    json!({"restart_required": false})
                 }
-                json!({"restart_required": false})
-            }
-            other => panic!("méthode inattendue : {other}"),
-        };
-        let reply = json!({"id": request["id"], "src": "shellycamera-a0b1c2", "dst": request["src"], "result": result});
-        processor::process_message(
-            &app.state,
-            inbound(
-                &format!("{}/rpc", request["src"].as_str().unwrap()),
-                &reply.to_string(),
-                false,
-            ),
-        )
-        .await;
-        handled.push((topic, request));
+                other => panic!("méthode inattendue : {other}"),
+            };
+            let reply =
+                json!({"id": request["id"], "src": "shellycamera-a0b1c2", "dst": request["src"], "result": result});
+            processor::process_message(
+                &app.state,
+                inbound(
+                    &format!("{}/rpc", request["src"].as_str().unwrap()),
+                    &reply.to_string(),
+                    false,
+                ),
+            )
+            .await;
+            handled.push((topic, request));
+        }
+        tokio::select! {
+            output = &mut call => return (output, handled),
+            () = tokio::time::sleep(Duration::from_millis(10)) => {}
+        }
     }
-    panic!("{} requête(s) RPC traitée(s) sur {expected}", handled.len());
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -3115,11 +3126,10 @@ async fn babyphone_shelly_camera_is_tuned_over_mqtt_rpc(pool: PgPool) {
         "motion": {"sensitivity": "medium", "recording": {"enable": true}},
         "night_vision": {"mode": "auto", "ir_leds": true, "light_threshold": 50, "sensitivity": 50}
     });
-    let ((s, body, _), requests) = tokio::join!(
-        app.call(Method::GET, uri, Some(&admin), None),
-        fake_shelly_camera(&app, &mut camera, 1)
-    );
+    let ((s, body, _), requests) =
+        with_fake_shelly_camera(&app, &mut camera, app.call(Method::GET, uri, Some(&admin), None)).await;
     assert_eq!(s, StatusCode::OK, "{body}");
+    assert_eq!(requests.len(), 1, "{requests:?}");
     assert_eq!(requests[0].0, "cameras/chambre/rpc");
     assert_eq!(requests[0].1["method"], "Camera.GetConfig");
     assert_eq!(requests[0].1["params"], json!({"id": 0}));
@@ -3134,13 +3144,15 @@ async fn babyphone_shelly_camera_is_tuned_over_mqtt_rpc(pool: PgPool) {
     let changes = json!({"ir_leds": false, "light_threshold": 50, "motion_sensitivity": "high"});
     let (s, _, _) = app.call(Method::PUT, uri, Some(&admin), Some(changes.clone())).await;
     assert_eq!(s, StatusCode::FORBIDDEN);
-    app.call(
-        Method::PUT,
-        "/api/settings/security",
-        Some(&admin),
-        Some(json!({"device_commands_enabled": true})),
-    )
-    .await;
+    let (s, body, _) = app
+        .call(
+            Method::PUT,
+            "/api/settings/security",
+            Some(&admin),
+            Some(json!({"device_commands_enabled": true})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{body}");
     let sent = app.publisher.published.lock().unwrap().len();
     let (s, body, _) = app
         .call(Method::PUT, uri, Some(&admin), Some(json!({"light_threshold": 150})))
@@ -3149,10 +3161,12 @@ async fn babyphone_shelly_camera_is_tuned_over_mqtt_rpc(pool: PgPool) {
     assert_eq!(app.publisher.published.lock().unwrap().len(), sent);
 
     // Lecture, écriture des objets complets (autres champs conservés), relecture.
-    let ((s, body, _), requests) = tokio::join!(
+    let ((s, body, _), requests) = with_fake_shelly_camera(
+        &app,
+        &mut camera,
         app.call(Method::PUT, uri, Some(&admin), Some(changes)),
-        fake_shelly_camera(&app, &mut camera, 3)
-    );
+    )
+    .await;
     assert_eq!(s, StatusCode::OK, "{body}");
     let methods: Vec<&str> = requests.iter().map(|(_, r)| r["method"].as_str().unwrap()).collect();
     assert_eq!(methods, ["Camera.GetConfig", "Camera.SetConfig", "Camera.GetConfig"]);
