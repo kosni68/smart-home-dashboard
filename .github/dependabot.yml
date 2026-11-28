@@ -1,0 +1,99 @@
+# Mises à jour automatiques des dépendances.
+#
+# Une PR par écosystème et par semaine regroupe les mises à jour mineures et
+# correctives ; chaque version majeure arrive dans sa propre PR, à relire.
+# Les alertes de sécurité ouvrent leurs PR sans attendre ce calendrier.
+# Les PR Dependabot passent par la CI comme les autres : ne pas les fusionner
+# tant qu'elle n'est pas verte.
+version: 2
+
+updates:
+  - package-ecosystem: cargo
+    directory: /backend
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/Paris
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      rust-mineures:
+        update-types: [minor, patch]
+
+  - package-ecosystem: npm
+    directory: /frontend
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/Paris
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      frontend-mineures:
+        update-types: [minor, patch]
+
+  - package-ecosystem: npm
+    directory: /matter-bridge
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/Paris
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      matter-mineures:
+        update-types: [minor, patch]
+
+  # Images de base des trois Dockerfiles.
+  - package-ecosystem: docker
+    directories: [/backend, /frontend, /matter-bridge]
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/Paris
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      images-de-base-mineures:
+        update-types: [minor, patch]
+
+  # Images de compose.yaml (PostgreSQL, Mosquitto, MediaMTX, Caddy).
+  - package-ecosystem: docker-compose
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/Paris
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      services-mineures:
+        update-types: [minor, patch]
+    ignore:
+      # Une version majeure de PostgreSQL ne relit pas le volume de l'ancienne :
+      # elle demande un pg_dump puis une restauration, jamais une simple PR.
+      - dependency-name: postgres
+        update-types: ["version-update:semver-major"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/Paris
+    commit-message:
+      prefix: "chore(ci)"
+    groups:
+      actions:
+        patterns: ["*"]
