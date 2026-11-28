@@ -37,6 +37,52 @@ services:
       retries: 10
     shm_size: 128mb
 
+  # Sauvegarde automatique (deploy/backup/sauvegarde-auto.sh) : la base chaque
+  # jour à BACKUP_TIME dans BACKUP_DIR, au format et avec la rotation de
+  # deploy/scripts/backup.sh, et une copie des vidéos des favoris. Une échéance
+  # manquée (machine éteinte) est rattrapée dès que le service redémarre.
+  # Même image que la base : pg_dump de la même version que le serveur.
+  backup:
+    <<: *restart
+    image: postgres:17-alpine
+    depends_on:
+      postgres:
+        condition: service_healthy
+      # Le volume saved-videos prend son propriétaire du premier conteneur qui
+      # le monte : il doit être le backend, qui y écrit.
+      backend:
+        condition: service_started
+    entrypoint: ["sh", "/usr/local/bin/sauvegarde-auto.sh"]
+    # Linux : « 1000:1000 » (id -u, id -g) écrit les sauvegardes au nom de votre
+    # compte au lieu de root.
+    user: "${BACKUP_USER:-0:0}"
+    environment:
+      PGHOST: postgres
+      PGDATABASE: ${POSTGRES_DB:-smarthome}
+      PGUSER: ${POSTGRES_USER:-smarthome}
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      BACKUP_ENABLED: ${BACKUP_ENABLED:-true}
+      BACKUP_TIME: ${BACKUP_TIME:-03:30}
+      BACKUP_KEEP: ${BACKUP_KEEP:-14}
+      BACKUP_VIDEOS: ${BACKUP_VIDEOS:-true}
+      # Secondes entre deux vérifications (échéance, vidéos des favoris).
+      BACKUP_CHECK_INTERVAL: ${BACKUP_CHECK_INTERVAL:-300}
+      TZ: ${TZ:-Europe/Paris}
+    volumes:
+      - ./deploy/backup/sauvegarde-auto.sh:/usr/local/bin/sauvegarde-auto.sh:ro
+      - ${BACKUP_DIR:-./backups}:/backups
+      # Lecture seule : le service ne modifie jamais les vidéos des favoris.
+      - saved-videos:/data/videos:ro
+    networks: [internal]
+    healthcheck:
+      # « unhealthy » si la sauvegarde du jour manque plus d'une heure après
+      # l'échéance (base injoignable, dossier plein ou inaccessible).
+      test: ["CMD", "sh", "/usr/local/bin/sauvegarde-auto.sh", "etat"]
+      interval: 5m
+      timeout: 30s
+      start_period: 10m
+      retries: 1
+
   backend:
     <<: *restart
     build: ./backend
