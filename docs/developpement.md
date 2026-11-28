@@ -115,3 +115,9 @@ Un style (Geek, Militaire…) est un bloc `[data-style='…']` dans `frontend/sr
 4. Une police supplémentaire s'installe avec `@fontsource/…` et s'importe dans `frontend/src/main.tsx` (la CSP n'autorise que les polices servies par l'application).
 
 `frontend/tests/styles.test.ts` contrôle les points 1 à 3 : un bloc CSS par style déclaré, une catégorie connue pour chaque style et aucune catégorie vide, la liste `darkOnly` en phase avec `themeStyles`, et les contrastes de chaque style hors Classique, dans chacun de ses modes.
+
+## Dépendances et fusion des PR
+
+- **Dependabot** (`.github/dependabot.yml`) propose chaque lundi une PR par écosystème : Rust, frontend, pont Matter, images des Dockerfiles, images de `compose.yaml` et actions GitHub. Les mises à jour mineures et correctives y sont regroupées ; chaque version majeure arrive seule et se relit (changelog, migrations). Les majeures de PostgreSQL sont ignorées : changer de version majeure demande une sauvegarde puis une restauration (voir le README), pas une simple PR. Les alertes de sécurité ouvrent leurs PR sans attendre le lundi.
+- **Pas de protection de `main` côté GitHub** : le dépôt est privé sur l'offre gratuite, l'API de protection répond 403 et `gh pr merge --auto` fusionne sur-le-champ, sans attendre la CI.
+- **Garde-fou des sessions Claude Code** : le hook `PreToolUse` de `.claude/settings.json` lance `.claude/hooks/garde-fusion.mjs` avant chaque commande Bash ou PowerShell. Il refuse `gh pr merge` tant que les contrôles du dernier commit de la PR ne sont pas tous verts (les jobs de `REQUIRED_CHECKS` doivent être présents : ajouter un job de CI à cette liste), refuse toujours `--admin` et la fusion par `gh api`, et refuse tout `git push` vers `main`. Il ne s'applique qu'aux sessions démarrées après son arrivée dans la copie de travail. Tests : `node --test .claude/hooks/garde-fusion.test.mjs`.
