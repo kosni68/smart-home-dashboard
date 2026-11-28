@@ -22,11 +22,11 @@ docker run --rm --network shd-test-net \
   -w /app shd-rust-dev sh -c "cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test"
 ```
 
-- Les tests d'intégration (`backend/tests/api.rs`) utilisent `#[sqlx::test]` : une base temporaire est créée par test à partir de `DATABASE_URL`, puis les migrations sont appliquées.
+- Les tests d'intégration (`backend/tests/api/` : `common.rs` pour l'application de test et les aides, un fichier par domaine) utilisent `#[sqlx::test]` : une base temporaire est créée par test à partir de `DATABASE_URL`, puis les migrations sont appliquées.
 - `cargo test --lib` exécute uniquement les tests unitaires (aucune base requise).
 - Les requêtes SQL sont vérifiées à l'exécution (pas de macros `query!`) : aucune base n'est nécessaire pour compiler.
 - Nouvelle migration : ajouter `backend/migrations/AAAAMMJJHHMMSS_description.sql`. Ne jamais modifier une migration déjà appliquée.
-- Nouvelle donnée de configuration (colonne d'une caméra, d'un équipement, nouvelle table de réglages…) : la reporter dans l'export et l'import (`backend/src/config_transfer.rs` : structure `…Entry`, export, `INSERT … ON CONFLICT`), sans quoi elle serait perdue lors d'un import. Les sections de `settings` sont prises en compte automatiquement.
+- Nouvelle donnée de configuration (colonne d'une caméra, d'un équipement, nouvelle table de réglages…) : la reporter dans l'export et l'import (`backend/src/config_transfer/` : structure `…Entry` dans `mod.rs`, `export.rs`, contrôles dans `checks.rs`, `INSERT … ON CONFLICT` dans `apply.rs`), sans quoi elle serait perdue lors d'un import. Les sections de `settings` sont prises en compte automatiquement.
 
 Lancer le backend hors Docker (avec la base du compose exposée temporairement, ou une base locale) :
 
@@ -109,11 +109,12 @@ npm run stack:down              # supprime aussi les volumes du projet shd-e2e
 | `backend/src/cameras` | Modèle, validation, client MediaMTX, surveillance, sonde RTSP, détection ONVIF, enregistrements, chronologie des détections |
 | `backend/src/devices` | Équipements, liaisons MQTT, volets, prises et commandes |
 | `backend/src/comfort` | Conseil d'aération, résumé de nuit et risque de moisissure |
-| `backend/src/alerts.rs`, `automation.rs`, `weather.rs`, `energy.rs`, `house.rs`, `floor_plans.rs` | Modules fonctionnels (dont mode de la maison et plans) |
+| `backend/src/automation` | Scénarios : définition (`mod.rs`), validation, stockage, évaluation des conditions, moteur et exécution des actions |
+| `backend/src/alerts.rs`, `weather.rs`, `energy.rs`, `house.rs`, `floor_plans.rs` | Modules fonctionnels (dont mode de la maison et plans) |
 | `backend/src/auth.rs`, `totp.rs` | Comptes, sessions, double authentification |
 | `backend/src/api` | Routes HTTP et WebSocket |
 | `backend/src/matter.rs` | Pont Matter : jeton, équipements exposés, compte rendu d'état |
-| `backend/src/config_transfer.rs` | Export et import de la configuration (fichier JSON, secrets chiffrés par phrase de passe) |
+| `backend/src/config_transfer` | Export et import de la configuration (fichier JSON, secrets chiffrés par phrase de passe) : format (`mod.rs`), export, import et aperçu, contrôles, application en une transaction |
 | `matter-bridge/src` | Service du pont Matter (Node.js, matter.js) |
 | `frontend/src/pages` | Une page par rubrique de navigation |
 | `frontend/src/features` | Composants métier (lecteur vidéo, graphiques, formulaires) |
