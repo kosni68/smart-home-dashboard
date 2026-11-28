@@ -1,0 +1,18 @@
+{
+  "name": "smart-home-dashboard-e2e",
+  "private": true,
+  "type": "module",
+  "description": "Tests de bout en bout (Playwright) contre la stack Docker réelle : nginx, backend Rust, PostgreSQL, MediaMTX.",
+  "scripts": {
+    "stack:up": "docker compose -p shd-e2e --env-file e2e.env -f ../compose.yaml up -d --no-build --wait --wait-timeout 300 postgres backend mediamtx frontend",
+    "stack:logs": "docker compose -p shd-e2e --env-file e2e.env -f ../compose.yaml logs --no-color",
+    "stack:down": "docker compose -p shd-e2e --env-file e2e.env -f ../compose.yaml down -v",
+    "typecheck": "tsc --noEmit",
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.1",
+    "@types/node": "~22.19.0",
+    "typescript": "~5.9.3"
+  }
+}

@@ -22,6 +22,10 @@ frontend/dist/
 frontend/coverage/
 matter-bridge/dist/
 matter-bridge/.matter/
+# Tests de bout en bout : session enregistrée, rapports et traces
+e2e/.auth/
+e2e/playwright-report/
+e2e/test-results/
 *.tsbuildinfo
 
 # --- Divers ---

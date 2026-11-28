@@ -547,12 +547,18 @@ npm run typecheck && npm run lint && npm test && npm run build
 cd matter-bridge
 npm ci
 npm run typecheck && npm test && npm run build
+
+# Bout en bout (Playwright, stack Docker isolée sur 127.0.0.1:18080)
+cd e2e
+npm ci
+npm run stack:up && npm test   # puis npm run stack:down
 ```
 
 - **Backend** : 298 tests unitaires (décodage des payloads, arbre et historique de l'explorateur MQTT, validation, horodatages, fraîcheur, topics, backoff, crypto, SSRF, sessions, règles d'alerte, scénarios et branches « Si / Sinon », volets, portes de garage et portails, météo, pollens, journal des allergies, énergie, notifications push, événements et authentification ONVIF, analyse d'image du mouvement sur images de synthèse, jeton et filtrage du pont Matter, lecture et contrôle d'un fichier de configuration importé, chiffrement par phrase de passe, crochet et délais du pré-enregistrement, début de la relecture d'un enregistrement, morceaux à effacer et cache des vidéos relues) et 50 tests d'intégration sur PostgreSQL (routes HTTP, explorateur MQTT (mises à jour incrémentales, écoute de `#`, publication soumise à l'autorisation des commandes), authentification, permissions, CSRF, persistance, erreurs SQL, reconnexion MQTT, pipeline MQTT → historique, commandes confirmées et groupées, branches de scénario suivies selon l'état au moment de l'exécution, impulsions d'une porte de garage selon l'état rapporté, arrêt d'urgence, amorçage, journal des allergies, routes du pont Matter limitées aux équipements exposés, export puis import de la configuration avec aperçu, secrets, historique conservé et conflits de fusion, crochet du pré-enregistrement ne gardant que les morceaux d'un enregistrement). **Aucun test ne contacte d'équipement réel** : les commandes passent par un double de test.
 - **Frontend** : 204 tests (états de chargement/erreur/vide, explorateur MQTT (arbre, recherche, comparaison, graphique, publication), cartes capteurs, fraîcheur, graphiques, formes de courbe et vue tableau, formulaires et validations, droits d'accès, mises à jour WebSocket, navigation responsive, éditeur visuel des scénarios (graphe, branches, erreurs par étape, parcours de la dernière exécution), scénarios caméra, pilotage des volets, de la porte de garage et du portail, niveaux de pollens et journal des allergies, appairage et exposition de la commande vocale, export et import de la configuration, réglage du pré-enregistrement, relecture et suppression des enregistrements).
 - **Pont Matter** : 17 tests (traduction des équipements en appareils Matter, appareils hors ligne, conversions de position et de mesures, commandes de volet, configuration, refus du jeton par le tableau de bord).
-- **CI** (GitHub Actions, [`.github/workflows/ci.yml`](.github/workflows/ci.yml)) : formatage, Clippy, tests Rust avec PostgreSQL, vérification TypeScript, lint, tests et build frontend, vérification, tests et build du pont Matter, validation de `compose.yaml` et construction des images Docker.
+- **Bout en bout** : 9 tests [Playwright](e2e/) contre la vraie stack Docker (nginx, backend, PostgreSQL, MediaMTX) démarrée avec la configuration initiale : connexion, mot de passe refusé, retour à la page demandée, déconnexion et fin de session, affichage de chaque rubrique du menu sans erreur JavaScript, mode kiosque, pièces de la configuration initiale, création, renommage et suppression d'une pièce, état de l'API, de la base et du broker sur la page Santé.
+- **CI** (GitHub Actions, [`.github/workflows/ci.yml`](.github/workflows/ci.yml)) : formatage, Clippy, tests Rust avec PostgreSQL, vérification TypeScript, lint, tests et build frontend, vérification, tests et build du pont Matter, validation de `compose.yaml`, construction des images Docker, puis tests de bout en bout sur ces images (rapport, traces et journaux des conteneurs joints en cas d'échec).
 
 Développement sans Rust installé, voir [docs/developpement.md](docs/developpement.md).
 
@@ -647,6 +653,7 @@ frontend/           React + TypeScript
   tests/            Vitest + Testing Library
   nginx.conf        Serveur web + reverse proxy (API, WebSocket, flux vidéo authentifiés)
 matter-bridge/      Pont Matter (Node.js + matter.js) : commande vocale locale, profil « matter »
+e2e/                Tests de bout en bout (Playwright) contre la stack Docker
 deploy/
   caddy/            Terminaison HTTPS optionnelle (autorité de certification locale)
   mediamtx/         Configuration de la passerelle vidéo

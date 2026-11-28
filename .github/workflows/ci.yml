@@ -123,3 +123,61 @@ jobs:
           push: false
           cache-from: type=gha,scope=matter-bridge
           cache-to: type=gha,mode=max,scope=matter-bridge
+
+  e2e:
+    name: Bout en bout
+    needs: [docker]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      # Mêmes images que le job « Images Docker » (cache partagé), chargées
+      # sous l'étiquette « e2e » attendue par e2e/e2e.env.
+      - name: Image backend
+        uses: docker/build-push-action@v6
+        with:
+          context: backend
+          load: true
+          tags: smart-home-dashboard/backend:e2e
+          cache-from: type=gha,scope=backend
+      - name: Image frontend
+        uses: docker/build-push-action@v6
+        with:
+          context: frontend
+          load: true
+          tags: smart-home-dashboard/frontend:e2e
+          cache-from: type=gha,scope=frontend
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: e2e/package-lock.json
+      - name: Dépendances
+        working-directory: e2e
+        run: npm ci --no-audit --no-fund
+      - name: Vérification TypeScript
+        working-directory: e2e
+        run: npm run typecheck
+      - name: Navigateur Chromium
+        working-directory: e2e
+        run: npx playwright install --with-deps chromium
+      - name: Démarrage de la stack (postgres, backend, mediamtx, frontend)
+        working-directory: e2e
+        run: npm run stack:up
+      - name: Tests de bout en bout
+        working-directory: e2e
+        run: npm test
+      - name: Journaux des conteneurs
+        if: failure()
+        working-directory: e2e
+        run: npm run --silent stack:logs > playwright-report-journaux.txt || true
+      - name: Rapport Playwright
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rapport-bout-en-bout
+          path: |
+            e2e/playwright-report/
+            e2e/test-results/
+            e2e/playwright-report-journaux.txt
+          retention-days: 7
