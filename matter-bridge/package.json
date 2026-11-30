@@ -17,8 +17,8 @@
     "windows:uninstall": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/windows-task.ps1 uninstall"
   },
   "dependencies": {
-    "@matter/main": "~0.18.0",
-    "ws": "~8.22.0"
+    "@matter/main": "~0.18.1",
+    "ws": "~8.23.0"
   },
   "devDependencies": {
     "@types/node": "~22.19.0",
