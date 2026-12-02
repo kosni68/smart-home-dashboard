@@ -122,7 +122,12 @@ async fn measurement_sources_hide_stale_sources(pool: PgPool) {
     let id: Uuid = device["id"].as_str().unwrap().parse().unwrap();
     let decoder = json!({"format": "json", "fields": [{"path": "v", "kind": "power"}]});
     let mut bindings = Vec::new();
-    for topic in ["compteur/actif", "compteur/supprime", "compteur/desactive", "compteur/ancien"] {
+    for topic in [
+        "compteur/actif",
+        "compteur/supprime",
+        "compteur/desactive",
+        "compteur/ancien",
+    ] {
         let (s, b, _) = app
             .call(
                 Method::POST,
