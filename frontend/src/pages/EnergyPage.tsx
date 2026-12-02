@@ -186,7 +186,10 @@ function EnergyContent({ summary }: { summary: EnergySummary }) {
               {summary.roles[r] ? (
                 <>
                   <span className="text-2xl font-semibold text-ink">{formatPower(value?.value)}</span>
-                  <span className="text-xs text-muted">{value?.ts ? <TimeAgo iso={value.ts} /> : 'aucune mesure reçue'}</span>
+                  <span className="text-xs text-muted">
+                    {value?.ts ? <TimeAgo iso={value.ts} /> : 'aucune mesure reçue'}
+                    {value?.topic ? ` · ${value.topic}` : ''}
+                  </span>
                 </>
               ) : (
                 <span className="text-sm text-muted">Non configuré</span>

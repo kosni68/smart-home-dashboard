@@ -15,6 +15,7 @@ mod cameras;
 mod comfort;
 mod config_transfer;
 mod devices;
+mod energy;
 mod matter;
 mod mqtt;
 mod security;

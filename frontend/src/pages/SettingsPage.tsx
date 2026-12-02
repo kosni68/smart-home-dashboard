@@ -31,7 +31,7 @@ import { cn } from '@/lib/cn';
 import { kindLabel } from '@/lib/format';
 import { useSystemReducedMotion } from '@/lib/motion';
 import { formatMinutes, sunSchedule, useHomePositionVersion } from '@/lib/sun';
-import type { EnergyRole, GeoResult, MetricRef, PushProvider, PushSettings, PushStatus, Severity, TariffMode, WebPushSettings } from '@/types/api';
+import type { EnergyRole, GeoResult, MetricRef, PushProvider, PushSettings, PushStatus, Severity, TariffMode, Uuid, WebPushSettings } from '@/types/api';
 
 const adminTabs = [
   ['general', 'Général'],
@@ -449,9 +449,20 @@ const energyRoleLabels: Record<EnergyRole, string> = {
 
 function EnergySettings() {
   const s = useSection('energy');
-  const sensors = useQuery({ queryKey: keys.sensors, queryFn: api.sensors });
-  const metrics = (sensors.data ?? []).flatMap((v) => v.readings.map((r) => ({ device_id: v.device_id, kind: r.kind, label: `${v.name} — ${kindLabel(r.kind)} (${r.unit})` })));
+  const sources = useQuery({ queryKey: keys.measurementSources, queryFn: api.measurementSources });
+  // Une option par (équipement, type de mesure, topic) reçu : permet de choisir
+  // le topic précis quand un même équipement en expose plusieurs pour un type.
+  const metrics = (sources.data ?? []).map((m) => ({
+    device_id: m.device_id,
+    kind: m.kind,
+    topic: m.topic ?? null,
+    label: m.topic
+      ? `${m.device_name} — ${kindLabel(m.kind)} (${m.unit}) · ${m.topic}`
+      : `${m.device_name} — ${kindLabel(m.kind)} (${m.unit})`,
+  }));
   const d = s.draft;
+  const roleValue = (m: { device_id: Uuid; kind: string; topic?: string | null } | null) =>
+    m ? JSON.stringify({ device_id: m.device_id, kind: m.kind, topic: m.topic ?? null }) : '';
   const setRole = (role: EnergyRole, value: string) => {
     if (!d) return;
     const metric: MetricRef | null = value ? (JSON.parse(value) as MetricRef) : null;
@@ -480,13 +491,13 @@ function EnergySettings() {
                 return (
                   <Field key={role} label={energyRoleLabels[role]}>
                     {(p) => (
-                      <Select {...p} value={current ? JSON.stringify({ device_id: current.device_id, kind: current.kind }) : ''} onChange={(e) => setRole(role, e.target.value)}>
+                      <Select {...p} value={roleValue(current)} onChange={(e) => setRole(role, e.target.value)}>
                         <option value="">Non configuré</option>
-                        {current && !metrics.some((m) => m.device_id === current.device_id && m.kind === current.kind) && (
-                          <option value={JSON.stringify({ device_id: current.device_id, kind: current.kind })}>Mesure configurée (aucune donnée reçue)</option>
+                        {current && !metrics.some((m) => m.device_id === current.device_id && m.kind === current.kind && m.topic === (current.topic ?? null)) && (
+                          <option value={roleValue(current)}>Mesure configurée (aucune donnée reçue)</option>
                         )}
                         {metrics.map((m) => (
-                          <option key={`${m.device_id}-${m.kind}`} value={JSON.stringify({ device_id: m.device_id, kind: m.kind })}>
+                          <option key={`${m.device_id}-${m.kind}-${m.topic ?? ''}`} value={roleValue(m)}>
                             {m.label}
                           </option>
                         ))}

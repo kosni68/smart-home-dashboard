@@ -54,6 +54,34 @@ pub async fn kinds(Viewer(_): Viewer) -> Json<&'static [KindInfo]> {
     Json(KNOWN_KINDS)
 }
 
+/// Source de mesure reçue : un équipement, un type de mesure et, quand la mesure
+/// provient d'une liaison MQTT, le topic de cette liaison. Permet de choisir le
+/// topic précis d'un équipement qui en expose plusieurs pour un même type.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct MeasurementSource {
+    pub device_id: Uuid,
+    pub device_name: String,
+    pub kind: String,
+    pub unit: String,
+    pub topic: Option<String>,
+}
+
+pub async fn measurement_sources(
+    State(state): State<AppState>,
+    Viewer(_): Viewer,
+) -> AppResult<Json<Vec<MeasurementSource>>> {
+    let rows = sqlx::query_as(
+        "SELECT DISTINCT m.device_id, d.name AS device_name, m.kind, m.unit, b.topic
+         FROM measurements m
+         JOIN devices d ON d.id = m.device_id
+         LEFT JOIN mqtt_bindings b ON b.id = m.binding_id
+         ORDER BY d.name, m.kind, b.topic",
+    )
+    .fetch_all(&state.db)
+    .await?;
+    Ok(Json(rows))
+}
+
 #[derive(Debug, Deserialize)]
 pub struct HistoryQuery {
     pub kind: String,
