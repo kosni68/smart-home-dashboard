@@ -92,7 +92,11 @@ pub(super) async fn check_settings(
         let mut topics: HashMap<Uuid, HashSet<String>> = HashMap::new();
         if let Some(devs) = file.get("devices").and_then(Value::as_array) {
             for d in devs {
-                let Some(id) = d.get("id").and_then(Value::as_str).and_then(|s| Uuid::parse_str(s).ok()) else {
+                let Some(id) = d
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .and_then(|s| Uuid::parse_str(s).ok())
+                else {
                     continue;
                 };
                 let set = topics.entry(id).or_default();

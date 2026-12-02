@@ -66,7 +66,10 @@ pub struct MeasurementSource {
     pub topic: Option<String>,
 }
 
-pub async fn measurement_sources(State(state): State<AppState>, Viewer(_): Viewer) -> AppResult<Json<Vec<MeasurementSource>>> {
+pub async fn measurement_sources(
+    State(state): State<AppState>,
+    Viewer(_): Viewer,
+) -> AppResult<Json<Vec<MeasurementSource>>> {
     let rows = sqlx::query_as(
         "SELECT DISTINCT m.device_id, d.name AS device_name, m.kind, m.unit, b.topic
          FROM measurements m

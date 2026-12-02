@@ -254,15 +254,17 @@ pub async fn validate_roles(db: &PgPool, roles: &EnergyRoles) -> AppResult<()> {
             v.add(&format!("roles.{role}.device_id"), "équipement introuvable");
         }
         if let Some(topic) = &m.topic {
-            let binding_exists: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT 1 FROM mqtt_bindings WHERE device_id = $1 AND topic = $2)",
-            )
-            .bind(m.device_id)
-            .bind(topic)
-            .fetch_one(db)
-            .await?;
+            let binding_exists: bool =
+                sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM mqtt_bindings WHERE device_id = $1 AND topic = $2)")
+                    .bind(m.device_id)
+                    .bind(topic)
+                    .fetch_one(db)
+                    .await?;
             if !binding_exists {
-                v.add(&format!("roles.{role}.topic"), "topic de liaison introuvable pour cet équipement");
+                v.add(
+                    &format!("roles.{role}.topic"),
+                    "topic de liaison introuvable pour cet équipement",
+                );
             }
         }
     }
@@ -795,7 +797,8 @@ mod tests {
 
     #[test]
     fn metric_ref_topic_is_optional_and_not_serialized_when_absent() {
-        let legacy: MetricRef = serde_json::from_str(r#"{"device_id":"67e55044-10b1-426f-9247-bb680e5fe0c8","kind":"power"}"#).unwrap();
+        let legacy: MetricRef =
+            serde_json::from_str(r#"{"device_id":"67e55044-10b1-426f-9247-bb680e5fe0c8","kind":"power"}"#).unwrap();
         assert_eq!(legacy.topic, None);
         let json = serde_json::to_string(&legacy).unwrap();
         assert!(!json.contains("topic"), "topic absent non sérialisé : {json}");
