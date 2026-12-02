@@ -200,7 +200,13 @@ pub fn parse_stream_url(input: &str) -> Result<StreamUrl, String> {
     let default_port = match url.scheme() {
         "rtsp" => 554,
         "rtsps" => 322,
-        other => return Err(format!("schéma « {other} » non pris en charge (rtsp ou rtsps attendu)")),
+        "http" => 80,
+        "https" => 443,
+        other => {
+            return Err(format!(
+                "schéma « {other} » non pris en charge (rtsp, rtsps, http ou https attendu)"
+            ));
+        }
     };
     if url.fragment().is_some() {
         return Err("les fragments (#...) ne sont pas autorisés".into());
@@ -326,8 +332,18 @@ mod tests {
     }
 
     #[test]
-    fn rejects_non_rtsp_schemes_and_garbage() {
-        assert!(parse_stream_url("http://192.168.1.10/stream").is_err());
+    fn accepts_http_streams_with_default_ports() {
+        let parsed = parse_stream_url("http://user:pw@192.168.1.84:81/stream?t=1").unwrap();
+        assert_eq!(parsed.sanitized, "http://192.168.1.84:81/stream?t=1");
+        assert_eq!(parsed.port, 81);
+        assert_eq!(parsed.username.as_deref(), Some("user"));
+        assert_eq!(parse_stream_url("http://192.168.1.84/mjpg").unwrap().port, 80);
+        assert_eq!(parse_stream_url("https://192.168.1.84/mjpg").unwrap().port, 443);
+    }
+
+    #[test]
+    fn rejects_unsupported_schemes_and_garbage() {
+        assert!(parse_stream_url("ftp://192.168.1.10/stream").is_err());
         assert!(parse_stream_url("file:///etc/passwd").is_err());
         assert!(parse_stream_url("rtsp://192.168.1.10/a b").is_err());
         assert!(parse_stream_url("").is_err());
