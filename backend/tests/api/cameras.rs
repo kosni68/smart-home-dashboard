@@ -3,6 +3,24 @@
 use crate::common::*;
 
 #[sqlx::test(migrations = "./migrations")]
+async fn http_mjpeg_cameras_are_accepted(pool: PgPool) {
+    let app = setup(pool).await;
+    let admin = app.admin().await;
+    let (s, cam, _) = app
+        .call(
+            Method::POST,
+            "/api/cameras",
+            Some(&admin),
+            Some(json!({"name": "ESP32", "stream_url": "http://user:Secret42@192.168.1.196:81/stream"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{cam}");
+    assert_eq!(cam["stream_url"], "http://192.168.1.196:81/stream");
+    assert_eq!(cam["has_credentials"], true);
+    assert!(!cam.to_string().contains("Secret42"));
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn camera_credentials_are_never_exposed(pool: PgPool) {
     let app = setup(pool).await;
     let admin = app.admin().await;
@@ -11,7 +29,10 @@ async fn camera_credentials_are_never_exposed(pool: PgPool) {
         "rtsp://127.0.0.1/stream",
         "rtsp://169.254.169.254/x",
         "rtsp://10.1.2.3/x",
-        "http://192.168.1.196/x",
+        // Flux HTTP admis, mais soumis à la même politique réseau.
+        "http://169.254.169.254/latest/meta-data",
+        "http://10.1.2.3:81/stream",
+        "ftp://192.168.1.196/x",
     ] {
         let (s, _, _) = app
             .call(
