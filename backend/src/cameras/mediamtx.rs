@@ -382,7 +382,69 @@ fn ffmpeg_command(source_path: &str, height: Option<u32>, bitrate_k: u32) -> Str
     )
 }
 
+/// Flux HTTP(S) (MJPEG d'ESP32-CAM, etc.) : MediaMTX ne sait pas l'ingérer,
+/// FFmpeg le lit et le publie en H.264.
+pub fn is_http_source(url: &str) -> bool {
+    let lower = url.trim_start().to_ascii_lowercase();
+    lower.starts_with("http://") || lower.starts_with("https://")
+}
+
+/// Argument entre apostrophes pour le découpage façon shell de MediaMTX ;
+/// `$` est encodé pour échapper à la substitution de variables.
+fn quote_arg(arg: &str) -> String {
+    format!("'{}'", arg.replace('$', "%24").replace('\'', r"'\''"))
+}
+
+/// Commande FFmpeg lisant un flux HTTP (MJPEG…) et le publiant en H.264.
+fn ffmpeg_http_command(url: &str, height: Option<u32>, bitrate_k: u32) -> String {
+    let scale = match height {
+        Some(h) => format!("scale=-2:{h}"),
+        // Dimensions paires exigées par libx264 en yuv420p.
+        None => "scale=trunc(iw/2)*2:trunc(ih/2)*2".to_string(),
+    };
+    format!(
+        "ffmpeg -hide_banner -loglevel error -use_wallclock_as_timestamps 1 -i {input} \
+         -map 0:v:0 -map 0:a:0? -c:v libx264 -preset veryfast -tune zerolatency -profile:v main -pix_fmt yuv420p -vf {scale} \
+         -force_key_frames expr:gte(t,n_forced*2) -b:v {bitrate_k}k -maxrate {bitrate_k}k -bufsize {buf}k \
+         -c:a libopus -b:a 32k -ar 48000 -ac 1 -f rtsp -rtsp_transport tcp rtsp://127.0.0.1:$RTSP_PORT/$MTX_PATH",
+        input = quote_arg(url),
+        buf = bitrate_k * 2
+    )
+}
+
+fn http_stream_spec(path: &str, url: &str, transcode: Transcode, always_on: bool, is_sub: bool) -> PathSpec {
+    let (height, bitrate) = match (transcode, is_sub) {
+        (_, true) => (None, 800),
+        (Transcode::H264p1080, false) => (Some(1080), 4500),
+        (Transcode::H264p720, false) => (Some(720), 2500),
+        (Transcode::None, false) => (None, 2500),
+    };
+    let command = ffmpeg_http_command(url, height, bitrate);
+    let conf = if always_on {
+        json!({
+            "source": "publisher",
+            "runOnInit": command,
+            "runOnInitRestart": true,
+        })
+    } else {
+        json!({
+            "source": "publisher",
+            "runOnDemand": command,
+            "runOnDemandRestart": true,
+            "runOnDemandStartTimeout": "20s",
+            "runOnDemandCloseAfter": "20s",
+        })
+    };
+    PathSpec {
+        name: path.to_string(),
+        conf,
+    }
+}
+
 fn stream_specs(path: &str, url: &str, transcode: Transcode, always_on: bool, is_sub: bool) -> Vec<PathSpec> {
+    if is_http_source(url) {
+        return vec![http_stream_spec(path, url, transcode, always_on, is_sub)];
+    }
     match transcode {
         Transcode::None => vec![PathSpec {
             name: path.to_string(),
@@ -538,6 +600,41 @@ pub fn conf_matches(existing: &Value, desired: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn http_sources_are_published_by_ffmpeg_in_h264() {
+        let specs = build_path_specs(
+            "cam-abc",
+            "http://192.168.1.84:81/stream?t=1",
+            None,
+            Transcode::None,
+            false,
+            None,
+        );
+        assert_eq!(specs.len(), 1);
+        assert_eq!(specs[0].name, "cam-abc");
+        assert_eq!(specs[0].conf["source"], "publisher");
+        let cmd = specs[0].conf["runOnDemand"].as_str().unwrap();
+        assert!(cmd.contains("-i 'http://192.168.1.84:81/stream?t=1'"));
+        assert!(cmd.contains("-c:v libx264"));
+        assert!(cmd.contains("scale=trunc(iw/2)*2:trunc(ih/2)*2"));
+        assert!(cmd.ends_with("rtsp://127.0.0.1:$RTSP_PORT/$MTX_PATH"));
+    }
+
+    #[test]
+    fn always_on_http_sources_start_at_init() {
+        let specs = build_path_specs("cam-abc", "https://h/mjpg", None, Transcode::H264p720, true, None);
+        let cmd = specs[0].conf["runOnInit"].as_str().unwrap();
+        assert!(cmd.contains("scale=-2:720"));
+        assert!(specs[0].conf.get("runOnDemand").is_none());
+    }
+
+    #[test]
+    fn http_urls_are_quoted_for_mediamtx() {
+        assert_eq!(quote_arg("http://h/a'b$c"), r"'http://h/a'\''b%24c'");
+        assert!(is_http_source("HTTP://h/x"));
+        assert!(!is_http_source("rtsp://h/x"));
+    }
 
     #[test]
     fn passthrough_camera_uses_on_demand_source() {

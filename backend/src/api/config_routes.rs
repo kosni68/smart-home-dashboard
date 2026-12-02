@@ -365,7 +365,7 @@ pub async fn test_camera(
                 .resolve_and_check(&parsed.host, parsed.port)
                 .await
                 .map_err(AppError::Forbidden)?;
-            Ok::<_, AppError>(probe::probe_rtsp(&parsed.sanitized, &parsed.host, parsed.port).await)
+            Ok::<_, AppError>(probe::probe_stream(&parsed.sanitized, &parsed.host, parsed.port).await)
         }
     };
     let main = run(cam.stream_url.clone()).await?;

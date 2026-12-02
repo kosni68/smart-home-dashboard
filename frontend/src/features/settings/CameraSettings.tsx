@@ -12,7 +12,7 @@ import { Field, FormError, Input, Select } from '@/components/ui/form';
 import { Switch } from '@/components/ui/switch';
 import { useToast } from '@/hooks/useToast';
 import type { CameraInput, CameraTest, CameraView, OnvifProbe, ProbeResult } from '@/types/api';
-import { validateCamera } from './cameraValidation';
+import { isHttpStreamUrl, validateCamera } from './cameraValidation';
 import { SectionCard } from './SectionCard';
 import { useSection } from './useSection';
 
@@ -71,17 +71,25 @@ export function CameraForm({ camera, onSaved, onCancel }: { camera: CameraView |
           {(p) => <Input {...p} value={form.location ?? ''} onChange={(e) => setForm({ ...form, location: e.target.value || null })} />}
         </Field>
       </div>
-      <Field label="URL RTSP du flux principal" hint="Les identifiants éventuellement inclus sont extraits et chiffrés côté serveur." error={err('stream_url')}>
+      <Field
+        label="URL du flux principal (RTSP ou HTTP)"
+        hint={
+          isHttpStreamUrl(form.stream_url)
+            ? 'Flux HTTP (MJPEG, ex. ESP32-CAM) : converti en H.264 par la passerelle. Les identifiants éventuellement inclus sont extraits et chiffrés côté serveur.'
+            : 'Les identifiants éventuellement inclus sont extraits et chiffrés côté serveur.'
+        }
+        error={err('stream_url')}
+      >
         {(p) => <Input {...p} value={form.stream_url} onChange={(e) => setForm({ ...form, stream_url: e.target.value })} placeholder="rtsp://192.168.1.196:554/stream1" autoComplete="off" />}
       </Field>
       <Field label="URL du flux secondaire (facultatif)" hint="Flux basse résolution utilisé dans la grille pour réduire la charge." error={err('substream_url')}>
         {(p) => <Input {...p} value={form.substream_url ?? ''} onChange={(e) => setForm({ ...form, substream_url: e.target.value || null })} placeholder="rtsp://192.168.1.196:554/stream2" autoComplete="off" />}
       </Field>
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <Field label="Identifiant RTSP (facultatif)">
+        <Field label="Identifiant du flux (facultatif)">
           {(p) => <Input {...p} value={form.username ?? ''} onChange={(e) => setForm({ ...form, username: e.target.value || null })} autoComplete="off" />}
         </Field>
-        <Field label="Mot de passe RTSP" hint={camera?.has_credentials ? 'Laisser vide pour conserver le mot de passe enregistré' : undefined}>
+        <Field label="Mot de passe du flux"hint={camera?.has_credentials ? 'Laisser vide pour conserver le mot de passe enregistré' : undefined}>
           {(p) => <Input {...p} type="password" value={form.password ?? ''} onChange={(e) => setForm({ ...form, password: e.target.value || null })} autoComplete="new-password" />}
         </Field>
       </div>
@@ -352,7 +360,7 @@ function ProbeView({ label, result }: { label: string; result: ProbeResult }) {
       <p className="font-medium text-ink">{label}</p>
       <p className="text-ink-2">{result.message}</p>
       <p className="mt-1 text-xs text-muted">
-        TCP : {result.tcp_reachable ? 'joignable' : 'injoignable'} · RTSP : {result.rtsp_status ?? '—'} · codecs : {result.codecs.join(', ') || 'inconnus'}
+        TCP : {result.tcp_reachable ? 'joignable' : 'injoignable'} · statut : {result.rtsp_status ?? '—'} · codecs : {result.codecs.join(', ') || 'inconnus'}
       </p>
       {result.codecs.includes('H265') && (
         <p className="mt-1 text-xs text-ink-2">Codec H.265 : lisible par Safari et les navigateurs avec décodage matériel ; sinon activez le transcodage H.264.</p>

@@ -663,7 +663,7 @@ impl CameraService {
                 return codecs.clone();
             }
         }
-        let result = probe::probe_rtsp(url, host, port).await;
+        let result = probe::probe_stream(url, host, port).await;
         let mut codecs: Vec<String> = result.codecs.iter().map(|c| normalize_codec(c)).collect();
         codecs.dedup();
         self.probes
@@ -683,7 +683,9 @@ impl CameraService {
     /// que le flux soit lisible quel que soit le navigateur.
     pub(crate) async fn effective_transcode(&self, app: &AppState, cam: &CameraRow) -> Transcode {
         let configured = Transcode::parse(&cam.transcode).unwrap_or(Transcode::None);
-        if configured != Transcode::None {
+        // Un flux HTTP est toujours transcodé en H.264 (résolution d'origine
+        // par défaut) : inutile de forcer le 1080p.
+        if configured != Transcode::None || mediamtx::is_http_source(&cam.stream_url) {
             return configured;
         }
         let decision = match parse_stream_url(&cam.stream_url) {
@@ -868,7 +870,8 @@ async fn check_cameras(app: &AppState, paths: &HashMap<String, PathState>) {
             if reachable {
                 status.last_reachable_at = Some(now);
             }
-            let transcoded = Transcode::parse(&cam.transcode).is_some_and(|t| t != Transcode::None);
+            let http_source = mediamtx::is_http_source(&cam.stream_url);
+            let transcoded = http_source || Transcode::parse(&cam.transcode).is_some_and(|t| t != Transcode::None);
             let view = paths.get(&cam.path_name);
             if let Some(p) = view {
                 status.gateway_ready = p.ready;
@@ -1032,6 +1035,15 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn http_mjpeg_streams_are_accepted() {
+        let v = validate_input(input("http://192.168.1.196:81/stream?t=1"), &lan())
+            .await
+            .unwrap();
+        assert_eq!(v.stream_url, "http://192.168.1.196:81/stream?t=1");
+        assert!(v.credentials.is_none());
+    }
+
+    #[tokio::test]
     async fn explicit_credentials_take_precedence() {
         let mut i = input("rtsp://a:b@192.168.1.196/stream1");
         i.username = Some("other".into());
@@ -1046,7 +1058,9 @@ mod tests {
             "rtsp://127.0.0.1/x",
             "rtsp://169.254.169.254/latest",
             "rtsp://10.0.0.5/x",
-            "http://192.168.1.10/x",
+            "http://169.254.169.254/latest/meta-data",
+            "http://10.0.0.5:81/stream",
+            "ftp://192.168.1.10/x",
         ] {
             let err = validate_input(input(url), &lan()).await;
             assert!(

@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { validateBinding, defaultBinding } from '@/features/devices/BindingEditor';
 import { CameraForm } from '@/features/settings/CameraSettings';
-import { validateCamera, validateRtspUrl } from '@/features/settings/cameraValidation';
+import { isHttpStreamUrl, validateCamera, validateStreamUrl } from '@/features/settings/cameraValidation';
 import type { CameraInput } from '@/types/api';
 import { mockFetch, renderWithProviders } from './utils';
 
@@ -25,16 +25,23 @@ const baseCamera: CameraInput = {
 
 describe('validation des caméras', () => {
   it('accepte une URL RTSP valide', () => {
-    expect(validateRtspUrl('rtsp://192.168.1.196:554/stream1')).toBeUndefined();
+    expect(validateStreamUrl('rtsp://192.168.1.196:554/stream1')).toBeUndefined();
     expect(validateCamera(baseCamera)).toEqual({});
   });
 
-  it('refuse les URL invalides ou non RTSP', () => {
-    expect(validateRtspUrl('')).toBe("L'URL est obligatoire");
-    expect(validateRtspUrl('http://192.168.1.196/stream')).toMatch(/rtsp/);
-    expect(validateRtspUrl('rtsp://192.168.1.196/a b')).toMatch(/espace/);
-    expect(validateRtspUrl('pas-une-url')).toBe('URL invalide');
-    expect(validateRtspUrl('', false)).toBeUndefined();
+  it('accepte un flux HTTP (MJPEG)', () => {
+    expect(validateStreamUrl('http://192.168.1.84:81/stream?t=1')).toBeUndefined();
+    expect(validateStreamUrl('https://192.168.1.84/mjpg')).toBeUndefined();
+    expect(isHttpStreamUrl('http://192.168.1.84:81/stream')).toBe(true);
+    expect(isHttpStreamUrl('rtsp://192.168.1.84/stream')).toBe(false);
+  });
+
+  it('refuse les URL invalides ou de schéma non pris en charge', () => {
+    expect(validateStreamUrl('')).toBe("L'URL est obligatoire");
+    expect(validateStreamUrl('ftp://192.168.1.196/stream')).toMatch(/rtsp/);
+    expect(validateStreamUrl('rtsp://192.168.1.196/a b')).toMatch(/espace/);
+    expect(validateStreamUrl('pas-une-url')).toBe('URL invalide');
+    expect(validateStreamUrl('', false)).toBeUndefined();
     expect(validateCamera({ ...baseCamera, name: ' ', substream_url: 'ftp://x' })).toMatchObject({ name: expect.any(String), substream_url: expect.any(String) });
   });
 });
@@ -67,7 +74,7 @@ describe('formulaire caméra', () => {
     });
     renderWithProviders(<CameraForm camera={null} onSaved={onSaved} onCancel={vi.fn()} />);
     await userEvent.type(screen.getByLabelText('Nom'), 'Entrée');
-    await userEvent.type(screen.getByLabelText('URL RTSP du flux principal'), 'rtsp://10.0.0.5/stream1');
+    await userEvent.type(screen.getByLabelText('URL du flux principal (RTSP ou HTTP)'), 'rtsp://10.0.0.5/stream1');
     await userEvent.click(screen.getByRole('button', { name: 'Enregistrer' }));
     expect(await screen.findByText(/aucun réseau autorisé/)).toBeInTheDocument();
     expect(onSaved).not.toHaveBeenCalled();
