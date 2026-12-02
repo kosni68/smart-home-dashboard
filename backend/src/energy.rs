@@ -33,6 +33,10 @@ use crate::{
 pub struct MetricRef {
     pub device_id: Uuid,
     pub kind: String,
+    /// Topic MQTT de la liaison à utiliser quand l'équipement en comporte plusieurs
+    /// produisant le même type de mesure (absent : comportement historique).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topic: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -249,6 +253,18 @@ pub async fn validate_roles(db: &PgPool, roles: &EnergyRoles) -> AppResult<()> {
         if !exists {
             v.add(&format!("roles.{role}.device_id"), "équipement introuvable");
         }
+        if let Some(topic) = &m.topic {
+            let binding_exists: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM mqtt_bindings WHERE device_id = $1 AND topic = $2)",
+            )
+            .bind(m.device_id)
+            .bind(topic)
+            .fetch_one(db)
+            .await?;
+            if !binding_exists {
+                v.add(&format!("roles.{role}.topic"), "topic de liaison introuvable pour cet équipement");
+            }
+        }
     }
     v.finish()
 }
@@ -258,6 +274,8 @@ pub struct RoleValue {
     pub role: &'static str,
     pub device_id: Uuid,
     pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub topic: Option<String>,
     pub value: Option<f64>,
     pub unit: Option<String>,
     pub ts: Option<DateTime<Utc>>,
@@ -437,6 +455,9 @@ pub async fn hourly_energy(
              UNION ALL
              SELECT ts, value FROM measurements, cutoff
              WHERE device_id = $1 AND kind = $2 AND ts >= GREATEST($3, cutoff.at)
+               -- Quand un topic est précisé, seules les mesures brutes de cette liaison
+               -- comptent (les agrégats horaires ne distinguent pas les liaisons).
+               AND ($4::text IS NULL OR binding_id IN (SELECT id FROM mqtt_bindings WHERE device_id = $1 AND topic = $4))
          ),
          hours AS (SELECT date_trunc('hour', t) AS hour, max(mx) AS mx FROM src GROUP BY 1)
          SELECT hour, mx - LAG(mx) OVER (ORDER BY hour) FROM hours ORDER BY hour",
@@ -444,6 +465,7 @@ pub async fn hourly_energy(
     .bind(metric.device_id)
     .bind(&metric.kind)
     .bind(from - chrono::Duration::hours(1))
+    .bind(&metric.topic)
     .fetch_all(db)
     .await?;
     Ok(rows
@@ -555,6 +577,9 @@ pub async fn energy_by_period(
              UNION ALL
              SELECT ts, value, value FROM measurements, cutoff
              WHERE device_id = $1 AND kind = $2 AND ts >= GREATEST($3, cutoff.at)
+               -- Quand un topic est précisé, seules les mesures brutes de cette liaison
+               -- comptent (les agrégats horaires ne distinguent pas les liaisons).
+               AND ($6::text IS NULL OR binding_id IN (SELECT id FROM mqtt_bindings WHERE device_id = $1 AND topic = $6))
          ),
          grouped AS (
              SELECT date_trunc($4, t AT TIME ZONE $5) AS period, min(mn) AS mn, max(mx) AS mx, count(*) AS samples
@@ -572,6 +597,7 @@ pub async fn energy_by_period(
     .bind(from)
     .bind(period)
     .bind(timezone)
+    .bind(&metric.topic)
     .fetch_all(db)
     .await?;
     Ok(rows
@@ -611,7 +637,7 @@ pub async fn summary(
         .filter(|(role, _)| role.ends_with("_power"))
         .filter_map(|(role, metric)| {
             let m = metric.as_ref()?;
-            let reading = sensors.current(m.device_id, &m.kind);
+            let reading = sensors.current_for(m.device_id, &m.kind, m.topic.as_deref());
             let view = sensors.view(m.device_id, now);
             let (stale, offline) = view
                 .map(|v| (v.stale_after_seconds, v.offline_after_seconds))
@@ -620,6 +646,7 @@ pub async fn summary(
                 role,
                 device_id: m.device_id,
                 kind: m.kind.clone(),
+                topic: m.topic.clone(),
                 value: reading.as_ref().map(|r| r.value),
                 unit: reading.as_ref().map(|r| r.unit.clone()),
                 ts: reading.as_ref().map(|r| r.ts),
@@ -761,7 +788,22 @@ mod tests {
         roles.pv_power = Some(MetricRef {
             device_id: Uuid::new_v4(),
             kind: "pv_power".into(),
+            topic: None,
         });
         assert!(roles.is_configured());
+    }
+
+    #[test]
+    fn metric_ref_topic_is_optional_and_not_serialized_when_absent() {
+        let legacy: MetricRef = serde_json::from_str(r#"{"device_id":"67e55044-10b1-426f-9247-bb680e5fe0c8","kind":"power"}"#).unwrap();
+        assert_eq!(legacy.topic, None);
+        let json = serde_json::to_string(&legacy).unwrap();
+        assert!(!json.contains("topic"), "topic absent non sérialisé : {json}");
+
+        let with_topic: MetricRef = serde_json::from_str(
+            r#"{"device_id":"67e55044-10b1-426f-9247-bb680e5fe0c8","kind":"power","topic":"wattmetre/solaire"}"#,
+        )
+        .unwrap();
+        assert_eq!(with_topic.topic.as_deref(), Some("wattmetre/solaire"));
     }
 }

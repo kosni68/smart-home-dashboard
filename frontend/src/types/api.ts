@@ -1152,6 +1152,17 @@ export interface AllergyJournal {
 export interface MetricRef {
   device_id: Uuid;
   kind: string;
+  /** Topic MQTT de la liaison à utiliser quand l'équipement en expose plusieurs pour ce type de mesure. */
+  topic?: string | null;
+}
+
+/** Source de mesure reçue : un équipement, un type et, pour une liaison MQTT, son topic. */
+export interface MeasurementSource {
+  device_id: Uuid;
+  device_name: string;
+  kind: string;
+  unit: string;
+  topic: string | null;
 }
 
 export type EnergyRole =
@@ -1170,6 +1181,7 @@ export interface RoleValue {
   role: EnergyRole;
   device_id: Uuid;
   kind: string;
+  topic?: string | null;
   value: number | null;
   unit: string | null;
   ts: IsoDate | null;

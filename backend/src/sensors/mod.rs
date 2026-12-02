@@ -454,6 +454,19 @@ impl SensorRegistry {
             .cloned()
     }
 
+    /// Valeur courante d'une mesure, restreinte à une liaison (topic) précise quand
+    /// l'équipement en comporte plusieurs pour ce type de mesure.
+    pub fn current_for(&self, device_id: Uuid, kind: &str, topic: Option<&str>) -> Option<Reading> {
+        let reading = self.current(device_id, kind)?;
+        let topic = topic?;
+        let inner = self.inner.read().expect("verrou capteurs");
+        let binding = inner
+            .bindings
+            .iter()
+            .find(|b| b.device_id == device_id && b.topic == topic)?;
+        (reading.binding_id == Some(binding.id)).then_some(reading)
+    }
+
     pub fn views(&self, now: DateTime<Utc>) -> Vec<SensorView> {
         let inner = self.inner.read().expect("verrou capteurs");
         inner

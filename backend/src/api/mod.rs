@@ -89,6 +89,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/sensors", get(data_routes::sensors))
         .route("/measurements/kinds", get(data_routes::kinds))
+        .route("/measurements/sources", get(data_routes::measurement_sources))
         .route("/measurements/history", get(data_routes::history))
         .route("/measurements/extremes", get(data_routes::extremes))
         .route("/comfort", get(data_routes::comfort_report))
