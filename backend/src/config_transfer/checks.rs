@@ -88,6 +88,33 @@ pub(super) async fn check_settings(
         }
     }
     if sections.contains(&Section::Energy) {
+        // Topics des liaisons disponibles après import (fichier planifié + base courante).
+        let mut topics: HashMap<Uuid, HashSet<String>> = HashMap::new();
+        if let Some(devs) = file.get("devices").and_then(Value::as_array) {
+            for d in devs {
+                let Some(id) = d
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .and_then(|s| Uuid::parse_str(s).ok())
+                else {
+                    continue;
+                };
+                let set = topics.entry(id).or_default();
+                if let Some(bindings) = d.get("bindings").and_then(Value::as_array) {
+                    for b in bindings {
+                        if let Some(t) = b.get("topic").and_then(Value::as_str) {
+                            set.insert(t.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        let current: Vec<(Uuid, String)> = sqlx::query_as("SELECT device_id, topic FROM mqtt_bindings")
+            .fetch_all(&state.db)
+            .await?;
+        for (id, t) in current {
+            topics.entry(id).or_default().insert(t);
+        }
         for (role, metric) in next.energy.roles.entries_mut() {
             let Some(m) = metric.as_ref() else { continue };
             if validate_kind_name(&m.kind).is_err() {
@@ -98,6 +125,17 @@ pub(super) async fn check_settings(
                     "Énergie : équipement introuvable pour « {role} », rôle retiré."
                 ));
                 *metric = None;
+                continue;
+            }
+            if let Some(t) = &m.topic {
+                if !topics.get(&m.device_id).is_some_and(|s| s.contains(t)) {
+                    checks.warnings.push(format!(
+                        "Énergie : topic « {t} » introuvable pour « {role} », mesure conservée sans topic."
+                    ));
+                    if let Some(m) = metric.as_mut() {
+                        m.topic = None;
+                    }
+                }
             }
         }
     }

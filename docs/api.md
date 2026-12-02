@@ -66,6 +66,7 @@ Base : `/api` (servie par le backend, relayée par nginx). Réponses JSON, dates
 | PUT | `/babyphone/camera-settings` | 🛠 | Mêmes champs que `settings`, tous facultatifs (absents ou `null` : inchangés) : configuration relue, objets `night_vision` et `motion` renvoyés complets par `Camera.SetConfig` avec les seuls changements, puis relus ; réponse comme `GET` ; changements journalisés (catégorie `config`) ; 403 si les commandes sont désactivées (`security.device_commands_enabled`), 422 hors bornes, 400 si la caméra refuse |
 | GET | `/sensors` | 👁 | Capteurs : état de santé, fraîcheur, dernières valeurs, liaisons et statistiques |
 | GET | `/measurements/kinds` | 👁 | Types de mesures connus (unité, plage plausible) |
+| GET | `/measurements/sources` | 👁 | Sources reçues : `{device_id, device_name, kind, unit, topic}` (topic de la liaison MQTT, `null` sinon) — permet de choisir le topic d'un équipement parmi plusieurs |
 | GET | `/measurements/history?kind=temperature&range=24h\|7d\|30d\|365d[&from&to][&device_ids=a,b]` | 👁 | Séries agrégées (`bucket_seconds`, `source` = `raw` ou `hourly`) ; chaque point porte `avg`, `min`, `max` |
 | GET | `/measurements/extremes?kind=temperature&period=today\|24h[&device_ids=a,b]` | 👁 | Minimum et maximum par capteur avec leurs horodatages (`today` : depuis minuit, fuseau configuré) |
 | GET | `/comfort` | 👁 | Conseil d'aération par pièce : air intérieur/extérieur (humidité absolue, point de rosée), `verdict` ∈ `open, brief, closed, neutral`, arguments `pros`/`cons` |

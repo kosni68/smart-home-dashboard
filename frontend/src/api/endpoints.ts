@@ -51,6 +51,7 @@ import type {
   HouseState,
   KindInfo,
   MatterStatus,
+  MeasurementSource,
   MeResponse,
   MqttPublishInput,
   MqttStatus,
@@ -91,6 +92,7 @@ export const keys = {
   babyphoneCamera: ['babyphone-camera'] as const,
   sensors: ['sensors'] as const,
   kinds: ['kinds'] as const,
+  measurementSources: ['measurement-sources'] as const,
   history: (kind: string, range: string, ids: string) => ['history', kind, range, ids] as const,
   historyAll: ['history'] as const,
   /** Mini-courbes des cartes : hors de « history », pas relancées à chaque mesure reçue. */
@@ -186,6 +188,7 @@ export const api = {
   setBabyphoneCameraSettings: (changes: Partial<CameraTuning>) => http.put<CameraTuningView>('/babyphone/camera-settings', changes),
   sensors: () => http.get<SensorView[]>('/sensors'),
   kinds: () => http.get<KindInfo[]>('/measurements/kinds'),
+  measurementSources: () => http.get<MeasurementSource[]>('/measurements/sources'),
   /** `range` : période prédéfinie (`24h`, `7d`, `30d`, `365d`) ou plage libre en millisecondes. */
   history: (kind: string, range: string | { from: number; to: number }, deviceIds?: string[]) =>
     http.get<HistoryResponse>(
