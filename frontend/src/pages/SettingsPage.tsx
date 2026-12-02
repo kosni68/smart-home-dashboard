@@ -447,6 +447,18 @@ const energyRoleLabels: Record<EnergyRole, string> = {
   grid_export_energy_total: 'Injection cumulée (Wh)',
 };
 
+/** Unité attendue pour chaque grandeur : seules les mesures de cette unité sont proposées. */
+const energyRoleUnits: Record<EnergyRole, string> = {
+  pv_power: 'W',
+  consumption_power: 'W',
+  grid_import_power: 'W',
+  grid_export_power: 'W',
+  pv_energy_total: 'Wh',
+  consumption_energy_total: 'Wh',
+  grid_import_energy_total: 'Wh',
+  grid_export_energy_total: 'Wh',
+};
+
 function EnergySettings() {
   const s = useSection('energy');
   const sources = useQuery({ queryKey: keys.measurementSources, queryFn: api.measurementSources });
@@ -455,6 +467,7 @@ function EnergySettings() {
   const metrics = (sources.data ?? []).map((m) => ({
     device_id: m.device_id,
     kind: m.kind,
+    unit: m.unit,
     topic: m.topic ?? null,
     label: m.topic
       ? `${m.device_name} — ${kindLabel(m.kind)} (${m.unit}) · ${m.topic}`
@@ -484,19 +497,27 @@ function EnergySettings() {
         <>
           <fieldset className="flex flex-col gap-3 rounded-xl border border-line p-3">
             <legend className="px-1 text-sm font-medium text-ink">Sources de mesure</legend>
-            <p className="text-xs text-muted">Associez chaque grandeur à une mesure d'un équipement (onduleur, compteur...). Seules les mesures déjà reçues sont proposées.</p>
+            <p className="text-xs text-muted">Associez chaque grandeur à une mesure d'un équipement (onduleur, compteur...). Seules les mesures reçues récemment et de la bonne unité sont proposées.</p>
             <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
               {(Object.keys(energyRoleLabels) as EnergyRole[]).map((role) => {
                 const current = d.roles[role] ?? null;
+                const candidates = metrics.filter((m) => m.unit === energyRoleUnits[role]);
+                const matches = (m: (typeof metrics)[number]) =>
+                  !!current && m.device_id === current.device_id && m.kind === current.kind && m.topic === (current.topic ?? null);
+                const currentReceived = metrics.find(matches);
                 return (
                   <Field key={role} label={energyRoleLabels[role]}>
                     {(p) => (
                       <Select {...p} value={roleValue(current)} onChange={(e) => setRole(role, e.target.value)}>
                         <option value="">Non configuré</option>
-                        {current && !metrics.some((m) => m.device_id === current.device_id && m.kind === current.kind && m.topic === (current.topic ?? null)) && (
-                          <option value={roleValue(current)}>Mesure configurée (aucune donnée reçue)</option>
+                        {current && !candidates.some(matches) && (
+                          <option value={roleValue(current)}>
+                            {currentReceived
+                              ? `${currentReceived.label} — unité incompatible`
+                              : 'Mesure configurée (aucune donnée reçue)'}
+                          </option>
                         )}
-                        {metrics.map((m) => (
+                        {candidates.map((m) => (
                           <option key={`${m.device_id}-${m.kind}-${m.topic ?? ''}`} value={roleValue(m)}>
                             {m.label}
                           </option>

@@ -66,6 +66,13 @@ pub struct MeasurementSource {
     pub topic: Option<String>,
 }
 
+/// Fenêtre au-delà de laquelle une source muette n'est plus proposée.
+const MEASUREMENT_SOURCE_WINDOW_DAYS: i32 = 7;
+
+/// Ne retient que les sources encore actives : mesure reçue récemment et, pour
+/// une mesure MQTT, liaison toujours existante, activée et rattachée au même
+/// équipement (les liaisons supprimées, désactivées ou recréées lors d'un import
+/// laissent sinon des sources fantômes dans l'historique).
 pub async fn measurement_sources(
     State(state): State<AppState>,
     Viewer(_): Viewer,
@@ -75,8 +82,13 @@ pub async fn measurement_sources(
          FROM measurements m
          JOIN devices d ON d.id = m.device_id
          LEFT JOIN mqtt_bindings b ON b.id = m.binding_id
+         WHERE m.ts > now() - make_interval(days => $1)
+           AND d.enabled
+           AND (m.binding_id IS NULL
+                OR (b.id IS NOT NULL AND b.enabled AND b.device_id = m.device_id))
          ORDER BY d.name, m.kind, b.topic",
     )
+    .bind(MEASUREMENT_SOURCE_WINDOW_DAYS)
     .fetch_all(&state.db)
     .await?;
     Ok(Json(rows))
