@@ -103,3 +103,73 @@ async fn energy_role_can_target_a_specific_topic(pool: PgPool) {
     assert_eq!(s, StatusCode::OK, "{summary}");
     assert!(summary["roles"]["pv_energy_total"]["topic"].is_null(), "{summary}");
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn measurement_sources_hide_stale_sources(pool: PgPool) {
+    let app = setup(pool).await;
+    let admin = app.admin().await;
+    let viewer = app.viewer().await;
+
+    let (s, device, _) = app
+        .call(
+            Method::POST,
+            "/api/devices",
+            Some(&admin),
+            Some(json!({"name": "compteur", "kind": "sensor"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{device}");
+    let id: Uuid = device["id"].as_str().unwrap().parse().unwrap();
+    let decoder = json!({"format": "json", "fields": [{"path": "v", "kind": "power"}]});
+    let mut bindings = Vec::new();
+    for topic in ["compteur/actif", "compteur/supprime", "compteur/desactive", "compteur/ancien"] {
+        let (s, b, _) = app
+            .call(
+                Method::POST,
+                &format!("/api/devices/{id}/bindings"),
+                Some(&admin),
+                Some(json!({"topic": topic, "decoder": decoder, "stale_after_seconds": 600})),
+            )
+            .await;
+        assert_eq!(s, StatusCode::CREATED, "{b}");
+        bindings.push(Uuid::parse_str(b["id"].as_str().unwrap()).unwrap());
+    }
+    // Une mesure par liaison ; celle de « compteur/ancien » date de 30 jours.
+    for (i, (b, age_hours)) in bindings.iter().zip([1, 2, 3, 30 * 24]).enumerate() {
+        sqlx::query(
+            "INSERT INTO measurements (device_id, kind, ts, value, unit, binding_id, received_at)
+             VALUES ($1, 'power', now() - ($2 || ' hours')::interval - ($3 || ' seconds')::interval, 10, 'W', $4, now())",
+        )
+        .bind(id)
+        .bind(age_hours.to_string())
+        .bind(i.to_string())
+        .bind(b)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    }
+    // Liaison supprimée (ses mesures restent en base) et liaison désactivée.
+    sqlx::query("DELETE FROM mqtt_bindings WHERE id = $1")
+        .bind(bindings[1])
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE mqtt_bindings SET enabled = FALSE WHERE id = $1")
+        .bind(bindings[2])
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+
+    let (s, sources, _) = app
+        .call(Method::GET, "/api/measurements/sources", Some(&viewer), None)
+        .await;
+    assert_eq!(s, StatusCode::OK, "{sources}");
+    let entries: Vec<&Value> = sources
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|x| x["device_id"].as_str() == Some(id.to_string().as_str()))
+        .collect();
+    assert_eq!(entries.len(), 1, "{sources}");
+    assert_eq!(entries[0]["topic"], "compteur/actif");
+}
