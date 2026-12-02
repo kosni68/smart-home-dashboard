@@ -47,6 +47,20 @@ use crate::{
 pub const PROTOCOLS: [&str; 3] = ["auto", "webrtc", "hls"];
 pub const TRANSCODES: [&str; 3] = ["none", "h264_720p", "h264_1080p"];
 
+/// Codecs vidéo que les navigateurs courants savent décoder en WebRTC/HLS.
+/// Tout autre codec vidéo (H.265, MJPEG…) exige un transcodage côté passerelle.
+const BROWSER_VIDEO_CODECS: [&str; 4] = ["H264", "VP8", "VP9", "AV1"];
+
+/// Transcodage à appliquer automatiquement selon les codecs sondés sur la
+/// caméra : H.264 1080p si le flux vidéo utilise un codec non décodable par
+/// les navigateurs, sinon aucun.
+fn auto_transcode_for(probed: &[String]) -> Transcode {
+    match probed.iter().find(|c| mediamtx::is_video_codec(c)) {
+        Some(c) if !BROWSER_VIDEO_CODECS.contains(&c.to_ascii_uppercase().as_str()) => Transcode::H264p1080,
+        _ => Transcode::None,
+    }
+}
+
 #[derive(Debug, Clone, FromRow)]
 pub struct CameraRow {
     pub id: Uuid,
@@ -529,6 +543,9 @@ pub struct CameraService {
     statuses: RwLock<HashMap<Uuid, CameraStatus>>,
     /// Codecs annoncés par la caméra (RTSP DESCRIBE), connus même flux en veille.
     probes: RwLock<ProbeCache>,
+    /// Dernière décision de transcodage automatique, par caméra (pour ne
+    /// journaliser un événement que lors d'un changement).
+    auto_transcode: RwLock<HashMap<Uuid, Transcode>>,
     gateway: RwLock<GatewayStatus>,
     sync_requested: Notify,
     /// Enregistrements en cours, par caméra.
@@ -556,6 +573,7 @@ impl CameraService {
             client,
             statuses: RwLock::new(HashMap::new()),
             probes: RwLock::new(HashMap::new()),
+            auto_transcode: RwLock::new(HashMap::new()),
             gateway: RwLock::new(gateway),
             sync_requested: Notify::new(),
             recordings: Mutex::new(HashMap::new()),
@@ -658,6 +676,44 @@ impl CameraService {
     pub(crate) fn remove_status(&self, id: Uuid) {
         self.statuses.write().expect("verrou caméras").remove(&id);
     }
+
+    /// Transcodage effectif d'une caméra : celui demandé, sauf si la caméra
+    /// publie un codec vidéo que les navigateurs ne savent pas décoder (ex.
+    /// H.265) — un transcodage H.264 est alors appliqué automatiquement, pour
+    /// que le flux soit lisible quel que soit le navigateur.
+    pub(crate) async fn effective_transcode(&self, app: &AppState, cam: &CameraRow) -> Transcode {
+        let configured = Transcode::parse(&cam.transcode).unwrap_or(Transcode::None);
+        if configured != Transcode::None {
+            return configured;
+        }
+        let decision = match parse_stream_url(&cam.stream_url) {
+            Ok(t) => {
+                let codecs = self.probed_codecs(cam.id, &t.sanitized, &t.host, t.port).await;
+                auto_transcode_for(&codecs)
+            }
+            Err(_) => Transcode::None,
+        };
+        let mut decisions = self.auto_transcode.write().expect("verrou transcodage");
+        if decisions.get(&cam.id) != Some(&decision) {
+            if decision != Transcode::None {
+                tracing::warn!(
+                    camera = %cam.name,
+                    "codec du flux non décodable par les navigateurs : transcodage H.264 1080p appliqué automatiquement"
+                );
+                app.events.emit(NewEvent::new(
+                    Category::Camera,
+                    Severity::Warning,
+                    "cameras",
+                    format!(
+                        "Caméra « {} » : le flux utilise un codec non décodable par les navigateurs, transcodage H.264 1080p appliqué automatiquement",
+                        cam.name
+                    ),
+                ));
+            }
+            decisions.insert(cam.id, decision);
+        }
+        decision
+    }
 }
 
 /// Aligne la configuration MediaMTX sur les caméras enregistrées.
@@ -669,7 +725,7 @@ pub async fn reconcile(app: &AppState, client: &MediaMtxClient) -> Result<usize,
     let hook_token = mediamtx::hook_token(app.config.secret_key.expose());
     let mut desired: BTreeMap<String, Value> = BTreeMap::new();
     for cam in cameras.iter().filter(|c| c.enabled) {
-        let transcode = Transcode::parse(&cam.transcode).unwrap_or(Transcode::None);
+        let transcode = app.cameras.effective_transcode(app, cam).await;
         let recording = display.recording_enabled.then(|| RecordingSpec {
             active: app.cameras.recording_until(cam.id).is_some(),
             retention_days: display.recording_retention_days,
@@ -934,6 +990,36 @@ mod tests {
 
     fn lan() -> NetworkPolicy {
         NetworkPolicy::new(vec!["192.168.1.0/24".parse().unwrap()])
+    }
+
+    fn codecs(list: &[&str]) -> Vec<String> {
+        list.iter().map(|c| c.to_string()).collect()
+    }
+
+    #[test]
+    fn auto_transcode_leaves_browser_codecs_alone() {
+        for probed in [
+            codecs(&["H264", "MPEG4Audio"]),
+            codecs(&["VP8"]),
+            codecs(&["VP9", "Opus"]),
+            codecs(&["AV1"]),
+            codecs(&["MPEG4Audio"]),
+            Vec::new(),
+        ] {
+            assert_eq!(auto_transcode_for(&probed), Transcode::None, "codecs : {probed:?}");
+        }
+    }
+
+    #[test]
+    fn auto_transcode_converts_undecodable_video_codecs() {
+        for probed in [
+            codecs(&["H265", "MPEG4Audio"]),
+            codecs(&["h265"]),
+            codecs(&["MJPEG"]),
+            codecs(&["MPEG4VIDEO"]),
+        ] {
+            assert_eq!(auto_transcode_for(&probed), Transcode::H264p1080, "codecs : {probed:?}");
+        }
     }
 
     #[tokio::test]
