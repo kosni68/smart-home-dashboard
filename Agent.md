@@ -1,5 +1,5 @@
 
-# Consignes pour Claude Code
+# Consignes pour l'agent Mistral
 
 > **Compte GitHub utilisant l'agent Mistral :** pour ce compte,
 > la branche principale de référence n'est pas `main` mais
@@ -10,13 +10,13 @@
 ## 0. Mission et autonomie
 
 Ce projet est développé simultanément par plusieurs sessions
-Claude Code autonomes.
+de l'agent Mistral autonomes.
 
 L'utilisateur travaille dans le checkout principal sur `dev-manoria`.
 Ce checkout lui est réservé.
 
 Pour toute tâche nécessitant une modification de fichiers,
-Claude doit gérer de manière autonome le cycle complet :
+l'agent Mistral doit gérer de manière autonome le cycle complet :
 
 1. Créer et rejoindre son propre Git worktree.
 2. Créer ou utiliser sa branche dédiée.
@@ -44,8 +44,8 @@ Autorisation permanente :
 - Supprimer ses propres worktrees devenus inutiles.
 
 Ne pas redemander d'autorisation métier pour ces actions
-ordinaires, sous réserve des permissions techniques Claude
-Code et des protections GitHub.
+ordinaires, sous réserve des permissions techniques de
+l'agent Mistral et des protections GitHub.
 
 Cette autorisation n'inclut pas :
 - Le push direct sur dev-manoria.
@@ -94,7 +94,7 @@ Types :
 feat, fix, chore, docs, refactor, test.
 
 Les noms `worktree-*` créés automatiquement par
-Claude Code sont autorisés.
+l'agent Mistral sont autorisés.
 
 La branche de départ doit correspondre à la dernière
 version disponible de origin/dev-manoria.
@@ -155,7 +155,7 @@ Porter une attention particulière aux :
 - configurations globales ;
 - workflows GitHub Actions ;
 - configurations Docker ;
-- fichiers CLAUDE.md.
+- fichiers Agent.md.
 
 Avant toute modification importante de ces éléments :
 - Vérifier les PR concurrentes.
