@@ -1504,8 +1504,12 @@ export interface Settings {
 export interface SettingsResponse extends Partial<Settings> {
   meta: {
     mqtt_password_source?: PasswordSource;
-    /** Broker intégré : disponible en déploiement Docker uniquement. */
-    mqtt_broker?: { available: boolean; public_port: number; dashboard_username: string };
+    /**
+     * Broker intégré : disponible en déploiement Docker uniquement.
+     * `public_host` : IP LAN de la machine Docker (MQTT_BROKER_PUBLIC_HOST ou
+     * WEBRTC_PUBLIC_HOST), `null` si elle n'est pas configurée.
+     */
+    mqtt_broker?: { available: boolean; public_port: number; public_host?: string | null; dashboard_username: string };
     allowed_networks?: string[];
     cookie_secure?: boolean;
     gateway_enabled?: boolean;

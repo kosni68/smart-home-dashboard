@@ -522,6 +522,7 @@ pub async fn get_settings(
                 "mqtt_broker": {
                     "available": state.config.mqtt.broker_config_dir.is_some(),
                     "public_port": state.config.mqtt.broker_public_port,
+                    "public_host": state.config.mqtt.broker_public_host,
                     "dashboard_username": broker::DASHBOARD_USERNAME,
                 },
                 "allowed_networks": state.config.allowed_networks.iter().map(ToString::to_string).collect::<Vec<_>>(),

@@ -49,6 +49,10 @@ pub struct MqttEnvConfig {
     pub broker_host: String,
     /// Broker intégré : port publié aux modules du réseau local (affichage).
     pub broker_public_port: u16,
+    /// Broker intégré : adresse de la machine Docker sur le réseau local, à
+    /// saisir dans les modules (affichage). `None` : l'interface se rabat sur
+    /// l'adresse ouverte dans le navigateur, sauf si c'est la boucle locale.
+    pub broker_public_host: Option<String>,
     /// Broker intégré : volume partagé avec le conteneur Mosquitto, où sont
     /// écrits les comptes et le pont. `None` hors Docker : broker indisponible.
     pub broker_config_dir: Option<PathBuf>,
@@ -208,6 +212,7 @@ impl AppConfig {
                 client_id: get("MQTT_CLIENT_ID").unwrap_or_else(|| "smart-home-dashboard".into()),
                 broker_host: get("MQTT_BROKER_HOST").unwrap_or_else(|| "mosquitto".into()),
                 broker_public_port: parse_or(&get, "MQTT_BROKER_PORT", "1883")?,
+                broker_public_host: get("MQTT_BROKER_PUBLIC_HOST"),
                 broker_config_dir: get("MQTT_BROKER_CONFIG_DIR").map(PathBuf::from),
             },
             mediamtx: MediaMtxConfig {
@@ -336,6 +341,17 @@ mod tests {
         ])
         .unwrap();
         assert!(cfg.mqtt.password.is_none());
+    }
+
+    #[test]
+    fn broker_public_host_is_optional() {
+        let base = [("DATABASE_URL", "postgres://x"), ("APP_SECRET_KEY", KEY)];
+        assert!(config_from(&base).unwrap().mqtt.broker_public_host.is_none());
+        // Valeur vide (WEBRTC_PUBLIC_HOST absent du .env) : comme absente.
+        let empty = config_from(&[base[0], base[1], ("MQTT_BROKER_PUBLIC_HOST", "")]).unwrap();
+        assert!(empty.mqtt.broker_public_host.is_none());
+        let set = config_from(&[base[0], base[1], ("MQTT_BROKER_PUBLIC_HOST", " 192.168.1.20 ")]).unwrap();
+        assert_eq!(set.mqtt.broker_public_host.as_deref(), Some("192.168.1.20"));
     }
 
     #[test]

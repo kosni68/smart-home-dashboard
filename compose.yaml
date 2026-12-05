@@ -100,8 +100,11 @@ services:
       MQTT_USERNAME: ${MQTT_USERNAME:-}
       MQTT_PASSWORD: ${MQTT_PASSWORD:-}
       MQTT_CLIENT_ID: ${MQTT_CLIENT_ID:-smart-home-dashboard}
-      # Broker intégré : port annoncé aux modules dans Configuration › MQTT.
+      # Broker intégré : adresse et port annoncés aux modules dans
+      # Configuration › MQTT (adresse : IP LAN de la machine Docker, par
+      # défaut celle déjà donnée pour WebRTC).
       MQTT_BROKER_PORT: ${MQTT_BROKER_PORT:-1883}
+      MQTT_BROKER_PUBLIC_HOST: ${MQTT_BROKER_PUBLIC_HOST:-${WEBRTC_PUBLIC_HOST:-}}
       MEDIAMTX_API_URL: http://mediamtx:9997
       MEDIAMTX_PLAYBACK_URL: http://mediamtx:9996
       MEDIAMTX_API_USER: ${MEDIAMTX_API_USER:?définissez MEDIAMTX_API_USER dans .env}

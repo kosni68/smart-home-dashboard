@@ -180,6 +180,7 @@ Le fichier `.env` n'est **jamais versionné** (`.gitignore`). Modèle : [`.env.e
 | `MQTT_HOST`, `MQTT_PORT`, `MQTT_USERNAME` | Broker existant (valeurs initiales, modifiables dans l'interface) | `192.168.1.171`, `1883`, `ha-mqtt` |
 | `MQTT_PASSWORD` | Mot de passe du broker existant (utilisé tant qu'aucun mot de passe n'est saisi dans l'interface) | — |
 | `MQTT_BROKER_PORT` | Port publié du broker intégré, joint par les modules du réseau local | `1883` |
+| `MQTT_BROKER_PUBLIC_HOST` | Adresse du broker intégré affichée pour les modules (IP LAN de la machine Docker) ; vide : `WEBRTC_PUBLIC_HOST` | — |
 | `MEDIAMTX_API_USER`, `MEDIAMTX_API_PASSWORD` | Identifiants de l'API interne de MediaMTX | — |
 | `WEBRTC_PUBLIC_HOST` | **IP LAN de la machine Docker**, annoncée aux navigateurs pour WebRTC | `192.168.1.20` |
 | `WEBRTC_PORT` | Port ICE WebRTC publié (UDP) | `8189` |
@@ -217,7 +218,7 @@ Configuration › MQTT › « Broker MQTT » propose trois modes, appliqués à 
 
 Broker intégré (modes « Interne » et « Mixte ») :
 
-- **Modules** (Shelly, Tasmota, Zigbee2MQTT…) : broker `<IP de la machine Docker>:1883` (`MQTT_BROKER_PORT`, adresse rappelée dans l'interface), avec un compte de la carte « Broker intégré ». Ressaisir un nom existant remplace son mot de passe ; seule son empreinte est conservée (au format de `mosquitto_passwd`), il n'est jamais réaffiché.
+- **Modules** (Shelly, Tasmota, Zigbee2MQTT…) : broker `<IP de la machine Docker>:1883` (`MQTT_BROKER_PORT`, adresse rappelée dans l'interface : `MQTT_BROKER_PUBLIC_HOST`, sinon `WEBRTC_PUBLIC_HOST`, sinon l'adresse ouverte dans le navigateur ; jamais `localhost`, que les modules ne peuvent pas joindre), avec un compte de la carte « Broker intégré ». Ressaisir un nom existant remplace son mot de passe ; seule son empreinte est conservée (au format de `mosquitto_passwd`), il n'est jamais réaffiché.
 - **Tableau de bord** : compte `smart-home-dashboard` au mot de passe généré automatiquement (chiffré en base), sans configuration. Connexion anonyme refusée.
 - Les comptes sont rechargés à chaud, sans déconnecter les modules. Un changement de mode ou de pont redémarre le broker, et les modules se reconnectent en quelques secondes.
 - Messages retenus (annonces de découverte, derniers états) et sessions persistantes conservés dans le volume `mosquitto-data`.
