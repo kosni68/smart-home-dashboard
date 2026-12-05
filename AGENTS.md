@@ -1,22 +1,22 @@
 
-# Consignes pour l'agent Mistral
+# Consignes pour l'agent
 
-> **Compte GitHub utilisant l'agent Mistral :** pour ce compte,
+> **Compte GitHub utilisant l'agent :** pour ce compte,
 > la branche principale de référence n'est pas `main` mais
-> `dev-manoria`. Dans tout ce fichier, les mentions de la branche
+> `dev-Nico`. Dans tout ce fichier, les mentions de la branche
 > principale (base des branches, cible des pull requests, branche
-> de fusion) désignent `dev-manoria`.
+> de fusion) désignent `dev-Nico`.
 
 ## 0. Mission et autonomie
 
 Ce projet est développé simultanément par plusieurs sessions
-de l'agent Mistral autonomes.
+de l'agent autonomes.
 
-L'utilisateur travaille dans le checkout principal sur `dev-manoria`.
+L'utilisateur travaille dans le checkout principal sur `dev-Nico`.
 Ce checkout lui est réservé.
 
 Pour toute tâche nécessitant une modification de fichiers,
-l'agent Mistral doit gérer de manière autonome le cycle complet :
+l'agent doit gérer de manière autonome le cycle complet :
 
 1. Créer et rejoindre son propre Git worktree.
 2. Créer ou utiliser sa branche dédiée.
@@ -24,7 +24,7 @@ l'agent Mistral doit gérer de manière autonome le cycle complet :
 4. Développer et tester la fonctionnalité.
 5. Créer les commits.
 6. Pousser la branche vers GitHub.
-7. Ouvrir une pull request vers `dev-manoria`.
+7. Ouvrir une pull request vers `dev-Nico`.
 8. Contrôler la CI et les éventuels conflits.
 9. Corriger les problèmes détectés.
 10. Fusionner automatiquement la PR lorsque les
@@ -45,10 +45,10 @@ Autorisation permanente :
 
 Ne pas redemander d'autorisation métier pour ces actions
 ordinaires, sous réserve des permissions techniques de
-l'agent Mistral et des protections GitHub.
+l'agent et des protections GitHub.
 
 Cette autorisation n'inclut pas :
-- Le push direct sur dev-manoria.
+- Le push direct sur dev-Nico.
 - Le contournement des protections GitHub.
 - Les opérations destructives sur des données partagées.
 - La modification du worktree d'une autre session.
@@ -69,7 +69,7 @@ Au début de chaque tâche nécessitant des modifications :
 
 Si EnterWorktree n'est pas disponible :
 - Créer un worktree avec git worktree add.
-- Utiliser une branche unique issue de origin/dev-manoria.
+- Utiliser une branche unique issue de origin/dev-Nico.
 - Ne jamais changer de branche dans le checkout principal.
 - Continuer exclusivement dans le nouveau répertoire
   isolé, avec le répertoire de travail adapté.
@@ -94,17 +94,17 @@ Types :
 feat, fix, chore, docs, refactor, test.
 
 Les noms `worktree-*` créés automatiquement par
-l'agent Mistral sont autorisés.
+l'agent sont autorisés.
 
 La branche de départ doit correspondre à la dernière
-version disponible de origin/dev-manoria.
+version disponible de origin/dev-Nico.
 
 Avant de modifier le code, vérifier la base Git.
 
 Ne jamais :
 - Exécuter git switch dans le checkout principal.
-- Committer directement sur dev-manoria.
-- Pousser directement sur dev-manoria.
+- Committer directement sur dev-Nico.
+- Pousser directement sur dev-Nico.
 - Faire de reset --hard sur un worktree partagé.
 - Modifier ou supprimer le travail d'une autre session.
 - Forcer le push sur une branche partagée.
@@ -229,7 +229,7 @@ Une fois la fonctionnalité terminée et testée :
 2. Committer les changements restants.
 3. Pousser la branche dédiée.
 4. Vérifier si une PR existe déjà.
-5. Sinon, créer une PR vers dev-manoria avec gh pr create --base dev-manoria.
+5. Sinon, créer une PR vers dev-Nico avec gh pr create --base dev-Nico.
 6. Vérifier le contenu de la PR.
 
 Format du titre :
@@ -242,7 +242,7 @@ La description doit indiquer :
 - Risques.
 - Dépendances éventuelles.
 
-Ne jamais créer une PR directement depuis dev-manoria.
+Ne jamais créer une PR directement depuis dev-Nico.
 
 ## 9. Validation et fusion automatique
 
@@ -257,7 +257,7 @@ mais uniquement lorsque toutes les conditions sont réunies :
 - Aucun conflit Git non résolu n'existe.
 - Aucune dépendance non fusionnée ne bloque la PR.
 - Aucun problème fonctionnel connu ne bloque la fusion.
-- Les protections de dev-manoria sont respectées.
+- Les protections de dev-Nico sont respectées.
 
 Privilégier GitHub Merge Queue si elle est configurée.
 
@@ -283,17 +283,17 @@ la demander et laisser la PR ouverte.
 Ne jamais déclarer une PR fusionnée simplement
 parce que l'auto-merge a été activé.
 
-## 10. Changements concurrents sur dev-manoria
+## 10. Changements concurrents sur dev-Nico
 
 Avant la fusion :
 - Récupérer les dernières références distantes.
-- Vérifier si dev-manoria a changé.
+- Vérifier si dev-Nico a changé.
 - Identifier les incompatibilités potentielles.
 - Laisser la merge queue retester la combinaison
   des changements si elle est disponible.
 
 Si une mise à jour de branche est nécessaire :
-- Intégrer origin/dev-manoria dans la branche du worktree.
+- Intégrer origin/dev-Nico dans la branche du worktree.
 - Résoudre les conflits simples sans perte de code.
 - Relancer les tests après résolution.
 - Pousser les corrections.
@@ -344,7 +344,7 @@ sans vérifier son résultat.
 1. Préserver le checkout principal de l'utilisateur.
 2. Ne jamais écraser le travail d'un autre agent.
 3. Communiquer les changements transversaux.
-4. Ne jamais contourner les protections de dev-manoria.
+4. Ne jamais contourner les protections de dev-Nico.
 5. Privilégier la validation automatique et la CI.
 6. Fusionner sans intervention lorsque c'est sûr.
 7. Demander de l'aide uniquement en cas de blocage réel.
