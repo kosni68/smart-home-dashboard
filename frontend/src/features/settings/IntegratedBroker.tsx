@@ -9,6 +9,7 @@ import { Card, CardBody, CardHeader } from '@/components/ui/card';
 import { ConfirmDialog } from '@/components/ui/dialog';
 import { Field, FormError, Input } from '@/components/ui/form';
 import { useToast } from '@/hooks/useToast';
+import { brokerHostForModules } from '@/lib/mqtt';
 import type { SettingsResponse } from '@/types/api';
 
 /**
@@ -46,7 +47,8 @@ export function IntegratedBroker({ meta, saved }: { meta: SettingsResponse['meta
     onSuccess: setTestResult,
     onError: (e) => setTestResult({ ok: false, message: errorMessage(e) }),
   });
-  const address = `${window.location.hostname}:${meta?.public_port ?? 1883}`;
+  const port = meta?.public_port ?? 1883;
+  const host = brokerHostForModules(meta?.public_host, window.location.hostname);
   const existing = accounts.data?.some((a) => a.username === username.trim());
 
   return (
@@ -54,11 +56,22 @@ export function IntegratedBroker({ meta, saved }: { meta: SettingsResponse['meta
       <CardHeader
         title="Broker intégré"
         icon={<Box className="size-4" aria-hidden />}
-        description={`Dans les modules (Shelly, Tasmota, Zigbee2MQTT…), saisissez le broker ${address} et l'un des comptes ci-dessous.`}
+        description={
+          host
+            ? `Dans les modules (Shelly, Tasmota, Zigbee2MQTT…), saisissez le broker ${host}:${port} et l'un des comptes ci-dessous.`
+            : `Dans les modules (Shelly, Tasmota, Zigbee2MQTT…), saisissez comme broker l'adresse IP de cette machine sur le réseau local, port ${port}, et l'un des comptes ci-dessous.`
+        }
       />
       <CardBody className="flex flex-col gap-3 text-sm">
         {meta && !meta.available && (
           <p className="text-critical">Indisponible : le broker intégré nécessite le déploiement Docker (service « mosquitto »).</p>
+        )}
+        {!host && (
+          <p className="text-warning">
+            Adresse de cette machine inconnue : « localhost » ne désigne pas ce serveur pour les modules. Indiquez son IP sur le réseau local dans{' '}
+            <code className="font-mono">WEBRTC_PUBLIC_HOST</code> ou <code className="font-mono">MQTT_BROKER_PUBLIC_HOST</code> du fichier .env (ex. : 192.168.1.20),
+            puis relancez le backend (<code className="font-mono">docker compose up -d backend</code>), ou ouvrez le tableau de bord par cette IP.
+          </p>
         )}
         {!saved && <p className="text-warning">Enregistrez le mode ci-dessus pour démarrer le broker intégré.</p>}
 

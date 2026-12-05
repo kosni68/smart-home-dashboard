@@ -252,3 +252,19 @@ export function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} o`;
   return `${(bytes / 1024).toLocaleString('fr-FR', { maximumFractionDigits: 1 })} Ko`;
 }
+
+/** Boucle locale (localhost, 127.x, ::1) : adresse que les modules du réseau ne peuvent pas joindre. */
+export function isLoopbackHost(host: string): boolean {
+  const h = host.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  return h === 'localhost' || h.endsWith('.localhost') || h === '::1' || h === '0.0.0.0' || /^127\./.test(h);
+}
+
+/**
+ * Adresse du broker intégré à saisir dans les modules : celle configurée côté
+ * serveur (IP LAN de la machine Docker), sinon celle ouverte dans le navigateur
+ * si elle est joignable depuis le réseau, sinon `null` (inconnue).
+ */
+export function brokerHostForModules(configured: string | null | undefined, pageHost: string): string | null {
+  if (configured?.trim()) return configured.trim();
+  return pageHost && !isLoopbackHost(pageHost) ? pageHost : null;
+}
