@@ -296,4 +296,24 @@ describe('navigation responsive', () => {
     await userEvent.click(within(drawer).getByRole('link', { name: /températures/i }));
     expect(screen.queryByRole('dialog', { name: 'Menu de navigation' })).not.toBeInTheDocument();
   });
+
+  it('range les pages de consultation à part des réglages et du diagnostic', async () => {
+    mockFetch({ '/alerts': { items: [], limit: 50, offset: 0, has_more: false }, '/settings': { meta: {} } });
+    renderWithProviders(
+      <AppShell>
+        <p>contenu</p>
+      </AppShell>,
+    );
+    await userEvent.click(screen.getByRole('button', { name: 'Ouvrir le menu' }));
+    const drawer = screen.getByRole('dialog', { name: 'Menu de navigation' });
+    const linksOf = (group: string) => within(within(drawer).getByRole('group', { name: group })).getAllByRole('link').map((l) => l.textContent);
+    expect(linksOf('Surveillance')).toEqual(['Caméras', 'Alertes et événements']);
+    expect(linksOf('Climat et énergie')).toEqual(['Températures', 'Météo', 'Pollens et allergies', 'Photovoltaïque et énergie']);
+    expect(linksOf('Pilotage')).toEqual(['Volets roulants', 'Prises et interrupteurs', 'Garage et portail']);
+    expect(linksOf('Réglages')).toEqual(['Scénarios', 'Pièces et équipements', 'Configuration']);
+    expect(linksOf('Diagnostic')).toEqual(['Santé du système', 'Scanner réseau', 'Explorateur MQTT']);
+    // Réglages et diagnostic après toutes les pages de consultation.
+    const order = within(drawer).getAllByRole('link').map((l) => l.textContent);
+    expect(order.indexOf('Scénarios')).toBeGreaterThan(order.indexOf('Garage et portail'));
+  });
 });
