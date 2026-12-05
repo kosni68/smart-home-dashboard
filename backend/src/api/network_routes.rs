@@ -10,10 +10,10 @@ use url::Url;
 
 use crate::{
     auth::Admin,
-    cameras,
+    cameras, devices,
     error::{ApiJson, AppError, AppResult},
     events::{Category, NewEvent, Severity},
-    netscan::{self, ScanView},
+    netscan::{self, Host, ScanView},
     state::AppState,
 };
 
@@ -35,16 +35,68 @@ async fn known_hosts(state: &AppState) -> AppResult<Vec<(String, String)>> {
     Ok(known)
 }
 
+/// Équipements et topics MQTT qu'ils utilisent : liaisons de mesure, topics
+/// de commande et d'état de leur configuration.
+async fn equipment_topics(state: &AppState) -> AppResult<Vec<(String, Vec<String>)>> {
+    let bindings = devices::list_bindings(&state.db, None).await?;
+    Ok(devices::list_devices(&state.db, None, None)
+        .await?
+        .into_iter()
+        .map(|d| {
+            let mut topics: Vec<String> = bindings
+                .iter()
+                .filter(|b| b.device_id == d.id)
+                .map(|b| b.topic.clone())
+                .collect();
+            if let Some(config) = d.config.as_object() {
+                topics.extend(
+                    config
+                        .iter()
+                        .filter(|(key, _)| key.ends_with("topic"))
+                        .filter_map(|(_, v)| v.as_str().map(str::to_string)),
+                );
+            }
+            (d.name, topics)
+        })
+        .collect())
+}
+
+/// Équipements du tableau de bord qui utilisent les topics MQTT de l'appareil.
+fn equipment_label(host: &Host, equipment: &[(String, Vec<String>)]) -> Option<String> {
+    let ids = host.mqtt_ids();
+    let names: Vec<String> = equipment
+        .iter()
+        .filter(|(_, topics)| {
+            topics
+                .iter()
+                .any(|t| ids.iter().any(|id| netscan::topic_mentions(t, id)))
+        })
+        .map(|(name, _)| format!("« {name} »"))
+        .collect();
+    match names.as_slice() {
+        [] => None,
+        [one] => Some(format!("Équipement {one}")),
+        _ => Some(format!("Équipements {}", names.join(", "))),
+    }
+}
+
 pub async fn status(State(state): State<AppState>, Admin(_): Admin) -> AppResult<Json<Value>> {
     let known = known_hosts(&state).await?;
-    let scan = state.netscan.current().map(|scan| {
-        let mut view = scan.view();
-        for host in &mut view.hosts {
-            let ip = host.ip.to_string();
-            host.known = known.iter().find(|(h, _)| *h == ip).map(|(_, label)| label.clone());
-        }
-        view
-    });
+    let mut scan = state.netscan.current().map(|scan| scan.view());
+    // Équipements lus seulement si un appareil a des identifiants MQTT.
+    let equipment = match &scan {
+        Some(view) if view.hosts.iter().any(|h| !h.mqtt_ids().is_empty()) => equipment_topics(&state).await?,
+        _ => Vec::new(),
+    };
+    for host in scan.iter_mut().flat_map(|view| view.hosts.iter_mut()) {
+        let ip = host.ip.to_string();
+        let label = known
+            .iter()
+            .find(|(h, _)| *h == ip)
+            .map(|(_, label)| label.clone())
+            .or_else(|| equipment_label(host, &equipment));
+        host.known = label;
+    }
     let known_ips: Vec<Ipv4Addr> = known.iter().filter_map(|(h, _)| h.parse().ok()).collect();
     Ok(Json(json!({
         "scan": scan,
@@ -96,4 +148,58 @@ pub async fn start(
 pub async fn cancel(State(state): State<AppState>, Admin(_): Admin) -> AppResult<StatusCode> {
     state.netscan.cancel();
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::netscan::Identity;
+
+    fn host(identity: Identity) -> Host {
+        Host {
+            ip: Ipv4Addr::new(192, 168, 1, 165),
+            hostname: None,
+            latency_ms: 1.0,
+            open_ports: Vec::new(),
+            http_title: None,
+            http_server: None,
+            hint: None,
+            identity,
+            known: None,
+        }
+    }
+
+    #[test]
+    fn names_the_equipment_using_the_module_topics() {
+        let equipment = vec![
+            (
+                "Volet du salon".to_string(),
+                vec!["shellies/shellyswitch25-8CAAB55D6220/roller/0/command".to_string()],
+            ),
+            ("Portail".to_string(), vec!["maison/portail/rpc".to_string()]),
+            (
+                "Consommation portail".to_string(),
+                vec!["maison/portail/status/switch:0".to_string()],
+            ),
+            ("Thermomètre".to_string(), vec!["zigbee2mqtt/salon".to_string()]),
+        ];
+        let gen1 = host(Identity {
+            device_id: Some("shellyswitch25-8caab55d6220".into()),
+            ..Identity::default()
+        });
+        assert_eq!(
+            equipment_label(&gen1, &equipment).as_deref(),
+            Some("Équipement « Volet du salon »")
+        );
+        let gen2 = host(Identity {
+            device_id: Some("shellyplus1-a8032ab12345".into()),
+            mqtt_prefix: Some("maison/portail".into()),
+            ..Identity::default()
+        });
+        assert_eq!(
+            equipment_label(&gen2, &equipment).as_deref(),
+            Some("Équipements « Portail », « Consommation portail »")
+        );
+        assert_eq!(equipment_label(&host(Identity::default()), &equipment), None);
+    }
 }
