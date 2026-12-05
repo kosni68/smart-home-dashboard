@@ -153,6 +153,10 @@ export function handleRealtimeMessage(
       invalidate(keys.automationRuns);
       invalidate(keys.automations);
       break;
+    case 'location':
+      invalidate(keys.locationTrackers);
+      invalidate(keys.locationTrackAll);
+      break;
     case 'config_changed': {
       const { entity } = msg.data as { entity: string };
       const map: Record<string, ReadonlyArray<readonly unknown[]>> = {
@@ -164,6 +168,7 @@ export function handleRealtimeMessage(
         alert_rules: [keys.alertRules],
         automations: [keys.automations],
         floor_plans: [keys.floorPlans],
+        location_trackers: [keys.locationTrackers, keys.locationTrackAll],
       };
       for (const key of map[entity] ?? []) invalidate(key);
       invalidate(keys.overview);

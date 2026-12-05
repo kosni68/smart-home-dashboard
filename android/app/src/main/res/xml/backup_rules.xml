@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Android 8 à 11 : android:allowBackup="false" désactive déjà la sauvegarde ;
+    ces règles excluent tout par précaution (jeton du téléphone compris).
+-->
+<full-backup-content>
+    <exclude domain="root" path="." />
+    <exclude domain="device_root" path="." />
+</full-backup-content>

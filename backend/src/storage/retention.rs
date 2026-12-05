@@ -19,6 +19,7 @@ pub struct RetentionReport {
     pub commands_deleted: u64,
     pub runs_deleted: u64,
     pub sessions_deleted: u64,
+    pub locations_deleted: u64,
 }
 
 impl RetentionReport {
@@ -29,6 +30,7 @@ impl RetentionReport {
             + self.alerts_deleted
             + self.commands_deleted
             + self.runs_deleted
+            + self.locations_deleted
     }
 }
 
@@ -96,6 +98,7 @@ pub async fn apply_retention(db: &PgPool, r: &RetentionSettings) -> Result<Reten
         .execute(db)
         .await?
         .rows_affected();
+    report.locations_deleted = crate::location::purge(db, r.location_points_days).await?;
     Ok(report)
 }
 
@@ -125,8 +128,8 @@ pub async fn run_retention(state: AppState, shutdown: CancellationToken) {
                     Category::Storage,
                     "retention",
                     format!(
-                        "Rétention appliquée : {} mesure(s) brute(s), {} agrégat(s), {} événement(s) supprimés",
-                        report.raw_deleted, report.hourly_deleted, report.events_deleted
+                        "Rétention appliquée : {} mesure(s) brute(s), {} agrégat(s), {} événement(s), {} position(s) supprimés",
+                        report.raw_deleted, report.hourly_deleted, report.events_deleted, report.locations_deleted
                     ),
                 );
             }

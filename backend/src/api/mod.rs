@@ -5,7 +5,9 @@
 //! Lecture : rôle `viewer` (ou invité en mode kiosque) ; modification et
 //! commandes : rôle `admin`. Les routes `/api/bridge/*` sont réservées au pont
 //! Matter (jeton `MATTER_BRIDGE_TOKEN`, voir [`crate::matter`]), les routes
-//! `/api/internal/*` à la passerelle vidéo (identifiants de son API).
+//! `/api/internal/*` à la passerelle vidéo (identifiants de son API), les
+//! routes `/api/location/report` et `/api/location/me` aux téléphones suivis
+//! (jeton propre à chaque téléphone, voir [`crate::location`]).
 
 mod allergy_routes;
 mod auth_routes;
@@ -16,6 +18,7 @@ mod discovery_routes;
 mod display_device_routes;
 mod explorer_routes;
 mod internal_routes;
+mod location_routes;
 mod matter_routes;
 mod network_routes;
 mod plan_routes;
@@ -263,6 +266,19 @@ pub fn router(state: AppState) -> Router {
         .route("/bridge/events", get(matter_routes::events))
         // Passerelle vidéo : crochet du pré-enregistrement.
         .route("/internal/recording-segments", get(internal_routes::recording_segment))
+        // Suivi de position des téléphones (envois de l'application par jeton)
+        .route("/location/report", post(location_routes::report))
+        .route("/location/me", get(location_routes::me))
+        .route(
+            "/location/trackers",
+            get(location_routes::list).post(location_routes::create),
+        )
+        .route(
+            "/location/trackers/{id}",
+            put(location_routes::update).delete(location_routes::delete),
+        )
+        .route("/location/trackers/{id}/points", get(location_routes::track))
+        .route("/location/trackers/{id}/token", post(location_routes::renew_token))
         .route("/floor-plans", get(plan_routes::list).post(plan_routes::create))
         .route(
             "/floor-plans/{id}",

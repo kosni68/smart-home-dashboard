@@ -1278,6 +1278,7 @@ export interface RetentionSettings {
   alerts_days: number;
   commands_days: number;
   automation_runs_days: number;
+  location_points_days: number;
 }
 
 export interface CameraDisplaySettings {
@@ -1673,4 +1674,62 @@ export interface ConfigImportReport {
   /** none : aucun secret ; locked : phrase de passe non fournie ; unlocked : déchiffrés. */
   secrets: 'none' | 'locked' | 'unlocked';
   warnings: string[];
+}
+
+// ---------------------------------------------------------------------------
+// Suivi de position des téléphones
+// ---------------------------------------------------------------------------
+
+/** Relevé GPS d'un téléphone. */
+export interface LocationPoint {
+  /** Instant du relevé (horloge du téléphone). */
+  recorded_at: IsoDate;
+  latitude: number;
+  longitude: number;
+  /** Mètres au-dessus de l'ellipsoïde WGS 84. */
+  altitude: number | null;
+  /** Mètres par seconde. */
+  speed: number | null;
+  /** Cap en degrés (0 = nord). */
+  bearing: number | null;
+  /** Rayon d'incertitude horizontale, en mètres. */
+  accuracy: number | null;
+  /** Charge de la batterie, en pourcentage. */
+  battery: number | null;
+}
+
+export interface LocationTracker {
+  id: Uuid;
+  name: string;
+  enabled: boolean;
+  created_at: IsoDate;
+  /** Dernier envoi accepté, même sans nouveau relevé. */
+  last_seen_at: IsoDate | null;
+  app_version: string | null;
+  last_point: LocationPoint | null;
+}
+
+/** Configuration à transmettre au téléphone : le jeton n'est affiché qu'une fois. */
+export interface LocationSetup {
+  token: string;
+  server_url: string;
+  /** Lien `shd-localisation://setup?…` ouvert par l'application. */
+  link: string;
+  /** QR code du lien (SVG). */
+  qr_svg: string;
+}
+
+export interface LocationTrackerCreated {
+  tracker: LocationTracker;
+  setup: LocationSetup;
+}
+
+export interface LocationTrack {
+  tracker_id: Uuid;
+  from: IsoDate;
+  to: IsoDate;
+  /** Du plus ancien au plus récent. */
+  points: LocationPoint[];
+  /** Période trop chargée : seuls les relevés les plus récents sont présents. */
+  truncated: boolean;
 }
