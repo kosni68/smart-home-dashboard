@@ -254,6 +254,7 @@ Authentifié par le cookie de session, origine contrôlée, session revérifiée
 | `babyphone` | état du babyphone (comme `GET /babyphone`, sans `journal`) : armement, début ou fin des pleurs, écoute établie ou interrompue, température hors plage |
 | `babyphone_sound` | `{listening, level_db, noise, noise_since, last_noise_at, error}` chaque seconde pendant l'écoute |
 | `matter_status` | `{commissioned}` : compte rendu du pont Matter modifié |
+| `location` | `{tracker_id, point}` : nouvelle dernière position d'un téléphone suivi (même format que `last_point`) |
 | `weather`, `automation_run`, `config_changed` | signaux d'actualisation |
 | `lagged` | `{skipped}` : client trop lent, recharger les données |
 
@@ -269,6 +270,23 @@ Le pont de commande vocale ([`matter-bridge/`](../matter-bridge)) s'authentifie 
 | PUT | `/bridge/house` | jeton | `{mode}` ; 403 si les modes ne sont pas exposés ; déclenche les scénarios comme depuis l'interface |
 | PUT | `/bridge/status` | jeton | Compte rendu du pont `{version, commissioned, pairing: {qr, manual} \| null, fabrics: [{vendor_id, label}], endpoints}` → 204 ; journalise les associations et dissociations |
 | GET | `/bridge/events` | jeton | WebSocket : `device_state`, `measurement` et `sensor_health` des seuls équipements exposés, `house_mode`, `config_changed`, `lagged` |
+
+## Suivi de position des téléphones
+
+Chaque téléphone suivi a son propre jeton (256 bits, seul son condensat SHA-256 est conservé), transmis une seule fois à l'application Android ([`android/`](../android)) par un lien `shd-localisation://setup?server=…&token=…&name=…` et son QR code. L'application s'authentifie par l'en-tête `Authorization: Bearer <jeton>` : jeton absent ou inconnu → 401, téléphone désactivé → 403 ; une session de l'interface n'y donne pas accès et le jeton n'ouvre aucune autre route. Les positions sont lisibles par tout compte connecté, jamais par l'invité du mode kiosque, et effacées après `retention.location_points_days` jours (90 par défaut).
+
+Relevé (`point`) : `{recorded_at, latitude, longitude, altitude, speed, bearing, accuracy, battery}` ; `recorded_at` est l'instant du relevé (horloge du téléphone), `altitude` en mètres (WGS 84), `speed` en m/s, `bearing` en degrés, `accuracy` : rayon d'incertitude en mètres, `battery` en %. Seuls `recorded_at`, `latitude` et `longitude` sont obligatoires.
+
+| Méthode | Chemin | Accès | Description |
+|---|---|---|---|
+| POST | `/location/report` | jeton | `{points: [point…], app_version?}` (250 relevés au plus) → `{accepted, duplicates, rejected, tracker: {id, name}}`. Un relevé déjà reçu (même instant) compte dans `duplicates` ; un relevé inexploitable (position hors limites ou 0° N 0° E, instant plus de 10 min dans le futur ou hors de la durée de conservation, format incorrect) compte dans `rejected` sans faire échouer le lot ; les champs facultatifs hors limites sont ignorés. Diffuse `location` en temps réel |
+| GET | `/location/me` | jeton | `{id, name}` : vérification de la configuration depuis l'application |
+| GET | `/location/trackers` | 🔑 | Téléphones `{id, name, enabled, created_at, last_seen_at, app_version, last_point}` triés par nom ; `last_seen_at` : dernier envoi accepté |
+| GET | `/location/trackers/{id}/points` | 🔑 | `?from=&to=` (défaut : les dernières 24 h ; 31 jours au plus) → `{tracker_id, from, to, points, truncated}`, relevés du plus ancien au plus récent ; au-delà de 10 000 relevés, seuls les plus récents (`truncated: true`) |
+| POST | `/location/trackers` | 🛠 | `{name, server_url}` (adresse du tableau de bord vue par le navigateur, réduite à son origine) → 201 `{tracker, setup: {token, server_url, link, qr_svg}}` ; 20 téléphones au plus (409) ; journalisé |
+| PUT | `/location/trackers/{id}` | 🛠 | `{name, enabled}` ; désactivé : envois refusés (403), historique conservé |
+| POST | `/location/trackers/{id}/token` | 🛠 | `{server_url}` → `{token, server_url, link, qr_svg}` : nouveau jeton, l'ancien est aussitôt refusé ; journalisé |
+| DELETE | `/location/trackers/{id}` | 🛠 | Supprime le téléphone et tout son historique ; journalisé |
 
 ## Passerelle vidéo
 

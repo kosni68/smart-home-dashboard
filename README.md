@@ -20,13 +20,14 @@ Tableau de bord domotique centralisé, auto-hébergé sur le réseau local : vid
 7. [Caméras RTSP](#caméras-rtsp)
 8. [Ports et pare-feu](#ports-et-pare-feu)
 9. [Commande vocale (Alexa, Google Home, Apple Maison)](#commande-vocale-alexa-google-home-apple-maison)
-10. [Exploitation : commandes courantes](#exploitation--commandes-courantes)
-11. [Sauvegarde, restauration, mise à jour](#sauvegarde-restauration-mise-à-jour)
-12. [Tests et qualité](#tests-et-qualité)
-13. [Sécurité](#sécurité)
-14. [Problèmes courants](#problèmes-courants)
-15. [Limitations et fonctionnalités en attente de matériel](#limitations-et-fonctionnalités-en-attente-de-matériel)
-16. [Structure du dépôt](#structure-du-dépôt)
+10. [Suivi de position des téléphones](#suivi-de-position-des-téléphones)
+11. [Exploitation : commandes courantes](#exploitation--commandes-courantes)
+12. [Sauvegarde, restauration, mise à jour](#sauvegarde-restauration-mise-à-jour)
+13. [Tests et qualité](#tests-et-qualité)
+14. [Sécurité](#sécurité)
+15. [Problèmes courants](#problèmes-courants)
+16. [Limitations et fonctionnalités en attente de matériel](#limitations-et-fonctionnalités-en-attente-de-matériel)
+17. [Structure du dépôt](#structure-du-dépôt)
 
 Documentation complémentaire : [référence de l'API](docs/api.md) · [guide de développement](docs/developpement.md).
 
@@ -45,6 +46,7 @@ Documentation complémentaire : [référence de l'API](docs/api.md) · [guide de
 | Garage et portail | Porte de garage et portail motorisés : **impulsion sur le contact sec** de la motorisation (bouton « pas à pas ») ou commandes séparées (ouvrir, fermer, arrêter), ouverture piéton facultative, état rapporté par un contact d'ouverture ou par la motorisation, préréglages (Shelly Plus 1 / 1 Gen3 / 1 Mini, Shelly Gen1, Shelly 2PM en mode volet, capteur d'ouverture Zigbee2MQTT) ; en impulsion, « Ouvrir » n'est envoyé que si l'ouvrant est rapporté fermé et « Fermer » que s'il est rapporté ouvert (jamais le mouvement inverse), « Actionner » reste disponible, y compris pour arrêter ; confirmation avant toute commande qui peut ouvrir ; ouvertures et fermetures journalisées quelle qu'en soit l'origine (télécommande comprise) ; plan de la maison, bloc de la vue d'ensemble, actions de scénario ; jamais exposés à la commande vocale ([détails](#porte-de-garage-et-portail)) |
 | Commande vocale | **Alexa, Google Home ou Apple Maison en local** par le pont Matter optionnel : prises, volets (position comprise), capteurs de température et d'humidité, et modes de la maison choisis dans l'interface ; commandes soumises aux mêmes protections que l'interface et journalisées ; aucun accès depuis Internet ([détails](#commande-vocale-alexa-google-home-apple-maison)) |
 | Plan de la maison | Un plan par niveau (image PNG, JPEG ou WebP, 5 Mo max.) sur lequel capteurs, volets, prises et caméras sont placés par glisser-déposer (souris, tactile ou clavier) ; valeurs en direct colorées selon la plage de confort, prise allumée qui brille, onde sur une caméra qui détecte, ouvrant en mouvement qui pulse ; direct d'une caméra, bascule d'une prise et commandes d'un volet d'un simple toucher ; bloc de la vue d'ensemble |
+| Localisation | **Position des téléphones** envoyée par l'application Android du projet ([`android/`](android/)) : carte OpenStreetMap avec la dernière position de chaque téléphone (rayon d'incertitude, vitesse, altitude, batterie), trajet d'une journée et distance parcourue, mise à jour en direct ; téléphones ajoutés dans Configuration › Localisation (QR code de configuration, jeton propre à chaque téléphone, pause, nouveau jeton, suppression avec l'historique) ; positions visibles par les comptes connectés, jamais par l'invité du mode kiosque, effacées après 90 jours par défaut ([détails](#suivi-de-position-des-téléphones)) |
 | Mode kiosque | Page `/kiosk` pour tablette murale : grande horloge, météo, températures avec leur courbe des dernières 24 h, conseil d'aération, alertes, caméra au choix ; disposition personnalisable comme la vue d'ensemble, dont tous ses blocs (plan, volets, prises…) ; **ciel animé en fond** (aube, jour, crépuscule et nuit d'après le soleil, soleil ou lune sur leur arc, étoiles, pluie, neige ou éclairs selon la météo) ; plein écran, écran maintenu allumé, veille de nuit dont l'horloge change de place chaque minute contre le marquage de l'écran (réglages propres à chaque appareil) |
 | Babyphone | Module **masquable** (masqué par défaut) : image et son de la chambre en direct, détection des pleurs par analyse du son de la caméra (seuil, durée et calme réglables, niveau sonore en direct), température et humidité de la chambre avec leurs plages, surveillance permanente, sur une plage horaire ou armée depuis la page, notifications avec photo, alertes de mouvement et enregistrement vidéo facultatifs, **enregistrement manuel** depuis la page (tout compte connecté) et dernières vidéos de la chambre, journal des dernières 24 h, écran noir et bip propres à chaque appareil, bloc de la vue d'ensemble et du kiosque ([détails](#babyphone)) |
 | Caméras | Grille multi-flux (disposition configurable, nombre de flux simultanés limité), plein écran, reconnexion automatique, indicateur de connexion, sous-flux basse résolution pour la grille, transcodage H.264 optionnel |
@@ -466,6 +468,22 @@ Les associations sont conservées dans `matter-bridge/.matter/` (le supprimer r�
 
 ---
 
+## Suivi de position des téléphones
+
+L'application Android **Localisation Maison** ([`android/`](android/)) envoie la position du téléphone au tableau de bord : latitude, longitude, altitude, vitesse, cap, précision, batterie et instant du relevé. Les positions s'affichent sur la page **Localisation** (carte OpenStreetMap, dernière position de chaque téléphone, trajet d'une journée).
+
+1. Compiler et installer l'application : voir [android/README.md](android/README.md).
+2. Dans **Configuration › Localisation**, ajouter le téléphone : un QR code de configuration s'affiche (une seule fois). Depuis le téléphone lui-même, le lien sous le QR code ouvre directement l'application.
+3. Dans l'application : **Scanner le QR code**, confirmer l'adresse du tableau de bord, accorder la position « Toujours autoriser », les notifications et l'exemption d'optimisation de la batterie, puis activer **Suivi actif**.
+
+**Hors du domicile**, le téléphone doit pouvoir joindre le tableau de bord : un VPN (WireGuard sur la box, Tailscale…) est préférable à l'ouverture d'un port (voir [Ports et pare-feu](#ports-et-pare-feu)). Android n'accepte qu'un VPN actif à la fois. Sans connexion, l'application garde les relevés (50 000 au plus) et les envoie au retour du réseau. Le QR code contient l'adresse utilisée par le navigateur qui l'affiche : l'ouvrir depuis l'adresse que le téléphone pourra joindre (IP locale, nom du VPN). En HTTPS avec l'autorité locale de Caddy, installer d'abord son certificat sur le téléphone.
+
+Chaque téléphone a son propre jeton (seul son condensat est conservé) : un jeton perdu se remplace par **Nouveau jeton**, qui refuse aussitôt l'ancien ; **Suivi actif** décoché dans le tableau de bord refuse les envois sans effacer l'historique. Les positions sont lisibles par tous les comptes connectés, jamais par l'invité du mode kiosque, et effacées après la durée réglée dans **Configuration › Rétention** (90 jours par défaut). Elles figurent dans les sauvegardes de la base (`backups/`).
+
+La carte charge ses fonds depuis `tile.openstreetmap.org` (autorisé par la politique de sécurité du contenu de nginx) : le navigateur qui l'affiche a besoin d'Internet.
+
+---
+
 ## Exploitation : commandes courantes
 
 ```bash
@@ -554,12 +572,17 @@ npm run typecheck && npm test && npm run build
 cd e2e
 npm ci
 npm run stack:up && npm test   # puis npm run stack:down
+
+# Application Android (JDK 17+, SDK Android)
+cd android
+./gradlew :core:test :app:lintDebug :app:assembleDebug
 ```
 
 - **Backend** : 298 tests unitaires (décodage des payloads, arbre et historique de l'explorateur MQTT, validation, horodatages, fraîcheur, topics, backoff, crypto, SSRF, sessions, règles d'alerte, scénarios et branches « Si / Sinon », volets, portes de garage et portails, météo, pollens, journal des allergies, énergie, notifications push, événements et authentification ONVIF, analyse d'image du mouvement sur images de synthèse, jeton et filtrage du pont Matter, lecture et contrôle d'un fichier de configuration importé, chiffrement par phrase de passe, crochet et délais du pré-enregistrement, début de la relecture d'un enregistrement, morceaux à effacer et cache des vidéos relues) et 50 tests d'intégration sur PostgreSQL (routes HTTP, explorateur MQTT (mises à jour incrémentales, écoute de `#`, publication soumise à l'autorisation des commandes), authentification, permissions, CSRF, persistance, erreurs SQL, reconnexion MQTT, pipeline MQTT → historique, commandes confirmées et groupées, branches de scénario suivies selon l'état au moment de l'exécution, impulsions d'une porte de garage selon l'état rapporté, arrêt d'urgence, amorçage, journal des allergies, routes du pont Matter limitées aux équipements exposés, export puis import de la configuration avec aperçu, secrets, historique conservé et conflits de fusion, crochet du pré-enregistrement ne gardant que les morceaux d'un enregistrement). **Aucun test ne contacte d'équipement réel** : les commandes passent par un double de test.
 - **Frontend** : 204 tests (états de chargement/erreur/vide, explorateur MQTT (arbre, recherche, comparaison, graphique, publication), cartes capteurs, fraîcheur, graphiques, formes de courbe et vue tableau, formulaires et validations, droits d'accès, mises à jour WebSocket, navigation responsive, éditeur visuel des scénarios (graphe, branches, erreurs par étape, parcours de la dernière exécution), scénarios caméra, pilotage des volets, de la porte de garage et du portail, niveaux de pollens et journal des allergies, appairage et exposition de la commande vocale, export et import de la configuration, réglage du pré-enregistrement, relecture et suppression des enregistrements).
 - **Pont Matter** : 17 tests (traduction des équipements en appareils Matter, appareils hors ligne, conversions de position et de mesures, commandes de volet, configuration, refus du jeton par le tableau de bord).
 - **Bout en bout** : 9 tests [Playwright](e2e/) contre la vraie stack Docker (nginx, backend, PostgreSQL, MediaMTX) démarrée avec la configuration initiale : connexion, mot de passe refusé, retour à la page demandée, déconnexion et fin de session, affichage de chaque rubrique du menu sans erreur JavaScript, mode kiosque, pièces de la configuration initiale, création, renommage et suppression d'une pièce, état de l'API, de la base et du broker sur la page Santé.
+- **Application Android** : tests de la logique sans Android (lecture du lien de configuration, format des envois, suites données aux réponses du tableau de bord, espacement des reprises), lint Android ; CI dédiée ([`.github/workflows/android.yml`](.github/workflows/android.yml)), lancée seulement quand `android/` change, avec l'APK de débogage en artefact.
 - **CI** (GitHub Actions, [`.github/workflows/ci.yml`](.github/workflows/ci.yml)) : formatage, Clippy, tests Rust avec PostgreSQL, vérification TypeScript, lint, tests et build frontend, vérification, tests et build du pont Matter, validation de `compose.yaml`, construction des images Docker, puis tests de bout en bout sur ces images (rapport, traces et journaux des conteneurs joints en cas d'échec).
 
 Développement sans Rust installé, voir [docs/developpement.md](docs/developpement.md).
@@ -655,6 +678,7 @@ frontend/           React + TypeScript
   tests/            Vitest + Testing Library
   nginx.conf        Serveur web + reverse proxy (API, WebSocket, flux vidéo authentifiés)
 matter-bridge/      Pont Matter (Node.js + matter.js) : commande vocale locale, profil « matter »
+android/            Application Android « Localisation Maison » (Kotlin, Compose) : envoi de la position du téléphone
 e2e/                Tests de bout en bout (Playwright) contre la stack Docker
 deploy/
   caddy/            Terminaison HTTPS optionnelle (autorité de certification locale)
