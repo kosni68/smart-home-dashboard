@@ -38,6 +38,7 @@ Documentation complémentaire : [référence de l'API](docs/api.md) · [guide de
 
 | Module | Contenu |
 |---|---|
+| Navigation | Menu rangé par rubriques : pages de consultation et de commande en haut (vues générales, Surveillance, Climat et énergie, Pilotage), puis, sous un séparateur, **Réglages** (scénarios, pièces et équipements, configuration) et **Diagnostic** (santé, scanner réseau, explorateur MQTT) ; sur un écran bas, le menu défile jusqu'à la page affichée |
 | Vue d'ensemble | Températures des pièces et extérieure (min/max du jour), conseil d'aération, aperçu caméras, disponibilité des capteurs, état MQTT, météo, pollens, énergie, alertes actives, derniers événements, date d'actualisation ; disposition personnalisable sur chaque appareil (ordre par glisser-déposer, souris, tactile ou clavier ; largeur de 1/6 à toute la largeur ; hauteur sur 1 à 4 lignes pour empiler des blocs à côté d'un bloc haut ; blocs masqués) |
 | Mode de la maison | Présent, Absent ou Vacances : choisi depuis l'en-tête de chaque page ou le kiosque, conservé au redémarrage, journalisé ; déclencheur, condition et action des scénarios (par exemple : photo et enregistrement sur détection de personne uniquement en mode Absent) |
 | Prises et interrupteurs | Commande marche/arrêt (Shelly, Tasmota, Zigbee2MQTT ou tout module MQTT, avec préréglages applicables en un clic), état rapporté par le module, confirmation par retour d'état, bascule, historique, puissance affichée si une liaison de mesure est associée, actions de scénario, bloc de la vue d'ensemble |

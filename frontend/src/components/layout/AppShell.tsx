@@ -5,6 +5,7 @@ import {
   BellRing,
   Blinds,
   CloudSun,
+  DoorOpen,
   Flower2,
   Home,
   LayoutDashboard,
@@ -28,7 +29,7 @@ import {
   Zap,
   type LucideIcon,
 } from 'lucide-react';
-import { useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { Link, NavLink, useLocation } from 'react-router';
 import { api, keys } from '@/api/endpoints';
 import { HouseModeButton } from '@/features/house/HouseMode';
@@ -46,32 +47,86 @@ export interface NavItem {
   module?: 'babyphone';
 }
 
-export const navItems: NavItem[] = [
-  { to: '/', label: "Vue d'ensemble", icon: LayoutDashboard },
-  { to: '/cameras', label: 'Caméras', icon: Video },
-  { to: '/babyphone', label: 'Babyphone', icon: Baby, module: 'babyphone' },
-  { to: '/temperatures', label: 'Températures', icon: Thermometer },
-  { to: '/plan', label: 'Plan de la maison', icon: MapIcon },
-  { to: '/rooms', label: 'Pièces et équipements', icon: Home },
-  { to: '/shutters', label: 'Volets roulants', icon: Blinds },
-  { to: '/switches', label: 'Prises et interrupteurs', icon: Plug },
-  { to: '/gates', label: 'Garage et portail', icon: Warehouse },
-  { to: '/weather', label: 'Météo', icon: CloudSun },
-  { to: '/allergies', label: 'Pollens et allergies', icon: Flower2 },
-  { to: '/energy', label: 'Photovoltaïque et énergie', icon: Zap },
-  { to: '/automations', label: 'Scénarios', icon: Workflow },
-  { to: '/alerts', label: 'Alertes et événements', icon: BellRing },
-  { to: '/settings', label: 'Configuration', icon: Settings },
-  { to: '/health', label: 'Santé du système', icon: Activity },
-  { to: '/network', label: 'Scanner réseau', icon: Network },
-  { to: '/mqtt', label: 'Explorateur MQTT', icon: ListTree },
+export interface NavSection {
+  /** Intitulé de la rubrique ; absent pour les vues générales en tête du menu. */
+  title?: string;
+  /**
+   * `use` : pages de consultation et de commande, en haut du menu.
+   * `admin` : réglages et outils de diagnostic, regroupés en bas sous un séparateur.
+   */
+  zone: 'use' | 'admin';
+  items: NavItem[];
+}
+
+export const navSections: NavSection[] = [
+  {
+    zone: 'use',
+    items: [
+      { to: '/', label: "Vue d'ensemble", icon: LayoutDashboard },
+      { to: '/plan', label: 'Plan de la maison', icon: MapIcon },
+    ],
+  },
+  {
+    title: 'Surveillance',
+    zone: 'use',
+    items: [
+      { to: '/cameras', label: 'Caméras', icon: Video },
+      { to: '/babyphone', label: 'Babyphone', icon: Baby, module: 'babyphone' },
+      { to: '/alerts', label: 'Alertes et événements', icon: BellRing },
+    ],
+  },
+  {
+    title: 'Climat et énergie',
+    zone: 'use',
+    items: [
+      { to: '/temperatures', label: 'Températures', icon: Thermometer },
+      { to: '/weather', label: 'Météo', icon: CloudSun },
+      { to: '/allergies', label: 'Pollens et allergies', icon: Flower2 },
+      { to: '/energy', label: 'Photovoltaïque et énergie', icon: Zap },
+    ],
+  },
+  {
+    title: 'Pilotage',
+    zone: 'use',
+    items: [
+      { to: '/shutters', label: 'Volets roulants', icon: Blinds },
+      { to: '/switches', label: 'Prises et interrupteurs', icon: Plug },
+      { to: '/gates', label: 'Garage et portail', icon: Warehouse },
+    ],
+  },
+  {
+    title: 'Réglages',
+    zone: 'admin',
+    items: [
+      { to: '/automations', label: 'Scénarios', icon: Workflow },
+      { to: '/rooms', label: 'Pièces et équipements', icon: DoorOpen },
+      { to: '/settings', label: 'Configuration', icon: Settings },
+    ],
+  },
+  {
+    title: 'Diagnostic',
+    zone: 'admin',
+    items: [
+      { to: '/health', label: 'Santé du système', icon: Activity },
+      { to: '/network', label: 'Scanner réseau', icon: Network },
+      { to: '/mqtt', label: 'Explorateur MQTT', icon: ListTree },
+    ],
+  },
 ];
 
-function NavLinks({ onNavigate, alertCount, items }: { onNavigate?: () => void; alertCount: number; items: NavItem[] }) {
+export const navItems: NavItem[] = navSections.flatMap((s) => s.items);
+
+function NavGroup({ section, alertCount, onNavigate }: { section: NavSection; alertCount: number; onNavigate?: () => void }) {
   const reducedMotion = useReducedMotion();
+  const titleId = useId();
   return (
-    <nav aria-label="Navigation principale" className="flex flex-col gap-0.5">
-      {items.map(({ to, label, icon: Icon }) => (
+    <div role={section.title ? 'group' : undefined} aria-labelledby={section.title ? titleId : undefined} className="flex flex-col gap-0.5">
+      {section.title && (
+        <p id={titleId} className="px-3 pb-0.5 text-xs font-semibold tracking-wide text-muted uppercase">
+          {section.title}
+        </p>
+      )}
+      {section.items.map(({ to, label, icon: Icon }) => (
         <NavLink
           key={to}
           to={to}
@@ -81,7 +136,7 @@ function NavLinks({ onNavigate, alertCount, items }: { onNavigate?: () => void; 
           onClick={onNavigate}
           className={({ isActive }) =>
             cn(
-              'flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors',
+              'flex items-center gap-3 rounded-lg px-3 py-1.5 text-sm font-medium transition-colors',
               isActive ? 'bg-accent-soft text-accent-ink' : 'text-ink-2 hover:bg-surface-2 hover:text-ink',
             )
           }
@@ -95,6 +150,18 @@ function NavLinks({ onNavigate, alertCount, items }: { onNavigate?: () => void; 
           )}
         </NavLink>
       ))}
+    </div>
+  );
+}
+
+function NavLinks({ onNavigate, alertCount, sections }: { onNavigate?: () => void; alertCount: number; sections: NavSection[] }) {
+  const zone = (z: NavSection['zone']) =>
+    sections.filter((s) => s.zone === z).map((s) => <NavGroup key={s.title ?? 'accueil'} section={s} alertCount={alertCount} onNavigate={onNavigate} />);
+  return (
+    // Consultation en haut ; réglages et diagnostic poussés en bas, sous un séparateur, quand la hauteur le permet.
+    <nav aria-label="Navigation principale" className="flex flex-1 flex-col gap-4">
+      <div className="flex flex-col gap-4">{zone('use')}</div>
+      <div className="mt-auto flex flex-col gap-4 border-t border-line pt-4">{zone('admin')}</div>
     </nav>
   );
 }
@@ -134,9 +201,19 @@ export function AppShell({ children }: { children: ReactNode }) {
   const alertCount = alerts.data?.items.length ?? 0;
   const emergency = settings.data?.automation?.emergency_stop ?? false;
   const modules = { babyphone: settings.data?.babyphone?.enabled ?? false };
-  const items = navItems.filter((n) => !n.module || modules[n.module]);
+  const sections = navSections
+    .map((s) => ({ ...s, items: s.items.filter((n) => !n.module || modules[n.module]) }))
+    .filter((s) => s.items.length > 0);
+  const items = sections.flatMap((s) => s.items);
   const theme = themeCycle[preference];
   const ThemeIcon = theme.icon;
+  // Sur un écran bas, le menu défile : garder visible l'entrée de la page affichée,
+  // y compris quand un module masquable apparaît au-dessus après le chargement des réglages.
+  const sidebarRef = useRef<HTMLDivElement>(null);
+  const itemCount = items.length;
+  useEffect(() => {
+    sidebarRef.current?.querySelector('[aria-current="page"]')?.scrollIntoView?.({ block: 'nearest' });
+  }, [location.pathname, itemCount]);
   const current = items.find((n) => (n.to === '/' ? location.pathname === '/' : location.pathname.startsWith(n.to)));
 
   return (
@@ -149,8 +226,8 @@ export function AppShell({ children }: { children: ReactNode }) {
           </span>
           Maison connectée
         </Link>
-        <div className="flex-1 overflow-y-auto">
-          <NavLinks alertCount={alertCount} items={items} />
+        <div ref={sidebarRef} className="flex flex-1 flex-col overflow-y-auto">
+          <NavLinks alertCount={alertCount} sections={sections} />
         </div>
       </aside>
       </div>
@@ -165,7 +242,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                 <X className="size-5" />
               </button>
             </div>
-            <NavLinks alertCount={alertCount} items={items} onNavigate={() => setMenuOpen(false)} />
+            <NavLinks alertCount={alertCount} sections={sections} onNavigate={() => setMenuOpen(false)} />
           </div>
         </div>
       )}
