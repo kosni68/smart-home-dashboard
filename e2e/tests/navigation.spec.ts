@@ -6,6 +6,7 @@ const PAGES = [
   'Caméras',
   'Températures',
   'Plan de la maison',
+  'Localisation',
   'Pièces et équipements',
   'Volets roulants',
   'Prises et interrupteurs',

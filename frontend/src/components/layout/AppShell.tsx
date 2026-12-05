@@ -13,6 +13,7 @@ import {
   LogIn,
   LogOut,
   Map as MapIcon,
+  MapPinned,
   Menu,
   Monitor,
   Moon,
@@ -64,6 +65,7 @@ export const navSections: NavSection[] = [
     items: [
       { to: '/', label: "Vue d'ensemble", icon: LayoutDashboard },
       { to: '/plan', label: 'Plan de la maison', icon: MapIcon },
+      { to: '/location', label: 'Localisation', icon: MapPinned },
     ],
   },
   {

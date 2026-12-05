@@ -18,6 +18,7 @@ import { TwoFactorCard } from '@/features/account/TwoFactorCard';
 import { BabyphoneSettings } from '@/features/settings/BabyphoneSettings';
 import { CameraSettings } from '@/features/settings/CameraSettings';
 import { ConfigTransfer } from '@/features/settings/ConfigTransfer';
+import { LocationSettings } from '@/features/settings/LocationSettings';
 import { ThisDeviceCard } from '@/features/notifications/ThisDeviceCard';
 import { DevicePersonalizationCard } from '@/features/personalization/DevicePersonalizationCard';
 import { MqttSettings } from '@/features/settings/MqttSettings';
@@ -41,6 +42,7 @@ const adminTabs = [
   ['babyphone', 'Babyphone'],
   ['devices', 'Pièces et équipements'],
   ['energy', 'Énergie'],
+  ['location', 'Localisation'],
   ['retention', 'Rétention'],
   ['notifications', 'Notifications'],
   ['voice', 'Commande vocale'],
@@ -114,6 +116,9 @@ export function SettingsPage() {
         </TabsContent>
         <TabsContent value="energy">
           <EnergySettings />
+        </TabsContent>
+        <TabsContent value="location">
+          <LocationSettings />
         </TabsContent>
         <TabsContent value="retention">
           <RetentionSettings />
@@ -668,6 +673,7 @@ function RetentionSettings() {
     ['alerts_days', 'Alertes résolues', ''],
     ['commands_days', "Commandes d'équipements", ''],
     ['automation_runs_days', 'Exécutions de scénarios', ''],
+    ['location_points_days', 'Positions des téléphones', 'Données personnelles : gardez-les peu de temps'],
   ];
   return (
     <SectionCard title="Rétention des historiques (jours)" description="Purge et agrégation automatiques toutes les heures." loading={s.query.isLoading} dirty={s.dirty} saving={s.saving} error={s.rawError} onSave={s.save} onReset={s.reset}>

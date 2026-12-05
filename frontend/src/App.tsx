@@ -73,6 +73,7 @@ const router = createBrowserRouter([
       { path: 'babyphone', element: page(() => import('@/pages/BabyphonePage'), 'BabyphonePage') },
       { path: 'temperatures', element: page(() => import('@/pages/TemperaturesPage'), 'TemperaturesPage') },
       { path: 'plan', element: page(() => import('@/pages/FloorPlanPage'), 'FloorPlanPage') },
+      { path: 'location', element: page(() => import('@/pages/LocationPage'), 'LocationPage') },
       { path: 'rooms', element: page(() => import('@/pages/RoomsPage'), 'RoomsPage') },
       { path: 'shutters', element: page(() => import('@/pages/ShuttersPage'), 'ShuttersPage') },
       { path: 'switches', element: page(() => import('@/pages/SwitchesPage'), 'SwitchesPage') },

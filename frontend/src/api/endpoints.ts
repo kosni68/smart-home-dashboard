@@ -50,6 +50,10 @@ import type {
   HouseMode,
   HouseState,
   KindInfo,
+  LocationSetup,
+  LocationTrack,
+  LocationTracker,
+  LocationTrackerCreated,
   MatterStatus,
   MeasurementSource,
   MeResponse,
@@ -142,6 +146,9 @@ export const keys = {
   health: ['health'] as const,
   users: ['users'] as const,
   floorPlans: ['floor-plans'] as const,
+  locationTrackers: ['location-trackers'] as const,
+  locationTrack: (id: string, from: string, to: string) => ['location-track', id, from, to] as const,
+  locationTrackAll: ['location-track'] as const,
 };
 
 export interface EventFilters {
@@ -318,4 +325,11 @@ export const api = {
   setEmergencyStop: (active: boolean) => http.put<{ active: boolean }>('/automations/emergency-stop', { active }),
   exportConfig: (passphrase?: string) => http.post<ConfigFile>('/config/export', passphrase ? { passphrase } : {}),
   importConfig: (body: ConfigImportRequest) => http.post<ConfigImportReport>('/config/import', body),
+  locationTrackers: () => http.get<LocationTracker[]>('/location/trackers'),
+  locationTrack: (id: string, from: string, to: string) => http.get<LocationTrack>(`/location/trackers/${id}/points${query({ from, to })}`),
+  /** `serverUrl` : adresse du tableau de bord enregistrée dans le lien de configuration du téléphone. */
+  createLocationTracker: (name: string, serverUrl: string) => http.post<LocationTrackerCreated>('/location/trackers', { name, server_url: serverUrl }),
+  updateLocationTracker: (id: string, body: { name: string; enabled: boolean }) => http.put<LocationTracker>(`/location/trackers/${id}`, body),
+  renewLocationToken: (id: string, serverUrl: string) => http.post<LocationSetup>(`/location/trackers/${id}/token`, { server_url: serverUrl }),
+  deleteLocationTracker: (id: string) => http.del(`/location/trackers/${id}`),
 };
