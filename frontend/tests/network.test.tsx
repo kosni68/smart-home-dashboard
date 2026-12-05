@@ -19,6 +19,11 @@ function host(overrides: Partial<ScannedHost> = {}): ScannedHost {
     http_title: 'IPC Web',
     http_server: null,
     hint: 'Caméra ou enregistreur',
+    device_name: null,
+    model: null,
+    mac: null,
+    device_id: null,
+    mqtt_prefix: null,
     known: 'Caméra « Entrée »',
     ...overrides,
   };
@@ -111,6 +116,53 @@ describe('scanner réseau', () => {
     expect(screen.getByText('192.168.1.196')).toBeInTheDocument();
     expect(screen.queryByText('192.168.1.254')).not.toBeInTheDocument();
     expect(screen.queryByText(/Ping indisponible/)).not.toBeInTheDocument();
+  });
+
+  it('identifie un module Shelly par son nom, son modèle et son équipement', async () => {
+    mockFetch({
+      'GET /network/scan': response({
+        scan: scan({
+          hosts: [
+            host({
+              ip: '192.168.1.165',
+              hostname: 'shellyswitch25-8caab55d6220.home',
+              open_ports: [{ port: 80, service: 'HTTP' }],
+              http_title: 'Shelly Switch',
+              http_server: 'Mongoose/6.18',
+              hint: 'Module Shelly',
+              device_name: 'Volet de la salle a manger',
+              model: 'Shelly 2.5 (SHSW-25)',
+              mac: '8C:AA:B5:5D:62:20',
+              device_id: 'shellyswitch25-8CAAB55D6220',
+              mqtt_prefix: 'shellies/shellyswitch25-8CAAB55D6220',
+              known: 'Équipement « Volet salle à manger »',
+            }),
+            host({ ip: '192.168.1.196' }),
+          ],
+        }),
+      }),
+    });
+    renderWithProviders(<NetworkPage />);
+    const shelly = (await screen.findByText('192.168.1.165')).closest('li')!;
+    expect(within(shelly).getByText('Équipement « Volet salle à manger »')).toBeInTheDocument();
+    expect(within(shelly).getByText('Module Shelly')).toBeInTheDocument();
+    expect(within(shelly).getByText('Volet de la salle a manger')).toBeInTheDocument();
+    expect(
+      within(shelly).getByText(
+        'Shelly 2.5 (SHSW-25) · shellyswitch25-8caab55d6220.home · MAC 8C:AA:B5:5D:62:20 · MQTT : shellies/shellyswitch25-8CAAB55D6220',
+      ),
+    ).toBeInTheDocument();
+    expect(within(shelly).queryByText(/Mongoose/)).not.toBeInTheDocument();
+
+    // Recherche par adresse MAC ou par nom donné à l'appareil.
+    const filter = screen.getByLabelText('Filtrer les appareils');
+    await userEvent.type(filter, '8c:aa:b5');
+    expect(screen.getByText('192.168.1.165')).toBeInTheDocument();
+    expect(screen.queryByText('192.168.1.196')).not.toBeInTheDocument();
+    await userEvent.clear(filter);
+    await userEvent.type(filter, 'salle a manger');
+    expect(screen.getByText('192.168.1.165')).toBeInTheDocument();
+    expect(screen.queryByText('192.168.1.196')).not.toBeInTheDocument();
   });
 
   it('prévient quand le ping est indisponible et liste les appareils sans port ouvert', async () => {

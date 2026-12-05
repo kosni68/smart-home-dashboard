@@ -1369,7 +1369,17 @@ export interface ScannedHost {
   http_server: string | null;
   /** Type d'appareil probable d'après les ports ouverts et la page web. */
   hint: string | null;
-  /** Appareil déjà configuré (broker MQTT, caméra). */
+  /** Nom donné à l'appareil dans sa propre configuration (module Shelly). */
+  device_name: string | null;
+  /** Modèle annoncé par l'appareil. */
+  model: string | null;
+  /** Adresse MAC annoncée par l'appareil. */
+  mac: string | null;
+  /** Identifiant de l'appareil (module Shelly). */
+  device_id: string | null;
+  /** Préfixe de ses topics, MQTT activé sur l'appareil. */
+  mqtt_prefix: string | null;
+  /** Appareil déjà configuré (broker MQTT, caméra, équipement utilisant ses topics MQTT). */
   known: string | null;
 }
 

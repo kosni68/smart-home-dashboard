@@ -35,8 +35,39 @@ function webUrl(host: ScannedHost): string | null {
 function matches(host: ScannedHost, filter: string): boolean {
   const needle = filter.trim().toLowerCase();
   if (!needle) return true;
-  return [host.ip, host.hostname, host.http_title, host.http_server, host.hint, host.known, ...host.open_ports.map((p) => `${p.service} ${p.port}`)]
-    .some((v) => v?.toLowerCase().includes(needle));
+  return [
+    host.ip,
+    host.hostname,
+    host.http_title,
+    host.http_server,
+    host.hint,
+    host.known,
+    host.device_name,
+    host.model,
+    host.mac,
+    host.device_id,
+    host.mqtt_prefix,
+    ...host.open_ports.map((p) => `${p.service} ${p.port}`),
+  ].some((v) => v?.toLowerCase().includes(needle));
+}
+
+/** Nom affiché : celui donné à l'appareil, à défaut son nom DNS ou le titre de sa page web. */
+function hostName(host: ScannedHost): string | null {
+  return host.device_name ?? host.hostname ?? host.http_title;
+}
+
+/** Détails sous le nom ; la page web n'est citée que si l'appareil n'a pas annoncé son modèle. */
+function hostDetails(host: ScannedHost, name: string | null): string {
+  return [
+    host.model,
+    host.hostname !== name && host.hostname,
+    host.mac && `MAC ${host.mac}`,
+    host.mqtt_prefix && `MQTT : ${host.mqtt_prefix}`,
+    !host.model && host.http_title !== name && host.http_title,
+    !host.model && host.http_server && `Serveur web : ${host.http_server}`,
+  ]
+    .filter(Boolean)
+    .join(' · ');
 }
 
 export function NetworkPage() {
@@ -129,7 +160,8 @@ export function NetworkPage() {
               <p className="text-xs text-muted">
                 Réseau (192.168.1.0/24), intervalle (192.168.1.10-50) ou adresse seule : {data.max_hosts} adresses au plus, dans les réseaux autorisés (
                 {data.allowed_networks.join(', ') || 'aucun'}). Détection par ping puis sur {data.ports.length} ports TCP courants : un appareil qui ignore le ping
-                et tous ces ports (téléphone en veille, pare-feu) n'apparaît pas, et les adresses MAC ne sont pas visibles depuis le conteneur.
+                et tous ces ports (téléphone en veille, pare-feu) n'apparaît pas. Les modules Shelly donnent leur nom, leur modèle et leur adresse MAC ;
+                pour les autres appareils, l'adresse MAC n'est pas visible depuis le conteneur.
               </p>
               <FormError message={start.error && !fieldError ? errorMessage(start.error) : null} />
             </CardBody>
@@ -228,8 +260,8 @@ function ScanResults({ scan, filter, onFilter }: { scan: NetworkScan; filter: st
 function HostRow({ host }: { host: ScannedHost }) {
   const { push } = useToast();
   const url = webUrl(host);
-  const name = host.hostname ?? host.http_title;
-  const details = [host.hostname && host.http_title, host.http_server && `Serveur web : ${host.http_server}`].filter(Boolean).join(' · ');
+  const name = hostName(host);
+  const details = hostDetails(host, name);
   const copy = () => {
     void navigator.clipboard?.writeText(host.ip).then(() => push({ title: `${host.ip} copiée`, tone: 'info' }));
   };
@@ -242,7 +274,7 @@ function HostRow({ host }: { host: ScannedHost }) {
           {host.hint && <Badge tone="accent">{host.hint}</Badge>}
         </p>
         {name && <p className="truncate text-sm text-ink">{name}</p>}
-        {details && <p className="truncate text-xs text-muted">{details}</p>}
+        {details && <p className="text-xs break-words text-muted">{details}</p>}
         <p className="flex flex-wrap gap-1.5 text-xs">
           {host.open_ports.length === 0 ? (
             <span className="text-muted">Aucun port ouvert parmi ceux testés</span>
