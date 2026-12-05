@@ -93,6 +93,8 @@ pub struct RetentionSettings {
     pub alerts_days: u32,
     pub commands_days: u32,
     pub automation_runs_days: u32,
+    /// Positions des téléphones suivis (données personnelles).
+    pub location_points_days: u32,
 }
 
 impl Default for RetentionSettings {
@@ -104,6 +106,7 @@ impl Default for RetentionSettings {
             alerts_days: 365,
             commands_days: 180,
             automation_runs_days: 90,
+            location_points_days: 90,
         }
     }
 }
@@ -543,6 +546,7 @@ pub fn validate_section(settings: &Settings, section: Section) -> AppResult<()> 
                 ("alerts_days", r.alerts_days),
                 ("commands_days", r.commands_days),
                 ("automation_runs_days", r.automation_runs_days),
+                ("location_points_days", r.location_points_days),
             ] {
                 v.check((1..=3650).contains(&value), field, "entre 1 et 3650 jours");
             }

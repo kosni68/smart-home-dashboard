@@ -16,6 +16,7 @@ mod comfort;
 mod config_transfer;
 mod devices;
 mod energy;
+mod location;
 mod matter;
 mod mqtt;
 mod security;
