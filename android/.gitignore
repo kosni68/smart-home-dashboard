@@ -1,0 +1,23 @@
+# Gradle
+.gradle/
+build/
+.kotlin/
+
+# Configuration locale (chemin du SDK)
+local.properties
+
+# Android Studio / IntelliJ
+.idea/
+*.iml
+captures/
+
+# Clés de signature : jamais dans le dépôt
+*.keystore
+*.jks
+
+# Sorties de compilation
+*.apk
+*.aab
+*.ap_
+*.dex
+output-metadata.json

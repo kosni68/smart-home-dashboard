@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Le tableau de bord est servi sur le réseau local : en HTTP (port 8080), ou en
+    HTTPS avec l'autorité de certification locale de Caddy, installée par
+    l'utilisateur dans les paramètres d'Android (fichier ca.crt du tableau de
+    bord). Hors du domicile, il est joint par un VPN (WireGuard, Tailscale) :
+    le trafic en clair ne quitte donc pas un réseau de confiance.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="user" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

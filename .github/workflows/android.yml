@@ -1,0 +1,58 @@
+name: Android
+
+# Application de suivi de position (dossier android/) : seulement quand elle change.
+on:
+  push:
+    branches: [main, dev-Nico]
+    paths: ["android/**", ".github/workflows/android.yml"]
+  pull_request:
+    paths: ["android/**", ".github/workflows/android.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  app:
+    name: Application Android
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@v6
+
+      - name: Tests de la logique d'envoi
+        run: ./gradlew :core:test
+
+      - name: Lint et APK de débogage
+        run: ./gradlew :app:lintDebug :app:assembleDebug
+
+      - name: Rapports en cas d'échec
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: rapports-android
+          path: |
+            android/core/build/reports/
+            android/app/build/reports/
+          retention-days: 7
+
+      # APK signé par la clé de débogage de la machine de CI : pour essayer la
+      # version d'une PR (une mise à jour en place exige la même clé à chaque fois).
+      - uses: actions/upload-artifact@v7
+        with:
+          name: localisation-maison-debug
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 14

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Épingle de carte posée sur une maison, dans la zone sûre de 66 dp. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Épingle : cercle prolongé d'une pointe -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M54,28C44.1,28 36,35.9 36,45.8C36,58.6 54,78 54,78C54,78 72,58.6 72,45.8C72,35.9 63.9,28 54,28Z" />
+    <!-- Maison dans l'épingle -->
+    <path
+        android:fillColor="#FF1D4ED8"
+        android:pathData="M54,36.5L44.5,44.5L47,44.5L47,53L51.5,53L51.5,47.5L56.5,47.5L56.5,53L61,53L61,44.5L63.5,44.5Z" />
+</vector>

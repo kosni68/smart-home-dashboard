@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Fond de la fenêtre avant le premier affichage de Compose. -->
+    <color name="window_background">#FFF5F8FF</color>
+    <color name="ic_launcher_background">#FF1D4ED8</color>
+</resources>

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Android 12 et suivants : le jeton du téléphone et les relevés en attente ne
+    sont ni sauvegardés dans le cloud ni copiés lors d'un transfert d'appareil
+    (un nouveau téléphone se configure avec son propre QR code).
+-->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="root" path="." />
+        <exclude domain="device_root" path="." />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="root" path="." />
+        <exclude domain="device_root" path="." />
+    </device-transfer>
+</data-extraction-rules>

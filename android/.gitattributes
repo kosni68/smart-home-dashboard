@@ -1,0 +1,3 @@
+# cmd.exe lit mal les fins de ligne LF.
+*.bat text eol=crlf
+*.jar binary

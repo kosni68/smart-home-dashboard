@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Localisation Maison</string>
+    <string name="channel_tracking">Suivi de position</string>
+    <string name="channel_tracking_description">Notification permanente tant que le suivi est actif.</string>
+    <string name="notification_title">Suivi de position actif</string>
+    <string name="notification_stop">Arrêter</string>
+</resources>
