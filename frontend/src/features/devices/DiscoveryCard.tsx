@@ -224,7 +224,11 @@ function AdoptDialog({ device, rooms, onClose }: { device: DiscoveredDevice; roo
           )}
         </Field>
         <div className="text-sm text-ink-2">
-          {shutter ? `Commandes : ${shutterCommands(shutter)}` : `Mesures : ${kindsOf(device).map(kindLabel).join(', ') || '—'}`}
+          {shutter
+            ? `Commandes : ${shutterCommands(shutter)}`
+            : kindsOf(device).length > 0
+              ? `Mesures : ${kindsOf(device).map(kindLabel).join(', ')}`
+              : 'Mesures : détectées dès que le module sera en ligne (tous ses topics sont suivis).'}
         </div>
         <FormError message={adopt.error && !error?.fields.length ? errorMessage(adopt.error) : null} />
       </div>

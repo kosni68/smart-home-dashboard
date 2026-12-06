@@ -65,6 +65,14 @@ const OFFLINE_ISSUE: &str = "module hors ligne : le broker conserve son dernier 
      Vérifiez son alimentation, son Wi-Fi et sa configuration MQTT (serveur, identifiants, \
      client ID propre à chaque module) ; un appareil sur batterie n'est en ligne qu'à son réveil";
 
+/// Délais de fraîcheur pour une période de réveil donnée.
+fn sleep_thresholds_for(period: i64) -> (i32, i32) {
+    let margin = (period / 10).max(600);
+    let stale = (period + margin).clamp(DEFAULT_STALE_AFTER, 7 * 86_400);
+    let offline = (2 * period + margin).clamp((3 * DEFAULT_STALE_AFTER).max(stale), 30 * 86_400);
+    (stale as i32, offline as i32)
+}
+
 /// Filtres souscrits en permanence quand la découverte est activée.
 pub fn permanent_filters(ha_prefix: &str) -> [String; 2] {
     [format!("{ha_prefix}/sensor/#"), "shellies/+/sensor/+".to_string()]
@@ -230,10 +238,7 @@ impl Device {
         let period = self
             .wakeup_period
             .or_else(|| self.samples.contains_key("smoke").then_some(SMOKE_WAKEUP_PERIOD))?;
-        let margin = (period / 10).max(600);
-        let stale = (period + margin).clamp(DEFAULT_STALE_AFTER, 7 * 86_400);
-        let offline = (2 * period + margin).clamp((3 * DEFAULT_STALE_AFTER).max(stale), 30 * 86_400);
-        Some((stale as i32, offline as i32))
+        Some(sleep_thresholds_for(period))
     }
 
     /// Liaisons proposées ; pour Home Assistant, une par topic d'état (champs
@@ -718,13 +723,20 @@ impl DiscoveryService {
                 })
                 .map(|(prefix, m)| {
                     let key = key_of("shelly-module", prefix);
+                    // Module hors ligne : on ne sait rien de ses mesures, mais
+                    // tous ses topics peuvent déjà être suivis. Délais de
+                    // fraîcheur d'un appareil en sommeil, le temps qu'il se réveille.
+                    let (stale, offline) = sleep_thresholds_for(SMOKE_WAKEUP_PERIOD);
+                    let mut binding = auto_binding(prefix, true, &format!("{prefix}/online"));
+                    binding.stale_after_seconds = Some(stale);
+                    binding.offline_after_seconds = Some(offline);
                     DiscoveredDevice {
                         source: Source::Shelly,
                         name: humanize(prefix),
                         manufacturer: m.model.as_ref().map(|_| "Shelly".to_string()),
                         model: m.model.clone(),
                         configured: module_in_use(prefix, &is_bound, &is_controlled),
-                        bindings: Vec::new(),
+                        bindings: vec![binding],
                         shutter: None,
                         samples: Vec::new(),
                         issues: vec![OFFLINE_ISSUE.to_string()],
@@ -1680,7 +1692,15 @@ mod tests {
         let d = &found[0];
         assert_eq!(d.source, Source::Shelly);
         assert_eq!(d.name, "shellyshutter escalier");
-        assert!(d.bindings.is_empty() && d.shutter.is_none());
+        assert!(d.shutter.is_none());
+        // Ajoutable malgré tout : liaison sur le préfixe, délais d'appareil en sommeil.
+        assert_eq!(d.bindings.len(), 1, "{:?}", d.bindings);
+        let b = &d.bindings[0];
+        assert_eq!(
+            (b.topic.as_str(), b.include_subtopics),
+            ("shellyshutter/escalier", true)
+        );
+        assert_eq!(b.stale_after_seconds, Some(95_040));
         assert_eq!(d.issues.len(), 1, "{:?}", d.issues);
         assert!(d.issues[0].contains("hors ligne"), "{:?}", d.issues);
         assert!(!d.configured);
