@@ -7,6 +7,7 @@ import {
   Blinds,
   CloudSun,
   DoorOpen,
+  Flame,
   Flower2,
   Home,
   LayoutDashboard,
@@ -75,6 +76,7 @@ export const navSections: NavSection[] = [
     items: [
       { to: '/cameras', label: 'Caméras', icon: Video },
       { to: '/babyphone', label: 'Babyphone', icon: Baby, module: 'babyphone' },
+      { to: '/smoke', label: 'Détecteurs de fumée', icon: Flame },
       { to: '/alerts', label: 'Alertes et événements', icon: BellRing },
     ],
   },
