@@ -309,7 +309,7 @@ describe('navigation responsive', () => {
     const linksOf = (group: string) => within(within(drawer).getByRole('group', { name: group })).getAllByRole('link').map((l) => l.textContent);
     expect(linksOf('Surveillance')).toEqual(['Caméras', 'Alertes et événements']);
     expect(linksOf('Climat et énergie')).toEqual(['Températures', 'Météo', 'Pollens et allergies', 'Photovoltaïque et énergie']);
-    expect(linksOf('Pilotage')).toEqual(['Volets roulants', 'Prises et interrupteurs', 'Garage et portail']);
+    expect(linksOf('Pilotage')).toEqual(['Volets roulants', 'Prises et interrupteurs', 'Garage et portail', 'Climatisation']);
     expect(linksOf('Réglages')).toEqual(['Scénarios', 'Pièces et équipements', 'Configuration']);
     expect(linksOf('Diagnostic')).toEqual(['Santé du système', 'Scanner réseau', 'Explorateur MQTT']);
     // Réglages et diagnostic après toutes les pages de consultation.

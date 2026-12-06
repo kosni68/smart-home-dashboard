@@ -157,7 +157,10 @@ async fn run_command_timeouts(state: AppState, shutdown: CancellationToken) {
     let mut interval = tokio::time::interval(Duration::from_secs(2));
     loop {
         tokio::select! {
-            _ = interval.tick() => state.devices.check_timeouts(&state).await,
+            _ = interval.tick() => {
+                state.devices.check_timeouts(&state).await;
+                state.climate.check_timeouts(&state).await;
+            }
             _ = shutdown.cancelled() => return,
         }
     }

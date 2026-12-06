@@ -390,6 +390,7 @@ pub fn desired_filters(state: &AppState) -> BTreeSet<String> {
         filters.insert(broker::bridge_state_topic(&mqtt));
     }
     filters.extend(state.devices.state_topics());
+    filters.extend(state.climate.subscription_topics());
     filters.extend(mqtt.discovery_filters);
     if mqtt.auto_discovery {
         filters.extend(discovery::permanent_filters(&mqtt.ha_discovery_prefix));

@@ -12,6 +12,7 @@
 mod allergy_routes;
 mod auth_routes;
 mod babyphone_routes;
+mod climate_routes;
 mod config_routes;
 mod data_routes;
 mod discovery_routes;
@@ -133,6 +134,8 @@ pub fn router(state: AppState) -> Router {
         .route("/shutters/commands", post(data_routes::send_shutter_group_command))
         .route("/switches", get(data_routes::switches))
         .route("/gates", get(data_routes::gates))
+        .route("/climates", get(climate_routes::list))
+        .route("/devices/{id}/climate", post(climate_routes::send))
         .route(
             "/devices/{id}/commands",
             get(data_routes::device_commands).post(data_routes::send_command),

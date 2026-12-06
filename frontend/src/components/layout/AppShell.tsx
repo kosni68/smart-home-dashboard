@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import {
   Activity,
+  AirVent,
   Baby,
   BellRing,
   Blinds,
@@ -94,6 +95,7 @@ export const navSections: NavSection[] = [
       { to: '/shutters', label: 'Volets roulants', icon: Blinds },
       { to: '/switches', label: 'Prises et interrupteurs', icon: Plug },
       { to: '/gates', label: 'Garage et portail', icon: Warehouse },
+      { to: '/climate', label: 'Climatisation', icon: AirVent },
     ],
   },
   {

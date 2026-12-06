@@ -11,7 +11,7 @@ import { Field, Input } from '@/components/ui/form';
 import { Switch } from '@/components/ui/switch';
 import { cn } from '@/lib/cn';
 import type { Action, AutomationInput, AutomationRule, AutomationRun, CameraView, Device, FieldError } from '@/types/api';
-import { ActionEditor, ConditionsEditor, TriggerEditor, commandableDevices, newAction } from './editors';
+import { ActionEditor, ConditionsEditor, TriggerEditor, climateDevices, commandableDevices, newAction } from './editors';
 import { FlowCanvas, actionMeta, nodeMeta, toneClasses } from './FlowCanvas';
 import {
   branchDepth,
@@ -377,13 +377,14 @@ const paletteDescriptions: Record<Action['type'], string> = {
   notify: 'Message push, avec photo éventuelle',
   log_event: 'Écrire dans le journal des événements',
   device_command: 'Volet, prise, porte de garage ou portail',
+  climate_control: 'Marche, mode, consigne ou ventilation d’un climatiseur',
   record_camera: 'Lancer un enregistrement vidéo',
   set_house_mode: 'Présent, absent ou vacances',
 };
 
 const paletteGroups: { title: string; types: Action['type'][] }[] = [
   { title: 'Logique', types: ['if', 'delay'] },
-  { title: 'Actions', types: ['notify', 'device_command', 'set_house_mode', 'record_camera', 'log_event'] },
+  { title: 'Actions', types: ['notify', 'device_command', 'climate_control', 'set_house_mode', 'record_camera', 'log_event'] },
 ];
 
 /** Choix de l'étape à insérer. */
@@ -408,6 +409,7 @@ function Palette({
   const tooMany = countActions(actions) >= MAX_TOTAL;
   const unavailable = (type: Action['type']): string | null => {
     if (type === 'device_command' && commandableDevices(devices).length === 0) return 'aucun équipement commandable';
+    if (type === 'climate_control' && climateDevices(devices).length === 0) return 'aucun climatiseur';
     if (type === 'record_camera' && cameras.length === 0) return 'aucune caméra';
     if (type === 'if' && branchDepth(at.list) >= MAX_DEPTH) return `${MAX_DEPTH} niveaux au plus`;
     return null;

@@ -12,6 +12,7 @@ mod alerts;
 mod automations;
 mod babyphone;
 mod cameras;
+mod climate;
 mod comfort;
 mod config_transfer;
 mod devices;

@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Blinds, Cable, Fence, Gauge, Home, Pencil, Plug, Plus, Thermometer, Trash2, Video, Warehouse, Zap } from 'lucide-react';
+import { AirVent, Blinds, Cable, Fence, Gauge, Home, Pencil, Plug, Plus, Thermometer, Trash2, Video, Warehouse, Zap } from 'lucide-react';
 import { useState } from 'react';
 import { ApiError, errorMessage } from '@/api/client';
 import { api, keys } from '@/api/endpoints';
@@ -13,6 +13,8 @@ import { Card, CardBody, CardHeader } from '@/components/ui/card';
 import { ConfirmDialog, Dialog } from '@/components/ui/dialog';
 import { Field, FormError, Input, Select } from '@/components/ui/form';
 import { Switch } from '@/components/ui/switch';
+import { ClimateConfigForm } from '@/features/climate/ClimateConfigForm';
+import { emptyClimateConfig, normalizeClimateConfig } from '@/features/climate/climate';
 import { BindingEditor, bindingToInput, defaultBinding, validateBinding } from '@/features/devices/BindingEditor';
 import { DiscoveryCard } from '@/features/devices/DiscoveryCard';
 import { GateConfigForm, emptyGateConfig, normalizeGateConfig } from '@/features/devices/GateConfigForm';
@@ -20,7 +22,7 @@ import { ShutterConfigForm, emptyShutterConfig, normalizeShutterConfig } from '@
 import { SwitchConfigForm, emptySwitchConfig, normalizeSwitchConfig } from '@/features/devices/SwitchConfigForm';
 import { useAuth } from '@/hooks/useAuth';
 import { useToast } from '@/hooks/useToast';
-import type { Binding, BindingInput, Device, DeviceKind, GateConfig, Room, SensorView, ShutterCapabilities, ShutterConfig, SwitchConfig } from '@/types/api';
+import type { Binding, BindingInput, ClimateConfig, Device, DeviceKind, GateConfig, Room, SensorView, ShutterCapabilities, ShutterConfig, SwitchConfig } from '@/types/api';
 
 const kindMeta: Record<DeviceKind, { label: string; icon: typeof Thermometer }> = {
   sensor: { label: 'Capteur', icon: Thermometer },
@@ -28,6 +30,7 @@ const kindMeta: Record<DeviceKind, { label: string; icon: typeof Thermometer }> 
   switch: { label: 'Prise / interrupteur', icon: Plug },
   garage_door: { label: 'Porte de garage', icon: Warehouse },
   gate: { label: 'Portail', icon: Fence },
+  climate: { label: 'Climatiseur (Faikin)', icon: AirVent },
   energy_meter: { label: 'Compteur / onduleur', icon: Zap },
   other: { label: 'Autre', icon: Gauge },
 };
@@ -196,7 +199,7 @@ function DeviceRow({
         {sensor && <StatusBadge def={sensorHealthStatus(sensor.health)} />}
         <AdminOnly>
           <div className="ml-auto flex gap-1">
-            {!['shutter', 'garage_door', 'gate'].includes(device.kind) && (
+            {!['shutter', 'garage_door', 'gate', 'climate'].includes(device.kind) && (
               <Button size="sm" variant="ghost" onClick={onBindings} aria-label={`Liaisons MQTT de ${device.name}`}>
                 <Cable className="size-4" aria-hidden /> MQTT
               </Button>
@@ -265,6 +268,7 @@ function DeviceDialog({ device, defaultRoom, rooms, onClose }: { device: Device 
   const [shutterConfig, setShutterConfig] = useState<ShutterConfig>(device?.kind === 'shutter' ? normalizeShutterConfig(device.config) : emptyShutterConfig);
   const [switchConfig, setSwitchConfig] = useState<SwitchConfig>(device?.kind === 'switch' ? normalizeSwitchConfig(device.config) : emptySwitchConfig);
   const [gateConfig, setGateConfig] = useState<GateConfig>(device?.kind === 'garage_door' || device?.kind === 'gate' ? normalizeGateConfig(device.config) : emptyGateConfig);
+  const [climateConfig, setClimateConfig] = useState<ClimateConfig>(device?.kind === 'climate' ? normalizeClimateConfig(device.config) : emptyClimateConfig);
   const isGate = kind === 'garage_door' || kind === 'gate';
   const [caps, setCaps] = useState<ShutterCapabilities>({
     open: false,
@@ -281,12 +285,18 @@ function DeviceDialog({ device, defaultRoom, rooms, onClose }: { device: Device 
         room_id: roomId,
         enabled,
         capabilities: kind === 'shutter' ? { ...caps } : device?.capabilities ?? {},
-        config: kind === 'shutter' ? { ...shutterConfig } : kind === 'switch' ? { ...switchConfig } : isGate ? { ...gateConfig } : device?.config ?? {},
+        config: kind === 'shutter' ? { ...shutterConfig } : kind === 'switch'
+              ? { ...switchConfig }
+              : isGate
+                ? { ...gateConfig }
+                : kind === 'climate'
+                  ? { ...climateConfig }
+                  : (device?.config ?? {}),
       };
       return device ? api.updateDevice(device.id, body) : api.createDevice(body);
     },
     onSuccess: () => {
-      for (const k of [keys.devices, keys.sensors, keys.shutters, keys.switches, keys.gates]) void qc.invalidateQueries({ queryKey: k });
+      for (const k of [keys.devices, keys.sensors, keys.shutters, keys.switches, keys.gates, keys.climates]) void qc.invalidateQueries({ queryKey: k });
       onClose();
     },
   });
@@ -294,7 +304,7 @@ function DeviceDialog({ device, defaultRoom, rooms, onClose }: { device: Device 
   return (
     <Dialog
       open
-      wide={kind === 'shutter' || kind === 'switch' || isGate}
+      wide={kind === 'shutter' || kind === 'switch' || isGate || kind === 'climate'}
       onOpenChange={(o) => !o && onClose()}
       title={device ? `Modifier « ${device.name} »` : 'Nouvel équipement'}
       description={
@@ -357,6 +367,7 @@ function DeviceDialog({ device, defaultRoom, rooms, onClose }: { device: Device 
         )}
         {kind === 'switch' && <SwitchConfigForm config={switchConfig} onChange={setSwitchConfig} />}
         {isGate && <GateConfigForm kind={kind} config={gateConfig} onChange={setGateConfig} />}
+        {kind === 'climate' && <ClimateConfigForm config={climateConfig} onChange={setClimateConfig} />}
         {error && <FormError message={error.fields.length ? error.fields.map((f) => `${f.field} : ${f.message}`).join(' ; ') : error.message} />}
       </div>
     </Dialog>

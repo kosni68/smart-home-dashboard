@@ -15,7 +15,7 @@ use crate::{
     cameras::{CameraService, mediamtx::MediaMtxClient},
     config::AppConfig,
     crypto::SecretBox,
-    devices::{CommandPublisher, DeviceService, MqttCommandPublisher},
+    devices::{CommandPublisher, DeviceService, MqttCommandPublisher, climate::ClimateService},
     events::{EventSink, NewEvent},
     house::HouseService,
     hub::Hub,
@@ -50,6 +50,8 @@ pub struct AppStateInner {
     pub persister: Persister,
     pub cameras: CameraService,
     pub devices: DeviceService,
+    /// Climatiseurs (modules Faikin).
+    pub climate: ClimateService,
     pub automation: AutomationHandle,
     pub house: HouseService,
     pub babyphone: BabyphoneService,
@@ -148,6 +150,7 @@ impl AppState {
             persister,
             cameras: CameraService::new(gateway),
             rpc: RpcClient::new(publisher.clone()),
+            climate: ClimateService::new(publisher.clone()),
             devices: DeviceService::new(publisher),
             automation,
             house,
@@ -184,6 +187,7 @@ impl AppState {
     pub async fn reload_registries(&self) -> Result<(), sqlx::Error> {
         self.sensors.reload(&self.db).await?;
         self.devices.reload(&self.db).await?;
+        self.climate.reload(&self.db).await?;
         self.mqtt.request_resubscribe();
         Ok(())
     }

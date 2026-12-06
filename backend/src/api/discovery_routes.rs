@@ -17,12 +17,12 @@ use crate::{
 
 /// Un topic est-il déjà lié à un équipement ?
 fn is_bound(state: &AppState) -> impl Fn(&str) -> bool + '_ {
-    |topic| !state.sensors.matching_bindings(topic).is_empty()
+    |topic| !state.sensors.matching_bindings(topic).is_empty() || state.climate.uses_topic(topic)
 }
 
-/// Un topic est-il déjà commandé ou suivi par un volet ou une prise ?
+/// Un topic est-il déjà commandé ou suivi par un volet, une prise ou un climatiseur ?
 fn is_controlled(state: &AppState) -> impl Fn(&str) -> bool + '_ {
-    |topic| state.devices.uses_topic(topic)
+    |topic| state.devices.uses_topic(topic) || state.climate.uses_topic(topic)
 }
 
 fn audit(state: &AppState, who: &str, message: String) {

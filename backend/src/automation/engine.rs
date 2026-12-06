@@ -606,6 +606,40 @@ fn run_actions<'a>(run: &'a mut Run<'_>, actions: &'a [Action]) -> ActionsFuture
                         }
                     }
                 }
+                Action::ClimateControl { device_id, settings } => {
+                    if app.settings.get().automation.emergency_stop {
+                        run.blocked += 1;
+                        results.push(
+                            json!({"action": "climate_control", "status": "blocked", "reason": "arrêt d'urgence actif"}),
+                        );
+                        app.events.emit(
+                            NewEvent::new(
+                                Category::Automation,
+                                Severity::Warning,
+                                source,
+                                format!(
+                                    "{name} : réglage « {} » du climatiseur bloqué par l'arrêt d'urgence",
+                                    settings.describe()
+                                ),
+                            )
+                            .device(*device_id),
+                        );
+                        continue;
+                    }
+                    match app.climate.send(app, *device_id, settings.clone(), source).await {
+                        Ok(record) => {
+                            run.ok += 1;
+                            results.push(
+                                json!({"action": "climate_control", "status": record.status, "command_id": record.id}),
+                            );
+                        }
+                        Err(e) => {
+                            run.failed += 1;
+                            results
+                                .push(json!({"action": "climate_control", "status": "failed", "error": e.to_string()}));
+                        }
+                    }
+                }
                 Action::Delay { seconds } => {
                     tokio::time::sleep(Duration::from_secs((*seconds).into())).await;
                     results.push(json!({"action": "delay", "status": "ok"}));

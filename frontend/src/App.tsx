@@ -78,6 +78,7 @@ const router = createBrowserRouter([
       { path: 'shutters', element: page(() => import('@/pages/ShuttersPage'), 'ShuttersPage') },
       { path: 'switches', element: page(() => import('@/pages/SwitchesPage'), 'SwitchesPage') },
       { path: 'gates', element: page(() => import('@/pages/GatesPage'), 'GatesPage') },
+      { path: 'climate', element: page(() => import('@/pages/ClimatePage'), 'ClimatePage') },
       { path: 'weather', element: page(() => import('@/pages/WeatherPage'), 'WeatherPage') },
       { path: 'allergies', element: page(() => import('@/pages/AllergiesPage'), 'AllergiesPage') },
       { path: 'energy', element: page(() => import('@/pages/EnergyPage'), 'EnergyPage') },
