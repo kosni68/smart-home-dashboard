@@ -106,7 +106,27 @@ pub fn spawn_background(state: &AppState, rx: Receivers, tracker: &TaskTracker) 
     tracker.spawn(retention::run_retention(state.clone(), token.clone()));
     tracker.spawn(run_sensor_watch(state.clone(), token.clone()));
     tracker.spawn(run_command_timeouts(state.clone(), token.clone()));
+    tracker.spawn(run_shelly_http_polls(state.clone(), token.clone()));
     tracker.spawn(run_settings_watch(state.clone(), token));
+}
+
+/// Relevé de l'état des volets Shelly pilotés en HTTP. Chaque tour est une
+/// tâche à part : un module lent ou recherché ne retarde pas les autres
+/// (un volet n'est jamais relevé deux fois en même temps).
+async fn run_shelly_http_polls(state: AppState, shutdown: CancellationToken) {
+    let mut interval = tokio::time::interval(Duration::from_secs(1));
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tokio::select! {
+            _ = interval.tick() => {
+                let state = state.clone();
+                tokio::spawn(async move {
+                    state.devices.poll_shelly_http(&state, std::time::Instant::now()).await;
+                });
+            }
+            _ = shutdown.cancelled() => return,
+        }
+    }
 }
 
 /// Signale les changements d'état des capteurs (hors ligne, rétabli...).

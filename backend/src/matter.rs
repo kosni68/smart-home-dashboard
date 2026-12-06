@@ -26,7 +26,7 @@ use crate::{
     crypto::sha256_hex,
     devices::{
         self,
-        shutter::{PhysicalState, ShutterCapabilities, ShutterConfig},
+        shutter::{self, PhysicalState, ShutterCapabilities, ShutterConfig},
         switch::{self, SwitchConfig},
     },
     error::{AppError, AppResult, FieldError, Validator},
@@ -203,8 +203,7 @@ pub async fn snapshot(app: &AppState) -> AppResult<BridgeSnapshot> {
             "shutter" => {
                 let caps: ShutterCapabilities = serde_json::from_value(d.capabilities.clone()).unwrap_or_default();
                 let cfg: ShutterConfig = serde_json::from_value(d.config.clone()).unwrap_or_default();
-                if cfg.command_topic.as_deref().is_none_or(str::is_empty) || !(caps.open || caps.close || caps.position)
-                {
+                if !shutter::has_command_target(&cfg) || !(caps.open || caps.close || caps.position) {
                     continue;
                 }
                 BridgeDeviceKind::Shutter {

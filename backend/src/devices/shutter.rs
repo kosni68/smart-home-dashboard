@@ -1,6 +1,9 @@
 //! Volets roulants : configuration matérielle, génération des commandes,
 //! interprétation des retours d'état et logique de confirmation.
 //!
+//! Deux transports : MQTT (topics et payloads configurés) ou HTTP pour les
+//! modules Shelly de 1re génération ([`super::shelly_http`]).
+//!
 //! Aucun topic ni payload n'est supposé : tant que la configuration n'est
 //! pas renseignée, les commandes sont refusées avec un message explicite.
 //! L'état affiché est toujours le dernier état **rapporté** par l'équipement,
@@ -9,6 +12,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::shelly_http::{self, ShellyHttpConfig};
 use crate::{
     error::FieldError,
     mqtt::topic::{validate_filter, validate_topic_name},
@@ -53,9 +57,23 @@ pub enum StateFormat {
     Json,
 }
 
+/// Moyen de commande du volet.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ShutterTransport {
+    /// Topics et payloads MQTT configurés.
+    #[default]
+    Mqtt,
+    /// API HTTP d'un module Shelly de 1re génération (Shelly 2.5).
+    ShellyHttp,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct ShutterConfig {
+    pub transport: ShutterTransport,
+    /// Module Shelly piloté en HTTP (`transport` = `shelly_http`).
+    pub shelly: ShellyHttpConfig,
     pub command_topic: Option<String>,
     pub payloads: CommandPayloads,
     pub state_topic: Option<String>,
@@ -74,6 +92,8 @@ pub struct ShutterConfig {
 impl Default for ShutterConfig {
     fn default() -> Self {
         Self {
+            transport: ShutterTransport::Mqtt,
+            shelly: ShellyHttpConfig::default(),
             command_topic: None,
             payloads: CommandPayloads::default(),
             state_topic: None,
@@ -135,8 +155,64 @@ pub struct ShutterReport {
     pub position: Option<f64>,
 }
 
+impl ShutterConfig {
+    /// Module Shelly piloté en HTTP, si c'est le transport choisi.
+    pub fn shelly_http(&self) -> Option<&ShellyHttpConfig> {
+        (self.transport == ShutterTransport::ShellyHttp).then_some(&self.shelly)
+    }
+}
+
+/// Un retour d'état permet-il de confirmer les commandes ?
+pub fn has_feedback(cfg: &ShutterConfig) -> bool {
+    match cfg.transport {
+        ShutterTransport::ShellyHttp => true,
+        ShutterTransport::Mqtt => cfg.state_topic.as_deref().is_some_and(|t| !t.is_empty()),
+    }
+}
+
+/// Éléments de configuration manquants. Le retour d'état MQTT, facultatif,
+/// figure en dernier (« topic de retour d'état… »).
+pub fn missing(cfg: &ShutterConfig, caps: &ShutterCapabilities) -> Vec<String> {
+    let mut missing = Vec::new();
+    match cfg.transport {
+        ShutterTransport::ShellyHttp => missing.extend(shelly_http::missing(&cfg.shelly)),
+        ShutterTransport::Mqtt => {
+            if cfg.command_topic.as_deref().is_none_or(str::is_empty) {
+                missing.push("topic de commande".to_string());
+            }
+        }
+    }
+    if !(caps.open || caps.close || caps.stop || caps.position) {
+        missing.push("capacités".to_string());
+    }
+    if cfg.transport == ShutterTransport::Mqtt {
+        for (enabled, payload, label) in [
+            (caps.open, &cfg.payloads.open, "payload d'ouverture"),
+            (caps.close, &cfg.payloads.close, "payload de fermeture"),
+            (caps.stop, &cfg.payloads.stop, "payload d'arrêt"),
+            (caps.position, &cfg.payloads.position, "modèle de position"),
+        ] {
+            if enabled && payload.as_deref().is_none_or(str::is_empty) {
+                missing.push(label.to_string());
+            }
+        }
+        if !has_feedback(cfg) {
+            missing.push("topic de retour d'état (confirmation)".to_string());
+        }
+    }
+    missing
+}
+
+/// Le volet a-t-il de quoi recevoir des commandes (topic, ou module HTTP) ?
+pub fn has_command_target(cfg: &ShutterConfig) -> bool {
+    match cfg.transport {
+        ShutterTransport::ShellyHttp => shelly_http::missing(&cfg.shelly).is_empty(),
+        ShutterTransport::Mqtt => cfg.command_topic.as_deref().is_some_and(|t| !t.is_empty()),
+    }
+}
+
 pub fn validate(cfg: &ShutterConfig) -> Vec<FieldError> {
-    let mut errors = Vec::new();
+    let mut errors = shelly_http::validate(&cfg.shelly);
     if let Some(t) = cfg.command_topic.as_deref().filter(|t| !t.is_empty()) {
         if let Err(e) = validate_topic_name(t) {
             errors.push(FieldError::new("config.command_topic", e));
@@ -304,8 +380,10 @@ pub fn confirms(cmd: ShutterCommand, target: Option<f64>, report: &ShutterReport
             matches!(report.state, Some(Closing | Closed)) || report.position.is_some_and(|p| p <= 1.0)
         }
         ShutterCommand::Stop => matches!(report.state, Some(Stopped | Open | Closed)),
+        // Position atteinte et volet arrêté : pendant une course, un Shelly de
+        // 1re génération rapporte déjà la position visée.
         ShutterCommand::SetPosition => match (target, report.position) {
-            (Some(t), Some(p)) => (t - p).abs() <= 2.0,
+            (Some(t), Some(p)) => (t - p).abs() <= 2.0 && !matches!(report.state, Some(Opening | Closing)),
             _ => false,
         },
     }
@@ -446,6 +524,19 @@ mod tests {
             Some(50.0),
             &report(Some(PhysicalState::Opening), Some(20.0))
         ));
+        assert!(
+            !confirms(
+                ShutterCommand::SetPosition,
+                Some(50.0),
+                &report(Some(PhysicalState::Closing), Some(50.0))
+            ),
+            "position visée annoncée pendant la course"
+        );
+        assert!(confirms(
+            ShutterCommand::SetPosition,
+            Some(50.0),
+            &report(Some(PhysicalState::Stopped), Some(50.0))
+        ));
     }
 
     #[test]
@@ -462,5 +553,38 @@ mod tests {
         };
         assert_eq!(validate(&cfg).len(), 4);
         assert!(validate(&configured().0).is_empty());
+    }
+
+    #[test]
+    fn shelly_http_transport_needs_address_and_mac() {
+        let caps = ShutterCapabilities {
+            open: true,
+            close: true,
+            stop: true,
+            position: false,
+        };
+        let mut cfg: ShutterConfig = serde_json::from_value(serde_json::json!({"transport": "shelly_http"})).unwrap();
+        assert!(has_feedback(&cfg), "l'état est relevé sur le module");
+        assert_eq!(missing(&cfg, &caps), ["adresse du module", "adresse MAC du module"]);
+        assert!(!has_command_target(&cfg));
+        cfg.shelly.host = Some("192.168.1.22".into());
+        cfg.shelly.mac = Some("8CAAB5617FA0".into());
+        assert!(missing(&cfg, &caps).is_empty(), "ni topic ni payload requis");
+        assert!(has_command_target(&cfg));
+        assert!(cfg.shelly_http().is_some());
+
+        // Configuration antérieure (sans transport) : MQTT.
+        let (mqtt, mqtt_caps) = configured();
+        let stored: ShutterConfig =
+            serde_json::from_value(serde_json::json!({"command_topic": "volets/salon/set"})).unwrap();
+        assert_eq!(stored.transport, ShutterTransport::Mqtt);
+        assert!(mqtt.shelly_http().is_none());
+        assert!(missing(&mqtt, &mqtt_caps).is_empty());
+        assert_eq!(
+            missing(&ShutterConfig::default(), &mqtt_caps)
+                .last()
+                .map(String::as_str),
+            Some("topic de retour d'état (confirmation)")
+        );
     }
 }
