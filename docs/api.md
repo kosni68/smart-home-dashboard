@@ -91,7 +91,7 @@ Base : `/api` (servie par le backend, relayée par nginx). Réponses JSON, dates
 | PUT / DELETE | `/allergies/{AAAA-MM-JJ}` | 🔑 | Ressenti du jour (remplacé s'il existe) `{severity, symptoms?, medication?, note?}` : `severity` de 0 (aucune gêne) à 4 (très forte), `symptoms` ⊂ `sneezing, runny_nose, blocked_nose, itchy_eyes, itchy_throat, cough, breathing, skin, fatigue, headache`, `note` ≤ 1000 caractères ; pas de jour à venir (fuseau configuré) / suppression |
 | GET | `/energy/summary` | 👁 | Puissances, énergies du jour, autoconsommation (si calculable), coût (`cost` ou `cost_reason`), prévision photovoltaïque (`pv_forecast`) |
 | GET | `/energy/history?role=pv_energy_total&period=day\|month\|year` | 👁 | Énergie par période (Wh) |
-| GET | `/shutters` | 👁 | Volets : capacités, configuration manquante, état rapporté, dernière commande |
+| GET | `/shutters` | 👁 | Volets : capacités, `transport` (`mqtt` ou `shelly_http`), configuration manquante, état rapporté, dernière commande ; `connection` pour un volet piloté en HTTP (`{address, reachable, error, last_seen}` : adresse où le module répond, `reachable` à `false` après trois relevés en échec, `null` avant le premier relevé), sinon `null` |
 | POST | `/shutters/commands` | 🛠 | Commande groupée `{command, value?, device_ids?}` → 202 `{results}` ; `command` ∈ `open, close, stop, set_position` ; `device_ids` absent : tous les volets activés (liste vide ou volet inconnu : 422) ; un résultat par volet, dans l'ordre des noms : `{device_id, name, record, error}` (`record` : commande enregistrée, `null` si refusée — capacité absente, volet désactivé, commande trop rapprochée… — avec la raison dans `error`) ; un refus n'interrompt pas les envois suivants ; 403 si l'envoi de commandes est désactivé |
 | GET | `/switches` | 👁 | Prises et interrupteurs : configuration manquante, état rapporté (`state.on`), dernière commande |
 | GET | `/gates` | 👁 | Portes de garage puis portails : `kind` (`garage_door`, `gate`), `control` (`pulse` : impulsion sur contact sec, `separate` : commandes séparées), `can_stop`, `pedestrian` (ouverture piéton configurée), configuration manquante, état rapporté (`state.state` ∈ `open, closed, opening, closing, stopped`), dernière commande |
@@ -108,6 +108,7 @@ Base : `/api` (servie par le backend, relayée par nginx). Réponses JSON, dates
 | PUT / DELETE | `/rooms/{id}` | 🛠 | Les équipements sont conservés (sans pièce) |
 | GET / POST | `/devices` | 👁 / 🛠 | Équipements `{name, kind, room_id?, enabled, capabilities?, config?}` ; `kind` ∈ `sensor, shutter, switch, garage_door, gate, climate, energy_meter, other` |
 | GET / PUT / DELETE | `/devices/{id}` | 👁 / 🛠 / 🛠 | Le type n'est pas modifiable ; la suppression efface l'historique |
+| POST | `/shelly/probe` | 🛠 | `{host}` → `{address, model, generation, mac, auth, mode, name, rollers, problems}` : lecture seule d'un module Shelly (`GET /shelly`, `/status`, `/settings`) pour configurer un volet piloté en HTTP ; `rollers` : `{channel, state, position, calibrated}` ; `problems` vide si le module est pilotable (1re génération, sans mot de passe, en mode volet) ; 422 sur `host` si l'adresse est invalide, hors des réseaux autorisés ou injoignable |
 | GET / POST | `/devices/{id}/bindings` | 👁 / 🛠 | Liaisons MQTT `{topic, include_subtopics, enabled, decoder, stale_after_seconds, offline_after_seconds}` |
 | GET | `/bindings` | 👁 | Toutes les liaisons |
 | PUT / DELETE | `/bindings/{id}` | 🛠 | |
@@ -193,6 +194,16 @@ Bilan : `{dry_run, mode, exported_at, app_version, available, sections: {<sectio
 ```
 
 Unités converties vers l'unité canonique : °F/K → °C, kW → W, kWh/MWh → Wh, Pa → hPa, mA → A. Les bornes `min`/`max` s'expriment dans l'unité canonique.
+
+### Volet piloté en HTTP (`config` d'un équipement `shutter`)
+
+```json
+{ "transport": "shelly_http",
+  "shelly": { "host": "192.168.1.22", "mac": "8CAAB5617FA0", "channel": 0, "poll_interval_seconds": 5 },
+  "confirmation_timeout_seconds": 60, "min_command_interval_ms": 1500 }
+```
+
+`transport` vaut `mqtt` par défaut (configurations antérieures comprises) : topics et payloads, champs `shelly` ignorés. Avec `shelly_http` (Shelly 2.5 et autres modules à volet de 1re génération) : les topics sont ignorés ; `host` (adresse IP ou nom, sans schéma ni port, dans les réseaux autorisés) et `mac` (12 chiffres hexadécimaux, séparateurs acceptés) sont requis pour commander ; `channel` de 0 à 3 ; `poll_interval_seconds` de 2 à 60 (relevé de l'état à l'arrêt, chaque seconde pendant une course ou en attente de confirmation) ; `invert_position` est ignoré (utiliser l'inversion du module). Commandes : `GET /roller/<channel>?go=open|close|stop` et `go=to_pos&roller_pos=<n>`, précédées d'une vérification de la MAC sur `GET /shelly` (adresse occupée par un autre module : 503, rien n'est envoyé). Un `host` IP est remplacé par la nouvelle adresse quand le module est retrouvé par sa MAC (journalisé, `config_changed` diffusé).
 
 ### Définition d'un scénario
 
