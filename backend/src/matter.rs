@@ -79,6 +79,15 @@ pub async fn check_devices(app: &AppState, s: &MatterSettings) -> AppResult<()> 
                 format!("« {} » : les compteurs d'énergie ne sont pas exposés", device.name),
             ));
         }
+        if device.kind == devices::climate::KIND {
+            return Err(AppError::field(
+                "devices",
+                format!(
+                    "« {} » : les climatiseurs ne sont pas encore exposés à la commande vocale",
+                    device.name
+                ),
+            ));
+        }
         // Une ouverture à la voix, sans code, ouvrirait la maison à quiconque
         // se fait entendre de l'enceinte.
         if devices::gate::is_gate_kind(&device.kind) {
@@ -204,7 +213,7 @@ pub async fn snapshot(app: &AppState) -> AppResult<BridgeSnapshot> {
                     state: state.and_then(|s| s.state),
                 }
             }
-            "energy_meter" | "garage_door" | "gate" => continue,
+            "energy_meter" | "garage_door" | "gate" | "climate" => continue,
             _ => {
                 let Some(view) = app.sensors.view(d.id, now) else {
                     continue;

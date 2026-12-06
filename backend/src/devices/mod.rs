@@ -6,6 +6,7 @@
 //! double, délai de confirmation) et ne considère une commande exécutée
 //! qu'après un retour d'état cohérent.
 
+pub mod climate;
 pub mod gate;
 pub mod shutter;
 pub mod switch;
@@ -24,6 +25,7 @@ use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
 
 use self::{
+    climate::ClimateConfig,
     gate::{ControlMode, GateCommand, GateConfig},
     shutter::{PhysicalState, ShutterCapabilities, ShutterCommand, ShutterConfig, ShutterReport},
     switch::{SwitchCommand, SwitchConfig},
@@ -40,12 +42,13 @@ use crate::{
     state::AppState,
 };
 
-pub const DEVICE_KINDS: [&str; 7] = [
+pub const DEVICE_KINDS: [&str; 8] = [
     "sensor",
     "shutter",
     "switch",
     "garage_door",
     "gate",
+    "climate",
     "energy_meter",
     "other",
 ];
@@ -166,6 +169,16 @@ pub fn validate_device(input: &DeviceInput) -> AppResult<()> {
             }
             Err(e) => {
                 v.add("config", format!("configuration d'ouvrant invalide : {e}"));
+            }
+        }
+    }
+    if input.kind == climate::KIND {
+        match serde_json::from_value::<ClimateConfig>(object_or_empty(input.config.clone())) {
+            Ok(cfg) => {
+                v.extend(climate::validate(&cfg));
+            }
+            Err(e) => {
+                v.add("config", format!("configuration de climatiseur invalide : {e}"));
             }
         }
     }
@@ -418,6 +431,8 @@ pub struct CommandRecord {
     pub requested_at: DateTime<Utc>,
     pub sent_at: Option<DateTime<Utc>>,
     pub confirmed_at: Option<DateTime<Utc>>,
+    /// Réglages demandés à un climatiseur (`command` = `climate`).
+    pub details: Option<Value>,
 }
 
 /// Commande d'un équipement : volet, prise/interrupteur, porte de garage ou
@@ -608,7 +623,10 @@ pub struct DeviceService {
     states: RwLock<HashMap<Uuid, DeviceStateView>>,
 }
 
-const SELECT_COMMAND: &str = "SELECT id, device_id, command, value, status, source, error, requested_at, sent_at, confirmed_at FROM device_commands";
+/// Colonnes d'une commande enregistrée ([`CommandRecord`]).
+pub(crate) const COMMAND_COLUMNS: &str =
+    "id, device_id, command, value, status, source, error, requested_at, sent_at, confirmed_at, details";
+const SELECT_COMMAND: &str = "SELECT id, device_id, command, value, status, source, error, requested_at, sent_at, confirmed_at, details FROM device_commands";
 
 impl DeviceService {
     pub fn new(publisher: Arc<dyn CommandPublisher>) -> Self {
@@ -826,8 +844,8 @@ impl DeviceService {
             Ok(()) => ("unconfirmable", None),
             Err(e) => ("failed", Some(e.clone())),
         };
-        let record: CommandRecord = sqlx::query_as("UPDATE device_commands SET status = $2, error = $3, sent_at = CASE WHEN $2 = 'failed' THEN NULL ELSE now() END
-             WHERE id = $1 RETURNING id, device_id, command, value, status, source, error, requested_at, sent_at, confirmed_at")
+        let record: CommandRecord = sqlx::query_as(&format!("UPDATE device_commands SET status = $2, error = $3, sent_at = CASE WHEN $2 = 'failed' THEN NULL ELSE now() END
+             WHERE id = $1 RETURNING {COMMAND_COLUMNS}"))
         .bind(id)
         .bind(status)
         .bind(&error)
@@ -1091,8 +1109,8 @@ impl DeviceService {
             };
             if confirmed {
                 self.pending.lock().expect("verrou commandes").remove(&d.id);
-                let updated: Result<Option<CommandRecord>, _> = sqlx::query_as("UPDATE device_commands SET status = 'confirmed', confirmed_at = now() WHERE id = $1 AND status = 'sent'
-                     RETURNING id, device_id, command, value, status, source, error, requested_at, sent_at, confirmed_at")
+                let updated: Result<Option<CommandRecord>, _> = sqlx::query_as(&format!("UPDATE device_commands SET status = 'confirmed', confirmed_at = now() WHERE id = $1 AND status = 'sent'
+                     RETURNING {COMMAND_COLUMNS}"))
                 .bind(p.id)
                 .fetch_optional(&app.db)
                 .await;
@@ -1127,11 +1145,11 @@ impl DeviceService {
                 .collect()
         };
         for (device_id, p) in expired {
-            let updated: Result<Option<CommandRecord>, _> = sqlx::query_as(
+            let updated: Result<Option<CommandRecord>, _> = sqlx::query_as(&format!(
                 "UPDATE device_commands SET status = 'timeout', error = 'aucune confirmation reçue dans le délai'
                  WHERE id = $1 AND status = 'sent'
-                 RETURNING id, device_id, command, value, status, source, error, requested_at, sent_at, confirmed_at",
-            )
+                 RETURNING {COMMAND_COLUMNS}"
+            ))
             .bind(p.id)
             .fetch_optional(&app.db)
             .await;
@@ -1216,6 +1234,9 @@ mod tests {
         assert!(validate_device(&device("garage_door", Some(json!({"command_topic": "garage/rpc"})))).is_ok());
         assert!(validate_device(&device("gate", Some(json!({"pedestrian_topic": "portail/+"})))).is_err());
         assert!(validate_device(&device("gate", Some(json!({"control": "toggle"})))).is_err());
+        assert!(validate_device(&device("climate", Some(json!({"command_topic": "command/GuestAC"})))).is_ok());
+        assert!(validate_device(&device("climate", Some(json!({"command_topic": "command/#"})))).is_err());
+        assert!(validate_device(&device("climate", Some(json!({"min_temperature": "froid"})))).is_err());
     }
 
     #[test]

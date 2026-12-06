@@ -273,6 +273,52 @@ fn validation_checks_device_capabilities() {
 }
 
 #[test]
+fn climate_actions_are_validated() {
+    let ac = Uuid::new_v4();
+    let plug = Uuid::new_v4();
+    let ctx = ctx_with(&[
+        (ac, "climate", ShutterCapabilities::default()),
+        (plug, "switch", ShutterCapabilities::default()),
+    ]);
+    let mk = |action: Action| Definition {
+        trigger: Trigger::Interval { minutes: 10 },
+        conditions: vec![],
+        actions: vec![action],
+    };
+    let parsed: Action = serde_json::from_value(json!({
+        "type": "climate_control",
+        "device_id": ac,
+        "settings": {"power": true, "mode": "cool", "target_temperature": 24.5}
+    }))
+    .unwrap();
+    assert!(validate_definition(&mk(parsed), &ctx).is_empty());
+    let climate = |device_id, settings| Action::ClimateControl { device_id, settings };
+    let empty = validate_definition(&mk(climate(ac, ClimateSettings::default())), &ctx);
+    assert_eq!(empty[0].field, "definition.actions.0.settings");
+    let off = ClimateSettings {
+        power: Some(false),
+        ..ClimateSettings::default()
+    };
+    let not_climate = validate_definition(&mk(climate(plug, off.clone())), &ctx);
+    assert_eq!(not_climate[0].field, "definition.actions.0.device_id");
+    let too_hot = ClimateSettings {
+        target_temperature: Some(60.0),
+        ..ClimateSettings::default()
+    };
+    assert!(!validate_definition(&mk(climate(ac, too_hot)), &ctx).is_empty());
+    // Une commande de prise ne règle pas un climatiseur.
+    let wrong = validate_definition(
+        &mk(Action::DeviceCommand {
+            device_id: ac,
+            command: SwitchCommand::On.into(),
+            value: None,
+        }),
+        &ctx,
+    );
+    assert_eq!(wrong[0].field, "definition.actions.0.type");
+}
+
+#[test]
 fn delays_are_bounded() {
     let def = Definition {
         trigger: Trigger::Interval { minutes: 10 },

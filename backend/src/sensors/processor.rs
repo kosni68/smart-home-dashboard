@@ -188,6 +188,7 @@ pub async fn process_message(state: &AppState, msg: InboundMessage) {
     }
 
     results.extend(state.devices.handle_state_message(state, &msg).await);
+    results.extend(state.climate.handle_message(state, &msg).await);
 
     state.diagnostics.record(
         RawMessage {

@@ -371,11 +371,34 @@ impl Checker<'_> {
                         format!("{p}.command"),
                         "commande incompatible avec ce type d'équipement",
                     ),
+                    (Some((kind, _)), _) if kind == climate::KIND => self.err(
+                        format!("{p}.type"),
+                        "un climatiseur se règle par l'action « Réglage de climatiseur »",
+                    ),
                     (Some(_), _) => self.err(
                         format!("{p}.device_id"),
                         "seuls les volets, portes de garage, portails, prises et interrupteurs sont commandables",
                     ),
                 },
+                Action::ClimateControl { device_id, settings } => {
+                    match ctx.devices.get(device_id) {
+                        None => self.err(format!("{p}.device_id"), "climatiseur introuvable"),
+                        Some((kind, _)) if kind != climate::KIND => {
+                            self.err(format!("{p}.device_id"), "cet équipement n'est pas un climatiseur");
+                        }
+                        Some(_) => {}
+                    }
+                    if settings.is_empty() {
+                        self.err(format!("{p}.settings"), "choisissez au moins un réglage");
+                    }
+                    // Plage propre à chaque climatiseur vérifiée à l'envoi.
+                    if settings
+                        .target_temperature
+                        .is_some_and(|t| !(t.is_finite() && (5.0..=40.0).contains(&t)))
+                    {
+                        self.err(format!("{p}.settings.target_temperature"), "consigne de 5 à 40 °C");
+                    }
+                }
                 Action::Delay { seconds } => {
                     if !(1..=3600).contains(seconds) {
                         self.err(format!("{p}.seconds"), "entre 1 et 3600 secondes");

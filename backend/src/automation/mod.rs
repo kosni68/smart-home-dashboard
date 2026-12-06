@@ -34,6 +34,7 @@ use crate::{
     },
     devices::{
         DeviceCommand,
+        climate::{self, ClimateSettings},
         gate::{self, GateCommand},
         shutter::{ShutterCapabilities, ShutterCommand},
     },
@@ -206,6 +207,11 @@ pub enum Action {
         command: DeviceCommand,
         #[serde(default)]
         value: Option<f64>,
+    },
+    /// Réglages d'un climatiseur (bloqués par l'arrêt d'urgence).
+    ClimateControl {
+        device_id: Uuid,
+        settings: ClimateSettings,
     },
     Delay {
         seconds: u32,
