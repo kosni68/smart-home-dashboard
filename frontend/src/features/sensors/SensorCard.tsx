@@ -48,25 +48,26 @@ function batteryTone(value: number): GaugeTone {
   return value >= 50 ? 'good' : value >= 20 ? 'warning' : 'critical';
 }
 
-/** Humidité et batterie en jauges circulaires (le texte central reste la valeur). */
+/** Humidité et batterie en jauges circulaires : la valeur au centre, le nom de la mesure dessous. */
 function ReadingGauges({ humidity, battery, comfort, small }: { humidity?: Reading; battery?: Reading; comfort?: ComfortSettings; small: boolean }) {
   if (!humidity && !battery) return null;
   const size = small ? 'sm' : 'md';
   return (
-    <div className="ml-auto flex items-center gap-1.5">
+    <div className="ml-auto flex items-start gap-2.5">
       {humidity && (
         <RingGauge
           value={humidity.value}
           tone={humidityTone(humidity.value, comfort)}
           band={comfort ? { min: comfort.humidity_min, max: comfort.humidity_max } : undefined}
           label={`Humidité relative ${formatReading(humidity)}`}
+          caption="Humidité"
           size={size}
         >
           {formatReading(humidity)}
         </RingGauge>
       )}
       {battery && (
-        <RingGauge value={battery.value} tone={batteryTone(battery.value)} label={`Batterie ${formatReading(battery)}`} size={size}>
+        <RingGauge value={battery.value} tone={batteryTone(battery.value)} label={`Batterie ${formatReading(battery)}`} caption="Batterie" size={size}>
           {formatReading(battery)}
         </RingGauge>
       )}

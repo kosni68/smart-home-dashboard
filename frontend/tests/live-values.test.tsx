@@ -100,6 +100,9 @@ describe('carte capteur animée', () => {
     expect(screen.getByRole('img', { name: 'Humidité relative 48 %' })).toBeInTheDocument();
     expect(screen.getByRole('img', { name: 'Batterie 15 %' })).toBeInTheDocument();
     expect(screen.getByText('48 %')).toBeInTheDocument();
+    // Le nom de chaque mesure est écrit sous sa jauge, pas seulement dans l'info-bulle.
+    expect(screen.getByText('Humidité')).toBeVisible();
+    expect(screen.getByText('Batterie')).toBeVisible();
   });
 
   it('fait glisser la nouvelle valeur dans le sens de la variation et éclaire la carte', async () => {
