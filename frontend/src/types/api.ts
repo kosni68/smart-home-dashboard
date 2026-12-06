@@ -466,7 +466,23 @@ export interface ShutterCapabilities {
   position: boolean;
 }
 
+/** `mqtt` : topics et payloads ; `shelly_http` : API HTTP d'un Shelly de 1re génération (Shelly 2.5). */
+export type ShutterTransport = 'mqtt' | 'shelly_http';
+
+export interface ShellyHttpConfig {
+  /** Adresse IP ou nom du module. */
+  host: string | null;
+  /** Adresse MAC, vérifiée avant chaque commande et à chaque relevé. */
+  mac: string | null;
+  /** Numéro du volet sur le module (0 sur un Shelly 2.5). */
+  channel: number;
+  /** Relevé de l'état à l'arrêt (s) ; chaque seconde pendant une course. */
+  poll_interval_seconds: number;
+}
+
 export interface ShutterConfig {
+  transport: ShutterTransport;
+  shelly: ShellyHttpConfig;
   command_topic: string | null;
   payloads: { open: string | null; close: string | null; stop: string | null; position: string | null };
   state_topic: string | null;
@@ -505,15 +521,44 @@ export interface DeviceStateView {
   reported_at: IsoDate;
 }
 
+/** Liaison avec un module piloté en HTTP. */
+export interface ShellyConnection {
+  /** Adresse où le module répond. */
+  address: string | null;
+  /** `null` tant qu'aucun relevé n'a abouti ni échoué. */
+  reachable: boolean | null;
+  error: string | null;
+  last_seen: IsoDate | null;
+}
+
+/** Réponse de « Interroger le module » (lecture seule). */
+export interface ShellyProbe {
+  address: string;
+  /** `SHSW-25` : Shelly 2.5. */
+  model: string | null;
+  generation: number;
+  mac: string | null;
+  auth: boolean;
+  /** `roller` (volet) ou `relay`. */
+  mode: string | null;
+  name: string | null;
+  rollers: { channel: number; state: PhysicalState | null; position: number | null; calibrated: boolean }[];
+  /** Raisons qui empêchent le pilotage HTTP (vide : pilotable). */
+  problems: string[];
+}
+
 export interface ShutterView {
   id: Uuid;
   name: string;
   room_id: Uuid | null;
   enabled: boolean;
   capabilities: ShutterCapabilities;
+  transport: ShutterTransport;
   configured: boolean;
   has_feedback: boolean;
   missing: string[];
+  /** Volet piloté en HTTP : liaison avec le module. */
+  connection: ShellyConnection | null;
   state: DeviceStateView | null;
   last_command: CommandRecord | null;
   pending_command: Uuid | null;
