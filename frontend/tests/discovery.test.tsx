@@ -119,6 +119,31 @@ describe('découverte des capteurs', () => {
     expect(await screen.findByText('Capteur ajouté')).toBeInTheDocument();
   });
 
+  it('permet d’ajouter un module hors ligne dont les mesures sont inconnues', async () => {
+    mockFetch({
+      'GET /discovery': response([
+        discovered({
+          name: 'shellySmoke salon',
+          samples: [],
+          issues: ['module hors ligne : le broker conserve son dernier état « online = false »'],
+          bindings: [
+            {
+              topic: 'shellySmoke/salon',
+              include_subtopics: true,
+              decoder: { format: 'auto', kind: null },
+              kinds: [],
+              stale_after_seconds: 95_040,
+              offline_after_seconds: 181_440,
+            },
+          ],
+        }),
+      ]),
+    });
+    renderWithProviders(<DiscoveryCard rooms={rooms} />);
+    await userEvent.click(await screen.findByRole('button', { name: /Ajouter/ }));
+    expect(screen.getByText(/détectées dès que le module sera en ligne/)).toBeInTheDocument();
+  });
+
   it('ajoute un volet Shelly découvert', async () => {
     const shutter = discovered({
       key: 'aaaabbbbccccdddd',
