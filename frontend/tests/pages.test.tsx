@@ -309,7 +309,7 @@ describe('navigation responsive', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Ouvrir le menu' }));
     const drawer = screen.getByRole('dialog', { name: 'Menu de navigation' });
     const linksOf = (group: string) => within(within(drawer).getByRole('group', { name: group })).getAllByRole('link').map((l) => l.textContent);
-    expect(linksOf('Surveillance')).toEqual(['Caméras', 'Alertes et événements']);
+    expect(linksOf('Surveillance')).toEqual(['Caméras', 'Détecteurs de fumée', 'Alertes et événements']);
     expect(linksOf('Climat et énergie')).toEqual(['Températures', 'Météo', 'Pollens et allergies', 'Photovoltaïque et énergie']);
     expect(linksOf('Pilotage')).toEqual(['Volets roulants', 'Prises et interrupteurs', 'Garage et portail', 'Climatisation']);
     expect(linksOf('Réglages')).toEqual(['Scénarios', 'Pièces et équipements', 'Configuration']);
