@@ -15,7 +15,11 @@ use crate::{
     cameras::{CameraService, mediamtx::MediaMtxClient},
     config::AppConfig,
     crypto::SecretBox,
-    devices::{CommandPublisher, DeviceService, MqttCommandPublisher, climate::ClimateService},
+    devices::{
+        CommandPublisher, DeviceService, MqttCommandPublisher,
+        climate::ClimateService,
+        shelly_http::{HttpShellyClient, ShellyHttpClient},
+    },
     events::{EventSink, NewEvent},
     house::HouseService,
     hub::Hub,
@@ -93,6 +97,8 @@ pub struct Receivers {
 #[derive(Default)]
 pub struct StateOptions {
     pub publisher: Option<Arc<dyn CommandPublisher>>,
+    /// Modules Shelly pilotés en HTTP.
+    pub shelly: Option<Arc<dyn ShellyHttpClient>>,
     pub weather_provider: Option<Arc<dyn WeatherProvider>>,
     pub disable_gateway: bool,
 }
@@ -118,6 +124,10 @@ impl AppState {
         let publisher = options
             .publisher
             .unwrap_or_else(|| Arc::new(MqttCommandPublisher(mqtt.clone())));
+        let shelly: Arc<dyn ShellyHttpClient> = match options.shelly {
+            Some(client) => client,
+            None => Arc::new(HttpShellyClient::new()?),
+        };
         let weather_provider = options.weather_provider.unwrap_or_else(|| {
             Arc::new(OpenMeteo::new(
                 http.clone(),
@@ -151,7 +161,7 @@ impl AppState {
             cameras: CameraService::new(gateway),
             rpc: RpcClient::new(publisher.clone()),
             climate: ClimateService::new(publisher.clone()),
-            devices: DeviceService::new(publisher),
+            devices: DeviceService::new(publisher, shelly),
             automation,
             house,
             babyphone,

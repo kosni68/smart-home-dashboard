@@ -14,7 +14,7 @@ pub use serde_json::{Value, json};
 pub use smart_home::{
     alerts, api, auth,
     config::AppConfig,
-    devices::RecordingPublisher,
+    devices::{RecordingPublisher, shelly_http::SimulatedShelly},
     events::{self, Category},
     mqtt::{self, InboundMessage, MqttState},
     pollen::{self, PollenData, PollenDay, PollenLevels},
@@ -77,6 +77,8 @@ pub struct TestApp {
     pub state: AppState,
     pub router: Router,
     pub publisher: Arc<RecordingPublisher>,
+    /// Module Shelly 2.5 simulé : seule destination des requêtes HTTP aux volets.
+    pub shelly: Arc<SimulatedShelly>,
     pub receivers: Option<Receivers>,
 }
 
@@ -94,11 +96,13 @@ pub async fn setup_with(pool: PgPool, extra: &[(&str, &str)]) -> TestApp {
     .await
     .unwrap();
     let publisher = Arc::new(RecordingPublisher::default());
+    let shelly = Arc::new(SimulatedShelly::default());
     let (state, receivers) = AppState::build(
         config,
         pool,
         StateOptions {
             publisher: Some(publisher.clone()),
+            shelly: Some(shelly.clone()),
             weather_provider: Some(Arc::new(OfflineWeather)),
             disable_gateway: true,
         },
@@ -110,6 +114,7 @@ pub async fn setup_with(pool: PgPool, extra: &[(&str, &str)]) -> TestApp {
         state,
         router,
         publisher,
+        shelly,
         receivers: Some(receivers),
     }
 }

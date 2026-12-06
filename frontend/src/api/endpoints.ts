@@ -70,6 +70,7 @@ import type {
   SensorView,
   Settings,
   SettingsResponse,
+  ShellyProbe,
   ShutterCommand,
   ShutterGroupResult,
   ShutterView,
@@ -257,6 +258,8 @@ export const api = {
   createDevice: (body: Partial<Device>) => http.post<Device>('/devices', body),
   updateDevice: (id: string, body: Partial<Device>) => http.put<Device>(`/devices/${id}`, body),
   deleteDevice: (id: string) => http.del(`/devices/${id}`),
+  /** Lecture seule du module (modèle, MAC, volets), pour configurer un volet piloté en HTTP. */
+  probeShelly: (host: string) => http.post<ShellyProbe>('/shelly/probe', { host }),
   bindings: () => http.get<Binding[]>('/bindings'),
   createBinding: (deviceId: string, body: BindingInput) => http.post<Binding>(`/devices/${deviceId}/bindings`, body),
   updateBinding: (id: string, body: BindingInput) => http.put<Binding>(`/bindings/${id}`, body),

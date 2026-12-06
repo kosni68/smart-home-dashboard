@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpToLine, History, Info, Loader2, Pause, Square, type LucideIcon } from 'lucide-react';
+import { ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpToLine, History, Info, Loader2, Pause, Square, WifiOff, type LucideIcon } from 'lucide-react';
 import { useId, useState, type ButtonHTMLAttributes, type CSSProperties, type ReactNode } from 'react';
 import { errorMessage } from '@/api/client';
 import { api, keys } from '@/api/endpoints';
@@ -261,7 +261,13 @@ function ShutterReading({ shutter }: { shutter: ShutterView }) {
     return (
       <>
         <p className="text-base font-semibold text-muted">État inconnu</p>
-        <p className="mt-0.5 text-xs text-muted">{shutter.has_feedback ? 'Aucun retour d’état reçu pour le moment' : 'Aucun topic de retour d’état configuré'}</p>
+        <p className="mt-0.5 text-xs text-muted">
+          {shutter.transport === 'shelly_http'
+            ? 'Aucun relevé du module pour le moment'
+            : shutter.has_feedback
+              ? 'Aucun retour d’état reçu pour le moment'
+              : 'Aucun topic de retour d’état configuré'}
+        </p>
       </>
     );
   }
@@ -319,6 +325,26 @@ function LastCommand({ shutter }: { shutter: ShutterView }) {
   );
 }
 
+/** Volet piloté en HTTP dont le module ne répond plus (ou répond mal). */
+function ConnectionNotice({ shutter }: { shutter: ShutterView }) {
+  const connection = shutter.connection;
+  if (!shutter.enabled || !connection || connection.reachable !== false) return null;
+  return (
+    <p className="flex items-start gap-1.5 text-xs text-critical" role="status">
+      <WifiOff className="mt-px size-3.5 shrink-0" aria-hidden />
+      <span>
+        Module injoignable{connection.error ? ` : ${connection.error}` : ''}
+        {connection.last_seen && (
+          <>
+            {' '}
+            (vu <TimeAgo iso={connection.last_seen} />)
+          </>
+        )}
+      </span>
+    </p>
+  );
+}
+
 /**
  * État et commandes d'un volet (page des volets, fenêtre du plan).
  * `generalNotice` : affiche aussi les raisons communes à tous les volets
@@ -352,6 +378,7 @@ export function ShutterPanel({
               <h3 className="truncate text-sm font-semibold text-ink">{shutter.name}</h3>
               {!shutter.configured && <Badge tone="warning">À configurer</Badge>}
               {!shutter.enabled && <Badge>Désactivé</Badge>}
+              {shutter.enabled && shutter.connection?.reachable === false && <Badge tone="critical">Injoignable</Badge>}
             </div>
           )}
           <ShutterReading shutter={shutter} />
@@ -364,6 +391,7 @@ export function ShutterPanel({
         <ShutterMoves shutter={shutter} reason={reason} send={send} />
       </div>
       {shutter.capabilities.position && <PositionControl shutter={shutter} disabled={disabled} onSend={(value) => send.mutate({ command: 'set_position', value })} />}
+      <ConnectionNotice shutter={shutter} />
       {notice && (
         <p className="flex items-start gap-1.5 text-xs text-muted">
           <Info className="mt-px size-3.5 shrink-0" aria-hidden />

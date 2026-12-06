@@ -163,6 +163,7 @@ pub fn router(state: AppState) -> Router {
             "/devices/{id}/bindings",
             get(config_routes::list_bindings).post(config_routes::create_binding),
         )
+        .route("/shelly/probe", post(config_routes::probe_shelly))
         .route("/bindings", get(config_routes::all_bindings))
         .route("/bindings/preview", post(config_routes::preview_decoder))
         .route(

@@ -21,13 +21,16 @@ use crate::{
     },
     config::Secret,
     crypto,
-    devices::{self, BindingInput, BindingRow, DeviceInput, DeviceRow},
+    devices::{
+        self, BindingInput, BindingRow, DeviceInput, DeviceRow,
+        shelly_http::{self, ShellyProbe},
+    },
     energy,
     error::{ApiJson, ApiPath, ApiQuery, AppError, AppResult},
     events::{Category, NewEvent, Severity},
     matter,
     mqtt::{self, MqttStatus, PASSWORD_SECRET_KEY, PasswordSource, broker, diagnostics::DiagnosticsSnapshot},
-    netguard::parse_stream_url,
+    netguard::{is_valid_hostname, parse_stream_url},
     push,
     rooms::{self, Room, RoomInput},
     sensors::decoder::{self, DecodeOutcome, DecoderConfig, FieldSuggestion, PayloadKind},
@@ -160,6 +163,45 @@ pub async fn update_device(
     );
     changed(&state, "devices");
     Ok(Json(device))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ShellyProbeInput {
+    pub host: String,
+}
+
+/// Interroge un module Shelly en lecture seule (modèle, MAC, volets), pour
+/// configurer un volet piloté en HTTP. Rien n'est enregistré.
+pub async fn probe_shelly(
+    State(state): State<AppState>,
+    Admin(_): Admin,
+    ApiJson(input): ApiJson<ShellyProbeInput>,
+) -> AppResult<Json<ShellyProbe>> {
+    let host = input.host.trim();
+    if host.is_empty() {
+        return Err(AppError::field("host", "adresse du module requise"));
+    }
+    if !is_valid_hostname(host) {
+        return Err(AppError::field(
+            "host",
+            "adresse IP ou nom d'hôte attendu, sans « http:// » ni port",
+        ));
+    }
+    let addrs = state
+        .network
+        .resolve_and_check(host, 80)
+        .await
+        .map_err(|e| AppError::field("host", e))?;
+    let addr = addrs
+        .iter()
+        .find(|a| a.is_ipv4())
+        .or(addrs.first())
+        .copied()
+        .ok_or_else(|| AppError::field("host", format!("aucune adresse trouvée pour « {host} »")))?;
+    shelly_http::probe(state.devices.shelly_client(), addr)
+        .await
+        .map(Json)
+        .map_err(|e| AppError::field("host", e))
 }
 
 pub async fn delete_device(

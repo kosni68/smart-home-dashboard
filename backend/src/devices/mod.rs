@@ -8,6 +8,7 @@
 
 pub mod climate;
 pub mod gate;
+pub mod shelly_http;
 pub mod shutter;
 pub mod switch;
 
@@ -27,7 +28,8 @@ use uuid::Uuid;
 use self::{
     climate::ClimateConfig,
     gate::{ControlMode, GateCommand, GateConfig},
-    shutter::{PhysicalState, ShutterCapabilities, ShutterCommand, ShutterConfig, ShutterReport},
+    shelly_http::{ShellyHttpClient, ShellyHttpConfig},
+    shutter::{PhysicalState, ShutterCapabilities, ShutterCommand, ShutterConfig, ShutterReport, ShutterTransport},
     switch::{SwitchCommand, SwitchConfig},
 };
 use crate::{
@@ -541,8 +543,28 @@ struct DeviceRuntime {
 }
 
 impl DeviceRuntime {
+    /// Module Shelly d'un volet piloté en HTTP.
+    fn shelly_http(&self) -> Option<&ShellyHttpConfig> {
+        match &self.controller {
+            Controller::Shutter { config, .. } => config.shelly_http(),
+            _ => None,
+        }
+    }
+
+    fn shelly_http_mut(&mut self) -> Option<&mut ShellyHttpConfig> {
+        match &mut self.controller {
+            Controller::Shutter { config, .. } if config.transport == ShutterTransport::ShellyHttp => {
+                Some(&mut config.shelly)
+            }
+            _ => None,
+        }
+    }
+
+    /// Topics MQTT : aucun pour un volet piloté en HTTP, même si d'anciens
+    /// topics restent dans sa configuration.
     fn state_topic(&self) -> Option<&str> {
         match &self.controller {
+            Controller::Shutter { config, .. } if config.transport == ShutterTransport::ShellyHttp => None,
             Controller::Shutter { config, .. } => config.state_topic.as_deref(),
             Controller::Switch(config) => config.state_topic.as_deref(),
             Controller::Gate { config, .. } => config.state_topic.as_deref(),
@@ -552,11 +574,17 @@ impl DeviceRuntime {
 
     fn command_topic(&self) -> Option<&str> {
         match &self.controller {
+            Controller::Shutter { config, .. } if config.transport == ShutterTransport::ShellyHttp => None,
             Controller::Shutter { config, .. } => config.command_topic.as_deref(),
             Controller::Switch(config) => config.command_topic.as_deref(),
             Controller::Gate { config, .. } => config.command_topic.as_deref(),
         }
         .filter(|t| !t.is_empty())
+    }
+
+    /// Un retour d'état peut-il confirmer les commandes ?
+    fn has_feedback(&self) -> bool {
+        self.shelly_http().is_some() || self.state_topic().is_some()
     }
 
     /// Topic de l'ouverture piéton d'un portail, s'il diffère du topic de commande.
@@ -592,6 +620,18 @@ impl DeviceRuntime {
     }
 }
 
+/// Envoi d'une commande.
+enum Dispatch {
+    Mqtt { topic: String, payload: String },
+    ShellyHttp { config: ShellyHttpConfig, path: String },
+}
+
+impl Dispatch {
+    fn mqtt((topic, payload): (String, String)) -> Self {
+        Self::Mqtt { topic, payload }
+    }
+}
+
 /// Retour d'état interprété.
 #[derive(Debug, Clone)]
 enum Report {
@@ -617,10 +657,14 @@ const COMMANDABLE_KINDS: [&str; 4] = ["shutter", "switch", "garage_door", "gate"
 
 pub struct DeviceService {
     publisher: Arc<dyn CommandPublisher>,
+    /// Requêtes vers les modules Shelly pilotés en HTTP.
+    shelly: Arc<dyn ShellyHttpClient>,
     devices: RwLock<Vec<DeviceRuntime>>,
     pending: Mutex<HashMap<Uuid, PendingCommand>>,
     last_command: Mutex<HashMap<Uuid, Instant>>,
     states: RwLock<HashMap<Uuid, DeviceStateView>>,
+    /// Suivi des volets pilotés en HTTP.
+    links: Mutex<HashMap<Uuid, shelly_http::Link>>,
 }
 
 /// Colonnes d'une commande enregistrée ([`CommandRecord`]).
@@ -629,14 +673,21 @@ pub(crate) const COMMAND_COLUMNS: &str =
 const SELECT_COMMAND: &str = "SELECT id, device_id, command, value, status, source, error, requested_at, sent_at, confirmed_at, details FROM device_commands";
 
 impl DeviceService {
-    pub fn new(publisher: Arc<dyn CommandPublisher>) -> Self {
+    pub fn new(publisher: Arc<dyn CommandPublisher>, shelly: Arc<dyn ShellyHttpClient>) -> Self {
         Self {
             publisher,
+            shelly,
             devices: RwLock::new(Vec::new()),
             pending: Mutex::new(HashMap::new()),
             last_command: Mutex::new(HashMap::new()),
             states: RwLock::new(HashMap::new()),
+            links: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Client des modules Shelly pilotés en HTTP (interrogation d'un module).
+    pub fn shelly_client(&self) -> &dyn ShellyHttpClient {
+        self.shelly.as_ref()
     }
 
     pub async fn reload(&self, db: &PgPool) -> Result<(), sqlx::Error> {
@@ -775,13 +826,19 @@ impl DeviceService {
             other => other,
         };
         let current = self.state_of(device_id).and_then(|s| s.state);
-        let (topic, payload) = match (&device.controller, cmd) {
-            (Controller::Shutter { caps, config }, DeviceCommand::Shutter(c)) => {
-                shutter::command_payload(config, caps, c, value)
+        let dispatch = match (&device.controller, cmd) {
+            (Controller::Shutter { caps, config }, DeviceCommand::Shutter(c)) => match config.shelly_http() {
+                Some(shelly) => shelly_http::command_path(shelly, caps, c, value).map(|path| Dispatch::ShellyHttp {
+                    config: shelly.clone(),
+                    path,
+                }),
+                None => shutter::command_payload(config, caps, c, value).map(Dispatch::mqtt),
+            },
+            (Controller::Switch(config), DeviceCommand::Switch(c)) => {
+                switch::command_payload(config, c).map(Dispatch::mqtt)
             }
-            (Controller::Switch(config), DeviceCommand::Switch(c)) => switch::command_payload(config, c),
             (Controller::Gate { config, .. }, c) => match c.as_gate() {
-                Some(c) => gate::command_payload(config, c, current),
+                Some(c) => gate::command_payload(config, c, current).map(Dispatch::mqtt),
                 None => Err("commande incompatible avec ce type d'équipement".to_string()),
             },
             _ => Err("commande incompatible avec ce type d'équipement".to_string()),
@@ -837,14 +894,24 @@ impl DeviceService {
             .execute(&app.db)
             .await?;
 
-        let result = self.publisher.publish(&topic, payload.into_bytes(), qos, retain).await;
-        let has_feedback = device.state_topic().is_some();
+        // Un module HTTP renvoie l'état du volet en réponse à la commande.
+        let (result, immediate) = match dispatch {
+            Dispatch::Mqtt { topic, payload } => (
+                self.publisher.publish(&topic, payload.into_bytes(), qos, retain).await,
+                None,
+            ),
+            Dispatch::ShellyHttp { config, path } => match self.shelly_command(app, device_id, &config, &path).await {
+                Ok(report) => (Ok(()), report),
+                Err(e) => (Err(e), None),
+            },
+        };
+        let has_feedback = device.has_feedback();
         let (status, error) = match &result {
             Ok(()) if has_feedback => ("sent", None),
             Ok(()) => ("unconfirmable", None),
             Err(e) => ("failed", Some(e.clone())),
         };
-        let record: CommandRecord = sqlx::query_as(&format!("UPDATE device_commands SET status = $2, error = $3, sent_at = CASE WHEN $2 = 'failed' THEN NULL ELSE now() END
+        let mut record: CommandRecord = sqlx::query_as(&format!("UPDATE device_commands SET status = $2, error = $3, sent_at = CASE WHEN $2 = 'failed' THEN NULL ELSE now() END
              WHERE id = $1 RETURNING {COMMAND_COLUMNS}"))
         .bind(id)
         .bind(status)
@@ -900,6 +967,18 @@ impl DeviceService {
         app.hub.publish("device_command", &record);
         if let Err(e) = result {
             return Err(AppError::Unavailable(format!("commande non transmise : {e}")));
+        }
+        if let Some(report) = immediate {
+            // L'état renvoyé peut déjà confirmer la commande.
+            self.apply_report(app, &device, &Report::Shutter(report), Utc::now())
+                .await;
+            if let Some(updated) = sqlx::query_as(&format!("{SELECT_COMMAND} WHERE id = $1"))
+                .bind(id)
+                .fetch_optional(&app.db)
+                .await?
+            {
+                record = updated;
+            }
         }
         Ok(record)
     }

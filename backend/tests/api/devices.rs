@@ -83,6 +83,215 @@ async fn shutter_commands_are_protected_and_confirmed(pool: PgPool) {
     assert_eq!(list[0]["state"]["state"], "opening");
 }
 
+/// Volet Shelly 2.5 piloté en HTTP (module simulé) : interrogation du module,
+/// relevé de l'état, commandes confirmées, adresse redonnée à un autre volet,
+/// module retrouvé par sa MAC à sa nouvelle adresse.
+#[sqlx::test(migrations = "./migrations")]
+async fn shelly_http_shutter_is_polled_commanded_and_followed(pool: PgPool) {
+    let app = setup(pool).await;
+    let admin = app.admin().await;
+    let viewer = app.viewer().await;
+    // Relevés forcés : tous les volets sont dus.
+    let poll_all = || {
+        app.state
+            .devices
+            .poll_shelly_http(&app.state, std::time::Instant::now() + Duration::from_secs(3600))
+    };
+    let pause = || tokio::time::sleep(Duration::from_millis(250));
+
+    // « Interroger le module » : lecture seule, réseaux autorisés, administrateurs.
+    let (s, probe, _) = app
+        .call(
+            Method::POST,
+            "/api/shelly/probe",
+            Some(&admin),
+            Some(json!({"host": "192.168.1.50"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{probe}");
+    assert_eq!(probe["model"], "SHSW-25");
+    assert_eq!(probe["mac"], "8CAAB5617FA0");
+    assert_eq!(probe["rollers"][0]["calibrated"], true);
+    assert_eq!(probe["problems"], json!([]));
+    let (s, body, _) = app
+        .call(
+            Method::POST,
+            "/api/shelly/probe",
+            Some(&admin),
+            Some(json!({"host": "10.0.0.5"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "réseau non autorisé : {body}");
+    let (s, body, _) = app
+        .call(
+            Method::POST,
+            "/api/shelly/probe",
+            Some(&admin),
+            Some(json!({"host": "192.168.1.99"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "aucun module : {body}");
+    let (s, _, _) = app
+        .call(
+            Method::POST,
+            "/api/shelly/probe",
+            Some(&viewer),
+            Some(json!({"host": "192.168.1.50"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    assert!(
+        !app.shelly.take_requests().iter().any(|r| r.contains("/roller/")),
+        "l'interrogation ne commande rien"
+    );
+
+    let (s, body, _) = app
+        .call(
+            Method::POST,
+            "/api/devices",
+            Some(&admin),
+            Some(json!({"name": "Volet invalide", "kind": "shutter",
+                "config": {"transport": "shelly_http", "shelly": {"host": "http://192.168.1.50", "mac": "zz"}}})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+
+    let (s, shutter, _) = app
+        .call(
+            Method::POST,
+            "/api/devices",
+            Some(&admin),
+            Some(json!({
+                "name": "Volet bureau", "kind": "shutter",
+                "capabilities": {"open": true, "close": true, "stop": true, "position": true},
+                "config": {
+                    "transport": "shelly_http",
+                    "shelly": {"host": "192.168.1.50", "mac": "8c:aa:b5:61:7f:a0"},
+                    "min_command_interval_ms": 200
+                }
+            })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{shutter}");
+    let id = shutter["id"].as_str().unwrap().to_string();
+    let uri = format!("/api/devices/{id}/commands");
+    let (_, list, _) = app.call(Method::GET, "/api/shutters", Some(&admin), None).await;
+    assert_eq!(list[0]["transport"], "shelly_http");
+    assert_eq!(list[0]["configured"], true);
+    assert_eq!(list[0]["has_feedback"], true);
+    assert_eq!(list[0]["missing"], json!([]));
+    assert!(list[0]["state"].is_null());
+
+    // Relevé de l'état.
+    poll_all().await;
+    assert_eq!(app.shelly.take_requests(), ["192.168.1.50:80/status"]);
+    let (_, list, _) = app.call(Method::GET, "/api/shutters", Some(&admin), None).await;
+    assert_eq!(list[0]["state"]["state"], "open", "{list}");
+    assert_eq!(list[0]["state"]["position"], 100.0);
+    assert_eq!(list[0]["connection"]["reachable"], true);
+    assert_eq!(list[0]["connection"]["address"], "192.168.1.50");
+
+    // Positionnement : MAC vérifiée avant l'envoi, confirmation au relevé
+    // qui rapporte la position atteinte.
+    app.call(
+        Method::PUT,
+        "/api/settings/security",
+        Some(&admin),
+        Some(json!({"device_commands_enabled": true})),
+    )
+    .await;
+    let (s, cmd, _) = app
+        .call(
+            Method::POST,
+            &uri,
+            Some(&admin),
+            Some(json!({"command": "set_position", "value": 30})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{cmd}");
+    assert_eq!(
+        cmd["status"], "sent",
+        "course en cours : position visée annoncée, pas atteinte"
+    );
+    assert_eq!(
+        app.shelly.take_requests(),
+        [
+            "192.168.1.50:80/shelly",
+            "192.168.1.50:80/roller/0?go=to_pos&roller_pos=30"
+        ]
+    );
+    poll_all().await;
+    let (_, history, _) = app.call(Method::GET, &uri, Some(&admin), None).await;
+    assert_eq!(history[0]["status"], "sent", "toujours en course : {history}");
+    let (_, list, _) = app.call(Method::GET, "/api/shutters", Some(&admin), None).await;
+    assert_eq!(list[0]["state"]["state"], "closing");
+    app.shelly.finish_move();
+    poll_all().await;
+    let (_, history, _) = app.call(Method::GET, &uri, Some(&admin), None).await;
+    assert_eq!(history[0]["status"], "confirmed", "{history}");
+    let (_, list, _) = app.call(Method::GET, "/api/shutters", Some(&admin), None).await;
+    assert_eq!(list[0]["state"]["state"], "stopped");
+    assert_eq!(list[0]["state"]["position"], 30.0);
+
+    // Fermeture : la réponse du module (course en cours) confirme aussitôt.
+    pause().await;
+    let (s, cmd, _) = app
+        .call(Method::POST, &uri, Some(&admin), Some(json!({"command": "close"})))
+        .await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{cmd}");
+    assert_eq!(cmd["status"], "confirmed", "{cmd}");
+    app.shelly.finish_move();
+
+    // Le module change d'adresse et un autre volet prend l'ancienne : aucune
+    // commande ne part vers l'autre volet.
+    {
+        let mut sim = app.shelly.inner.lock().unwrap();
+        sim.addr = "192.168.1.77:80".parse().unwrap();
+        sim.others
+            .insert("192.168.1.50:80".parse().unwrap(), "8CAAB55D6220".into());
+    }
+    app.shelly.take_requests();
+    pause().await;
+    let (s, body, _) = app
+        .call(Method::POST, &uri, Some(&admin), Some(json!({"command": "open"})))
+        .await;
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert!(
+        body["error"]["message"].as_str().unwrap().contains("autre module"),
+        "{body}"
+    );
+    assert_eq!(
+        app.shelly.take_requests(),
+        ["192.168.1.50:80/shelly"],
+        "rien d'autre envoyé"
+    );
+    let (_, history, _) = app.call(Method::GET, &uri, Some(&admin), None).await;
+    assert_eq!(history[0]["status"], "failed");
+
+    // Deux relevés en échec, puis recherche par la MAC : la nouvelle adresse
+    // remplace l'ancienne dans la configuration.
+    poll_all().await;
+    poll_all().await;
+    let (_, device, _) = app
+        .call(Method::GET, &format!("/api/devices/{id}"), Some(&admin), None)
+        .await;
+    assert_eq!(device["config"]["shelly"]["host"], "192.168.1.77", "{device}");
+    let (_, list, _) = app.call(Method::GET, "/api/shutters", Some(&admin), None).await;
+    assert_eq!(list[0]["connection"]["address"], "192.168.1.77");
+    assert_eq!(list[0]["connection"]["reachable"], true);
+    assert_eq!(list[0]["state"]["state"], "closed");
+    app.shelly.take_requests();
+    pause().await;
+    let (s, cmd, _) = app
+        .call(Method::POST, &uri, Some(&admin), Some(json!({"command": "open"})))
+        .await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{cmd}");
+    assert_eq!(
+        app.shelly.take_requests(),
+        ["192.168.1.77:80/shelly", "192.168.1.77:80/roller/0?go=open"]
+    );
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn shutter_group_commands_report_each_shutter(pool: PgPool) {
     let app = setup(pool).await;

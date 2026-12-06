@@ -25,7 +25,8 @@ use crate::{
     devices::{
         self, CommandRecord, DeviceCommand, DeviceStateView,
         gate::{self, ControlMode, GateConfig},
-        shutter::{ShutterCapabilities, ShutterCommand, ShutterConfig},
+        shelly_http::ConnectionView,
+        shutter::{self, ShutterCapabilities, ShutterCommand, ShutterConfig, ShutterTransport},
         switch::{self, SwitchConfig},
     },
     energy,
@@ -525,9 +526,12 @@ pub struct ShutterView {
     pub room_id: Option<Uuid>,
     pub enabled: bool,
     pub capabilities: ShutterCapabilities,
+    pub transport: ShutterTransport,
     pub configured: bool,
     pub has_feedback: bool,
     pub missing: Vec<String>,
+    /// Liaison avec le module, pour un volet piloté en HTTP.
+    pub connection: Option<ConnectionView>,
     pub state: Option<DeviceStateView>,
     pub last_command: Option<CommandRecord>,
     pub pending_command: Option<Uuid>,
@@ -539,27 +543,7 @@ pub async fn shutters(State(state): State<AppState>, Viewer(_): Viewer) -> AppRe
     for d in rows {
         let caps: ShutterCapabilities = serde_json::from_value(d.capabilities.clone()).unwrap_or_default();
         let cfg: ShutterConfig = serde_json::from_value(d.config.clone()).unwrap_or_default();
-        let mut missing = Vec::new();
-        if cfg.command_topic.as_deref().is_none_or(str::is_empty) {
-            missing.push("topic de commande".to_string());
-        }
-        if !(caps.open || caps.close || caps.stop || caps.position) {
-            missing.push("capacités".to_string());
-        }
-        for (enabled, payload, label) in [
-            (caps.open, &cfg.payloads.open, "payload d'ouverture"),
-            (caps.close, &cfg.payloads.close, "payload de fermeture"),
-            (caps.stop, &cfg.payloads.stop, "payload d'arrêt"),
-            (caps.position, &cfg.payloads.position, "modèle de position"),
-        ] {
-            if enabled && payload.as_deref().is_none_or(str::is_empty) {
-                missing.push(label.to_string());
-            }
-        }
-        let has_feedback = cfg.state_topic.as_deref().is_some_and(|t| !t.is_empty());
-        if !has_feedback {
-            missing.push("topic de retour d'état (confirmation)".to_string());
-        }
+        let missing = shutter::missing(&cfg, &caps);
         out.push(ShutterView {
             id: d.id,
             name: d.name,
@@ -567,8 +551,10 @@ pub async fn shutters(State(state): State<AppState>, Viewer(_): Viewer) -> AppRe
             enabled: d.enabled,
             configured: missing.iter().all(|m| m.starts_with("topic de retour")),
             capabilities: caps,
-            has_feedback,
+            transport: cfg.transport,
+            has_feedback: shutter::has_feedback(&cfg),
             missing,
+            connection: cfg.shelly_http().and_then(|_| state.devices.shelly_connection(d.id)),
             state: state.devices.state_of(d.id),
             last_command: devices::last_command(&state.db, d.id).await?,
             pending_command: state.devices.pending_command(d.id),
