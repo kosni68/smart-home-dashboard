@@ -1,4 +1,4 @@
-import { Ban, Bell, CircleCheck, CircleMinus, CircleX, Funnel, House, Maximize, Plus, Power, ScrollText, Split, Timer, Video, Zap, ZoomIn, ZoomOut, type LucideIcon } from 'lucide-react';
+import { AirVent, Ban, Bell, CircleCheck, CircleMinus, CircleX, Funnel, House, Maximize, Plus, Power, ScrollText, Split, Timer, Video, Zap, ZoomIn, ZoomOut, type LucideIcon } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/cn';
@@ -31,6 +31,7 @@ export const actionMeta: Record<Action['type'], { icon: LucideIcon; tone: Tone }
   notify: { icon: Bell, tone: 'message' },
   log_event: { icon: ScrollText, tone: 'message' },
   device_command: { icon: Power, tone: 'device' },
+  climate_control: { icon: AirVent, tone: 'device' },
   delay: { icon: Timer, tone: 'wait' },
   record_camera: { icon: Video, tone: 'camera' },
   set_house_mode: { icon: House, tone: 'device' },

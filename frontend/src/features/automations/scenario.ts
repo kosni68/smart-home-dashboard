@@ -1,5 +1,6 @@
 import { alertKindLabels } from '@/features/alerts/kinds';
 import { cameraEventLabels, detectionLabels } from '@/features/cameras/Detection';
+import { describeClimateSettings } from '@/features/climate/climate';
 import { commandLabels } from '@/features/devices/commands';
 import { houseModes } from '@/features/house/HouseMode';
 import { formatDuration, kindLabel } from '@/lib/format';
@@ -61,6 +62,7 @@ export const actionLabels: Record<Action['type'], string> = {
   notify: 'Notification',
   log_event: 'Journal',
   device_command: 'Commande d’équipement',
+  climate_control: 'Climatisation',
   delay: 'Délai',
   record_camera: 'Enregistrement vidéo',
   set_house_mode: 'Mode de la maison',
@@ -110,6 +112,8 @@ export function describeAction(a: Action, devices: Device[], cameras: CameraView
       return a.message.trim() || 'Message à saisir';
     case 'device_command':
       return `${commandLabels[a.command]}${a.command === 'set_position' && a.value != null ? ` à ${a.value} %` : ''} ${named(devices, a.device_id, 'équipement inconnu')}`;
+    case 'climate_control':
+      return `${named(devices, a.device_id, 'climatiseur inconnu')} : ${describeClimateSettings(a.settings).toLowerCase()}`;
     case 'delay':
       return `Attendre ${formatDuration(a.seconds)}`;
     case 'record_camera':

@@ -6,17 +6,22 @@ import { Button } from '@/components/ui/button';
 import { Field, Input, Select } from '@/components/ui/form';
 import { alertKindLabels, alertKindOrder } from '@/features/alerts/kinds';
 import { cameraDetects, cameraEventLabels, cameraHasPhoto, detectionLabels, needsDetection } from '@/features/cameras/Detection';
+import { climateModeLabels, climateModes, fanSpeedLabels, fanSpeeds } from '@/features/climate/climate';
 import { commandLabels, scenarioCommands, scenarioCommandsFor } from '@/features/devices/commands';
 import { houseModeOrder, houseModes } from '@/features/house/HouseMode';
 import { isoDay, taxa } from '@/lib/pollen';
-import type { Action, AlertKind, CameraEvent, CameraView, CompareOp, Condition, Detection, Device, DeviceCommand, HouseMode, SunEvent, Trigger } from '@/types/api';
+import type { Action, AlertKind, CameraEvent, CameraView, ClimateMode, ClimateSettings, CompareOp, Condition, Detection, Device, DeviceCommand, FanSpeed, HouseMode, SunEvent, Trigger } from '@/types/api';
 import { parsePhoto, photoValue, shiftTime, sunEventLabels } from './scenario';
 
 const ops: CompareOp[] = ['<', '<=', '>', '>='];
 
 /** Équipements dont une mesure peut servir de seuil ou de condition. */
 export function measuringDevices(devices: Device[]): Device[] {
-  return devices.filter((d) => !['shutter', 'garage_door', 'gate'].includes(d.kind));
+  return devices.filter((d) => !['shutter', 'garage_door', 'gate', 'climate'].includes(d.kind));
+}
+
+export function climateDevices(devices: Device[]): Device[] {
+  return devices.filter((d) => d.kind === 'climate');
 }
 
 export function commandableDevices(devices: Device[]): Device[] {
@@ -268,6 +273,10 @@ export function newAction(type: Action['type'], devices: Device[], cameras: Came
       return { type, seconds: 60 };
     case 'device_command':
       return commandable ? { type, device_id: commandable.id, command: commandable.kind === 'switch' ? 'off' : 'close' } : null;
+    case 'climate_control': {
+      const ac = climateDevices(devices)[0];
+      return ac ? { type, device_id: ac.id, settings: { power: false } } : null;
+    }
     case 'record_camera':
       return cameras[0] ? { type, camera_id: cameras[0].id, seconds: null } : null;
     case 'set_house_mode':
@@ -364,6 +373,7 @@ export function ActionEditor({
           )}
         </div>
       )}
+      {a.type === 'climate_control' && <ClimateActionEditor action={a} devices={devices} onChange={onChange} />}
       {a.type === 'record_camera' && (
         <div className="grid grid-cols-2 gap-2">
           <Select aria-label="Caméra" value={a.camera_id} onChange={(e) => update({ camera_id: e.target.value })}>
@@ -501,6 +511,71 @@ function CameraActivityEditor({ value, options, onChange }: { value: CameraActiv
         value={value.within_minutes}
         onChange={(e) => onChange({ ...value, within_minutes: Number(e.target.value) })}
       />
+    </div>
+  );
+}
+
+/** Réglages d'un climatiseur : seuls les champs choisis sont envoyés, les autres restent inchangés. */
+function ClimateActionEditor({
+  action,
+  devices,
+  onChange,
+}: {
+  action: Extract<Action, { type: 'climate_control' }>;
+  devices: Device[];
+  onChange: (action: Action) => void;
+}) {
+  const s = action.settings;
+  const set = <K extends keyof ClimateSettings>(key: K, value: ClimateSettings[K] | undefined) => {
+    const settings: ClimateSettings = { ...s };
+    if (value === undefined) delete settings[key];
+    else settings[key] = value;
+    onChange({ ...action, settings });
+  };
+  return (
+    <div className="grid grid-cols-2 gap-2">
+      <Select className="col-span-2" aria-label="Climatiseur" value={action.device_id} onChange={(e) => onChange({ ...action, device_id: e.target.value })}>
+        {climateDevices(devices).map((d) => (
+          <option key={d.id} value={d.id}>
+            {d.name}
+          </option>
+        ))}
+      </Select>
+      <Select
+        aria-label="Marche / arrêt"
+        value={s.power === undefined ? '' : s.power ? 'on' : 'off'}
+        onChange={(e) => set('power', e.target.value === '' ? undefined : e.target.value === 'on')}
+      >
+        <option value="">Marche : inchangée</option>
+        <option value="on">Allumer</option>
+        <option value="off">Éteindre</option>
+      </Select>
+      <Select aria-label="Mode" value={s.mode ?? ''} onChange={(e) => set('mode', (e.target.value || undefined) as ClimateMode | undefined)}>
+        <option value="">Mode : inchangé</option>
+        {climateModes.map((m) => (
+          <option key={m} value={m}>
+            {climateModeLabels[m]}
+          </option>
+        ))}
+      </Select>
+      <Input
+        aria-label="Consigne (°C)"
+        type="number"
+        min={5}
+        max={40}
+        step={0.5}
+        placeholder="Consigne : inchangée"
+        value={s.target_temperature ?? ''}
+        onChange={(e) => set('target_temperature', e.target.value === '' ? undefined : Number(e.target.value))}
+      />
+      <Select aria-label="Ventilation" value={s.fan ?? ''} onChange={(e) => set('fan', (e.target.value || undefined) as FanSpeed | undefined)}>
+        <option value="">Ventilation : inchangée</option>
+        {fanSpeeds.map((f) => (
+          <option key={f} value={f}>
+            Ventilation {fanSpeedLabels[f].toLowerCase()}
+          </option>
+        ))}
+      </Select>
     </div>
   );
 }

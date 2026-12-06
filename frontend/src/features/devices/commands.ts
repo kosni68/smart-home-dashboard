@@ -1,6 +1,7 @@
-import type { CommandRecord, Device, DeviceCommand, DeviceKind } from '@/types/api';
+import { describeClimateSettings } from '@/features/climate/climate';
+import type { CommandName, CommandRecord, Device, DeviceCommand, DeviceKind } from '@/types/api';
 
-export const commandLabels: Record<DeviceCommand, string> = {
+export const commandLabels: Record<CommandName, string> = {
   open: 'Ouvrir',
   close: 'Fermer',
   stop: 'Arrêter',
@@ -10,10 +11,12 @@ export const commandLabels: Record<DeviceCommand, string> = {
   toggle: 'Basculer',
   pulse: 'Actionner',
   pedestrian: 'Ouverture piéton',
+  climate: 'Réglage',
 };
 
 /** Libellé d'une commande envoyée, position cible comprise (« Positionner à 40 % »). */
-export function commandText(record: Pick<CommandRecord, 'command' | 'value'>): string {
+export function commandText(record: Pick<CommandRecord, 'command' | 'value' | 'details'>): string {
+  if (record.command === 'climate') return describeClimateSettings(record.details);
   const label = commandLabels[record.command];
   return record.command === 'set_position' && record.value !== null ? `${label} à ${Math.round(record.value)} %` : label;
 }

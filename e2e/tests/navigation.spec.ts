@@ -11,6 +11,7 @@ const PAGES = [
   'Volets roulants',
   'Prises et interrupteurs',
   'Garage et portail',
+  'Climatisation',
   'Météo',
   'Pollens et allergies',
   'Photovoltaïque et énergie',

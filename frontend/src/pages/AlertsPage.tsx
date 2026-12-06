@@ -275,7 +275,7 @@ function AlertRules() {
       {editing && (
         <RuleDialog
           rule={editing === 'new' ? null : editing}
-          sensors={(devices.data ?? []).filter((d) => !['shutter', 'garage_door', 'gate'].includes(d.kind))}
+          sensors={(devices.data ?? []).filter((d) => !['shutter', 'garage_door', 'gate', 'climate'].includes(d.kind))}
           cameras={cameras.data ?? []}
           kinds={kinds.data ?? []}
           onClose={() => setEditing(null)}

@@ -411,7 +411,7 @@ export interface Room {
   updated_at: IsoDate;
 }
 
-export type DeviceKind = 'sensor' | 'shutter' | 'switch' | 'garage_door' | 'gate' | 'energy_meter' | 'other';
+export type DeviceKind = 'sensor' | 'shutter' | 'switch' | 'garage_door' | 'gate' | 'climate' | 'energy_meter' | 'other';
 
 export interface Device {
   id: Uuid;
@@ -455,6 +455,8 @@ export type SwitchCommand = 'on' | 'off' | 'toggle';
 /** `pulse` : impulsion sur le contact sec de la motorisation ; `pedestrian` : ouverture piéton d'un portail. */
 export type GateCommand = 'open' | 'close' | 'stop' | 'pulse' | 'pedestrian';
 export type DeviceCommand = ShutterCommand | SwitchCommand | GateCommand;
+/** Commande enregistrée : commande d'équipement ou réglages d'un climatiseur (`climate`). */
+export type CommandName = DeviceCommand | 'climate';
 export type PhysicalState = 'open' | 'closed' | 'opening' | 'closing' | 'stopped';
 
 export interface ShutterCapabilities {
@@ -482,7 +484,7 @@ export interface ShutterConfig {
 export interface CommandRecord {
   id: Uuid;
   device_id: Uuid;
-  command: DeviceCommand;
+  command: CommandName;
   value: number | null;
   status: 'pending' | 'sent' | 'confirmed' | 'timeout' | 'failed' | 'rejected' | 'unconfirmable';
   source: string;
@@ -490,6 +492,8 @@ export interface CommandRecord {
   requested_at: IsoDate;
   sent_at: IsoDate | null;
   confirmed_at: IsoDate | null;
+  /** Réglages demandés à un climatiseur. */
+  details?: ClimateSettings | null;
 }
 
 export interface DeviceStateView {
@@ -590,6 +594,87 @@ export interface GateView {
   has_feedback: boolean;
   missing: string[];
   state: DeviceStateView | null;
+  last_command: CommandRecord | null;
+  pending_command: Uuid | null;
+}
+
+// --- Climatiseurs (modules Faikin) ------------------------------------------
+
+export type ClimateMode = 'heat' | 'cool' | 'auto' | 'dry' | 'fan';
+export type FanSpeed = 'auto' | 'quiet' | '1' | '2' | '3' | '4' | '5';
+
+export interface ClimateConfig {
+  command_topic: string | null;
+  state_topic: string | null;
+  report_topic: string | null;
+  availability_topic: string | null;
+  error_topic: string | null;
+  min_temperature: number;
+  max_temperature: number;
+  temperature_step: number;
+  confirmation_timeout_seconds: number;
+  min_command_interval_ms: number;
+  record_measurements: boolean;
+}
+
+/** État rapporté : chaque champ est absent tant que le module ne l'a pas transmis. */
+export interface ClimateState {
+  module_online?: boolean;
+  online?: boolean;
+  power?: boolean;
+  mode?: ClimateMode;
+  target_temperature?: number;
+  fan?: FanSpeed;
+  swing_horizontal?: boolean;
+  swing_vertical?: boolean;
+  econo?: boolean;
+  powerful?: boolean;
+  quiet?: boolean;
+  comfort?: boolean;
+  streamer?: boolean;
+  room_temperature?: number;
+  inlet_temperature?: number;
+  outside_temperature?: number;
+  liquid_temperature?: number;
+  compressor_frequency?: number;
+  fan_rpm?: number;
+  heating?: boolean;
+  antifreeze?: boolean;
+  external_control?: boolean;
+  model?: string;
+}
+
+/** Réglages envoyés : seuls les champs présents sont modifiés. */
+export interface ClimateSettings {
+  power?: boolean;
+  mode?: ClimateMode;
+  target_temperature?: number;
+  fan?: FanSpeed;
+  swing_horizontal?: boolean;
+  swing_vertical?: boolean;
+  econo?: boolean;
+  powerful?: boolean;
+  quiet?: boolean;
+  comfort?: boolean;
+  streamer?: boolean;
+}
+
+export interface ClimateView {
+  id: Uuid;
+  name: string;
+  room_id: Uuid | null;
+  enabled: boolean;
+  configured: boolean;
+  has_feedback: boolean;
+  missing: string[];
+  min_temperature: number;
+  max_temperature: number;
+  temperature_step: number;
+  record_measurements: boolean;
+  state: ClimateState | null;
+  reported_at: IsoDate | null;
+  /** Aucun message du module depuis plusieurs minutes. */
+  stale: boolean;
   last_command: CommandRecord | null;
   pending_command: Uuid | null;
 }
@@ -985,6 +1070,7 @@ export type Action =
   | { type: 'notify'; severity: Severity; message: string; photo?: PhotoSource | null }
   | { type: 'log_event'; message: string }
   | { type: 'device_command'; device_id: Uuid; command: DeviceCommand; value?: number | null }
+  | { type: 'climate_control'; device_id: Uuid; settings: ClimateSettings }
   | { type: 'delay'; seconds: number }
   | { type: 'record_camera'; camera_id: Uuid; seconds?: number | null }
   | { type: 'set_house_mode'; mode: HouseMode }
