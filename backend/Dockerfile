@@ -25,7 +25,7 @@ RUN touch src/lib.rs src/main.rs && cargo build --release --locked && strip targ
 # Binaire statique (musl) limité au nécessaire : lecture RTSP du flux relayé
 # par MediaMTX, décodage H.264 / H.265 / MJPEG, mise à l'échelle et sortie
 # d'images PPM. Quelques Mo au lieu d'une distribution FFmpeg complète.
-FROM alpine:3.22 AS ffmpeg
+FROM alpine:3.25 AS ffmpeg
 ARG FFMPEG_VERSION=9.0.2
 # Somme de contrôle de l'archive officielle (signature GPG vérifiée à l'ajout).
 ARG FFMPEG_SHA256=8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e
