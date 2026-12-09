@@ -12,6 +12,8 @@
 #     modes « Interne » et « Mixte » seulement)
 #   - MATTER_PORT (5540/udp) et mDNS (5353/udp)  pont Matter (profil « matter »,
 #     optionnel, réseau hôte)
+# L'accès à distance par Tailscale (profil « tailscale », optionnel) ne publie
+# aucun port : seuls les appareils du compte Tailscale le joignent.
 
 name: smart-home-dashboard
 
@@ -238,6 +240,55 @@ services:
     # « lan » : port publié et accès à nginx (port interne 8081).
     networks: [lan]
 
+  # Accès à distance optionnel : activé par COMPOSE_PROFILES=tailscale dans
+  # .env. La machine rejoint le réseau privé Tailscale (tailnet) sous le nom
+  # TS_HOSTNAME et sert l'interface en HTTPS sur https://<TS_HOSTNAME>.<tailnet>.ts.net,
+  # avec un certificat reconnu par tous les navigateurs (aucune autorité à
+  # installer). Seuls les appareils connectés au même compte Tailscale y
+  # accèdent : aucun port n'est ouvert sur la box ni publié sur l'hôte.
+  # L'accès local (HTTP, Caddy, MQTT, caméras, Matter) n'est pas modifié.
+  # Connexion : lien affiché par « docker compose logs tailscale », ou clé
+  # d'authentification TS_AUTHKEY.
+  tailscale:
+    <<: *restart
+    image: tailscale/tailscale:v1.106.4
+    profiles: [tailscale]
+    depends_on:
+      frontend:
+        condition: service_healthy
+    environment:
+      TS_AUTHKEY: ${TS_AUTHKEY:-}
+      TS_HOSTNAME: ${TS_HOSTNAME:-maison}
+      # Connexion seulement si la machine n'est pas déjà inscrite : une clé
+      # d'authentification à usage unique ou expirée n'empêche pas le
+      # redémarrage.
+      TS_AUTH_ONCE: "true"
+      TS_STATE_DIR: /var/lib/tailscale
+      # Réseau en espace utilisateur : ni /dev/net/tun ni capacité Linux
+      # (Docker Desktop compris).
+      TS_USERSPACE: "true"
+      # Relais HTTPS vers nginx (port interne 8082, réservé à ce service).
+      TS_SERVE_CONFIG: /config/serve.json
+      TS_ENABLE_HEALTH_CHECK: "true"
+      TS_LOCAL_ADDR_PORT: 127.0.0.1:9002
+    volumes:
+      - ./deploy/tailscale/serve.json:/config/serve.json:ro
+      # Identité de la machine dans le tailnet : la perdre impose de la
+      # reconnecter (nouveau nom en « -1 » si l'ancienne n'est pas supprimée).
+      - tailscale-state:/var/lib/tailscale
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      # « unhealthy » tant que la machine n'est pas connectée au tailnet.
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9002/healthz"]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+    # « lan » : accès à Internet (serveurs de coordination et relais
+    # Tailscale) et à nginx (port interne 8082).
+    networks: [lan]
+
   # Commande vocale optionnelle : activée par COMPOSE_PROFILES=matter dans .env.
   # Présente les équipements choisis dans Configuration › Commande vocale aux
   # assistants du réseau local (Alexa, Google Home, Apple Maison) via Matter.
@@ -278,6 +329,7 @@ volumes:
   saved-videos:
   caddy-data:
   caddy-config:
+  tailscale-state:
   matter-data:
   mqtt-broker:
   mosquitto-data:
