@@ -5,7 +5,7 @@ Tableau de bord domotique centralisé, auto-hébergé sur le réseau local : vid
 - **Backend** : Rust (Tokio, Axum 0.8, SQLx/PostgreSQL, rumqttc)
 - **Frontend** : React 19 + TypeScript strict, Vite, Tailwind CSS 4, Radix UI, Recharts, TanStack Query
 - **Passerelle vidéo** : MediaMTX (WebRTC faible latence, HLS en secours, FFmpeg uniquement si un transcodage est demandé)
-- **Déploiement** : Docker Compose (6 services dont la sauvegarde automatique, plus Caddy pour le HTTPS optionnel), caméras **externes** ; broker MQTT existant du réseau local, intégré (Mosquitto) ou les deux reliés, au choix dans l'interface
+- **Déploiement** : Docker Compose (6 services dont la sauvegarde automatique, plus Caddy pour le HTTPS local et Tailscale pour l'accès à distance, tous deux optionnels), caméras **externes** ; broker MQTT existant du réseau local, intégré (Mosquitto) ou les deux reliés, au choix dans l'interface
 
 ---
 
@@ -190,9 +190,11 @@ Le fichier `.env` n'est **jamais versionné** (`.gitignore`). Modèle : [`.env.e
 | `WEBRTC_PUBLIC_HOST` | **IP LAN de la machine Docker**, annoncée aux navigateurs pour WebRTC | `192.168.1.20` |
 | `WEBRTC_PORT` | Port ICE WebRTC publié (UDP) | `8189` |
 | `COOKIE_SECURE` | Forcer l'attribut `Secure` des cookies (ajouté automatiquement aux connexions HTTPS relayées par le proxy) | `false` |
-| `COMPOSE_PROFILES` | `https` pour lancer le service HTTPS (Caddy), `matter` pour le pont de commande vocale (combinables : `https,matter`) | — |
+| `COMPOSE_PROFILES` | `https` pour lancer le service HTTPS (Caddy), `tailscale` pour l'accès à distance, `matter` pour le pont de commande vocale (combinables : `https,tailscale,matter`) | — |
 | `HTTPS_HOST`, `HTTPS_ALIASES` | Adresse principale du HTTPS (IP LAN ou nom local) et autres noms, séparés par des virgules | `192.168.1.20` |
 | `HTTPS_PORT` | Port HTTPS publié | `443` |
+| `TS_HOSTNAME` | Nom de la machine dans le tailnet (adresse `https://<nom>.<tailnet>.ts.net`, profil `tailscale`) | `maison` |
+| `TS_AUTHKEY` | Clé d'authentification Tailscale, facultative (sinon lien de connexion dans `docker compose logs tailscale`) | — |
 | `MATTER_BRIDGE_TOKEN` | Jeton partagé entre le backend et le pont Matter (≥ 32 caractères, `openssl rand -hex 32`) ; vide = commande vocale désactivée | — |
 | `MATTER_BRIDGE_NAME`, `MATTER_PORT` | Nom du pont dans les applications des assistants (32 caractères max.) et port UDP Matter | `Smart Home Dashboard`, `5540` |
 | `MATTER_BACKEND_URL` | Adresse du tableau de bord vue par le pont, si `HTTP_BIND` n'est ni `0.0.0.0` ni `127.0.0.1` | `http://127.0.0.1:${HTTP_PORT}` |
@@ -358,7 +360,7 @@ Le lecteur tente WebRTC puis HLS. Si aucun ne peut décoder le codec, il l'indiq
 
 ### WebRTC en Docker
 
-WebRTC a besoin que le navigateur joigne MediaMTX directement en UDP : définissez `WEBRTC_PUBLIC_HOST` avec l'IP LAN de la machine Docker et ouvrez le port `8189` en UDP. Il n'est pas publié en TCP : sous Windows, Hyper-V réserve au démarrage des plages de ports TCP (8189 compris), et une publication TCP refusée empêche Docker Desktop de publier le moindre port de MediaMTX. Si WebRTC échoue, le lecteur bascule automatiquement sur HLS (latence de 1 à 3 s).
+WebRTC a besoin que le navigateur joigne MediaMTX directement en UDP : définissez `WEBRTC_PUBLIC_HOST` avec l'IP LAN de la machine Docker et ouvrez le port `8189` en UDP. Il n'est pas publié en TCP : sous Windows, Hyper-V réserve au démarrage des plages de ports TCP (8189 compris), et une publication TCP refusée empêche Docker Desktop de publier le moindre port de MediaMTX. Si WebRTC échoue, le lecteur bascule automatiquement sur HLS (latence de 1 à 3 s). Par l'[accès à distance Tailscale](#accès-à-distance-avec-tailscale-optionnel) (adresse en `.ts.net`), le média WebRTC ne passe pas : le lecteur commence directement par HLS, sauf pour une caméra réglée sur WebRTC.
 
 ### Détection de mouvement et scénarios caméra
 
@@ -414,7 +416,7 @@ sudo ufw allow from 192.168.1.0/24 to any port 8189 proto udp
 sudo ufw allow from 192.168.1.0/24 to any port 1883 proto tcp   # broker intégré uniquement
 ```
 
-Pour un accès hors du domicile, préférez un VPN (WireGuard) à une ouverture de ports.
+Pour un accès hors du domicile, préférez l'[accès à distance par Tailscale](#accès-à-distance-avec-tailscale-optionnel) (ou un autre VPN, WireGuard sur la box…) à une ouverture de ports.
 
 ### HTTPS avec Caddy (optionnel)
 
@@ -440,6 +442,24 @@ Une fois le HTTPS en place et l'autorité approuvée sur l'appareil :
 - **Réglages** (administrateurs) : Configuration › Notifications › « Notifications Web Push » : activation, gravité minimale, résolutions.
 
 Le message est chiffré de bout en bout (RFC 8291) : le service du navigateur qui le relaie (Google, Mozilla, Apple, Microsoft) ne peut pas le lire. Le backend doit pouvoir joindre ce service sur Internet (HTTPS sortant). La clé d'identification du serveur (VAPID) est générée au premier usage et chiffrée en base ; un abonnement expiré ou révoqué par le navigateur est supprimé automatiquement. Les photos jointes aux notifications restent réservées à ntfy et Telegram.
+
+### Accès à distance avec Tailscale (optionnel)
+
+Pour consulter le tableau de bord hors du domicile sans ouvrir de port sur la box, le service `tailscale` (profil Compose `tailscale`) relie la machine à votre réseau privé [Tailscale](https://tailscale.com/) (tailnet). L'interface y est servie en **HTTPS avec un certificat reconnu par tous les navigateurs** : aucune autorité à installer, et l'application installable, les notifications Web Push et le maintien de l'écran allumé fonctionnent aussi par cette adresse. **L'accès local ne change pas** : HTTP `8080`, Caddy, MQTT, caméras et Matter restent sur le réseau local, et les appareils sans Tailscale continuent de les utiliser.
+
+1. Créer un compte Tailscale (offre gratuite pour un usage personnel). Dans la console d'administration, page **DNS** : laisser **MagicDNS** activé et activer **HTTPS Certificates**.
+2. Dans `.env` : ajouter `tailscale` à `COMPOSE_PROFILES` (`COMPOSE_PROFILES=tailscale`, ou `COMPOSE_PROFILES=https,tailscale` avec Caddy) et, au besoin, changer `TS_HOSTNAME` (`maison` par défaut). Ce nom figure dans les journaux publics des certificats : choisir un nom neutre.
+3. `docker compose up -d`, puis `docker compose logs tailscale` : ouvrir le lien `https://login.tailscale.com/a/…` affiché et se connecter (ou renseigner `TS_AUTHKEY` avant le démarrage, clé créée dans Settings › Keys). Dans la console, page **Machines** : menu de la machine › **Disable key expiry**, sinon il faut la reconnecter tous les 180 jours.
+4. Sur le téléphone ou l'ordinateur : installer l'application Tailscale, se connecter au même compte, activer la connexion, puis ouvrir **`https://maison.<tailnet>.ts.net/`** (nom complet affiché dans la console, page Machines). Le premier chargement peut prendre quelques secondes, le temps d'obtenir le certificat.
+
+À savoir :
+
+- **Sécurité** : seuls les appareils de votre tailnet joignent cette adresse, et la connexion au tableau de bord reste exigée (double authentification comprise). Le trafic est chiffré de bout en bout (WireGuard) : Tailscale ne fait que mettre les appareils en relation. N'activez jamais **Funnel** pour cette machine : il ouvrirait l'interface à tout Internet.
+- **Vidéo** : par cette adresse, le lecteur commence par HLS (latence de 1 à 3 s ; son G.711 seulement avec le transcodage) : le média WebRTC, en UDP vers l'IP locale de la machine, ne passe pas par Tailscale.
+- **Autre adresse, autre site** pour le navigateur : la session, l'application installée, l'abonnement aux alertes et les réglages propres à l'appareil sont distincts de ceux de l'adresse locale, à refaire une fois depuis l'adresse `ts.net`.
+- **Un seul VPN à la fois sur Android** : Tailscale y remplace un autre VPN actif (Proton VPN…). Sur la machine Docker, un VPN actif peut empêcher les connexions directes : Tailscale passe alors par ses relais, plus lents pour la vidéo.
+- Les tentatives de connexion sont comptées par appareil du tailnet (adresse `100.x.y.z`), comme sur le réseau local.
+- La machine garde son identité dans le volume `tailscale-state` : le supprimer impose de la reconnecter.
 
 ---
 
@@ -502,7 +522,7 @@ L'application Android **Localisation Maison** ([`android/`](android/)) envoie la
 2. Dans **Configuration › Localisation**, ajouter le téléphone : un QR code de configuration s'affiche (une seule fois). Depuis le téléphone lui-même, le lien sous le QR code ouvre directement l'application.
 3. Dans l'application : **Scanner le QR code**, confirmer l'adresse du tableau de bord, accorder la position « Toujours autoriser », les notifications et l'exemption d'optimisation de la batterie, puis activer **Suivi actif**.
 
-**Hors du domicile**, le téléphone doit pouvoir joindre le tableau de bord : un VPN (WireGuard sur la box, Tailscale…) est préférable à l'ouverture d'un port (voir [Ports et pare-feu](#ports-et-pare-feu)). Android n'accepte qu'un VPN actif à la fois. Sans connexion, l'application garde les relevés (50 000 au plus) et les envoie au retour du réseau. Le QR code contient l'adresse utilisée par le navigateur qui l'affiche : l'ouvrir depuis l'adresse que le téléphone pourra joindre (IP locale, nom du VPN). En HTTPS avec l'autorité locale de Caddy, installer d'abord son certificat sur le téléphone.
+**Hors du domicile**, le téléphone doit pouvoir joindre le tableau de bord : l'[accès à distance par Tailscale](#accès-à-distance-avec-tailscale-optionnel) (ou un autre VPN, WireGuard sur la box…) est préférable à l'ouverture d'un port (voir [Ports et pare-feu](#ports-et-pare-feu)). Android n'accepte qu'un VPN actif à la fois. Sans connexion, l'application garde les relevés (50 000 au plus) et les envoie au retour du réseau. Le QR code contient l'adresse utilisée par le navigateur qui l'affiche : l'ouvrir depuis l'adresse que le téléphone pourra joindre (IP locale, adresse `ts.net` de Tailscale, nom du VPN). En HTTPS avec l'autorité locale de Caddy, installer d'abord son certificat sur le téléphone ; l'adresse `ts.net` n'en demande aucun.
 
 Chaque téléphone a son propre jeton (seul son condensat est conservé) : un jeton perdu se remplace par **Nouveau jeton**, qui refuse aussitôt l'ancien ; **Suivi actif** décoché dans le tableau de bord refuse les envois sans effacer l'historique. Les positions sont lisibles par tous les comptes connectés, jamais par l'invité du mode kiosque, et effacées après la durée réglée dans **Configuration › Rétention** (90 jours par défaut). Elles figurent dans les sauvegardes de la base (`backups/`).
 
@@ -622,7 +642,7 @@ Développement sans Rust installé, voir [docs/developpement.md](docs/developpem
 - **Double authentification** (Configuration › Mon compte) : code TOTP standard (RFC 6238) ; le secret est chiffré en base, un code accepté ne peut pas être rejoué, les 10 codes de secours ne sont stockés que sous forme de condensat. Téléphone perdu : se connecter avec un code de secours, ou demander à un autre administrateur de réinitialiser la double authentification (Configuration › Utilisateurs).
 - **Autorisations** : lecture pour `viewer`, configuration et commandes pour `admin`. Le mode kiosque (lecture sans connexion) est désactivé par défaut. Les commandes physiques sont **désactivées par défaut** (Configuration › Sécurité).
 - **Web** : CSP stricte, `X-Frame-Options: DENY`, `nosniff`, contrôle de l'en-tête `Origin` sur les requêtes modifiantes et le WebSocket, corps limités à 64 Ko (5 Mo pour l'envoi des images de plan, reconnues par leur signature : PNG, JPEG, WebP ; 32 Mo pour l'import d'une configuration, réservé aux administrateurs), délai de 30 s par requête, CORS fermé par défaut.
-- **Réseau** : PostgreSQL sur un réseau Docker interne isolé, ports publiés limités, aucun conteneur privilégié, images non-root (distroless pour le backend, nginx non privilégié) ; Caddy, s'il est activé, sans aucune capacité Linux hormis l'écoute sur le port 443. nginx ne fait confiance à l'adresse client transmise par un proxy que sur son port interne réservé à Caddy (non publié).
+- **Réseau** : PostgreSQL sur un réseau Docker interne isolé, ports publiés limités, aucun conteneur privilégié, images non-root (distroless pour le backend, nginx non privilégié) ; Caddy, s'il est activé, sans aucune capacité Linux hormis l'écoute sur le port 443 ; Tailscale, s'il est activé, en espace utilisateur, sans aucune capacité Linux ni port publié, joignable des seuls appareils du tailnet. nginx ne fait confiance à l'adresse client transmise par un proxy que sur ses ports internes réservés à Caddy et à Tailscale (non publiés).
 - **Pont Matter** (optionnel) : seul service en réseau hôte, sans aucune capacité Linux, utilisateur non-root. Son jeton (comparé en temps constant) n'ouvre que les routes `/api/bridge/*` : lecture et commande des seuls équipements cochés, mode de la maison si son exposition est activée ; une session de l'interface ne permet pas d'y accéder, et le jeton ne permet aucune autre route. Le pont reste local : rien n'est exposé à Internet. Toute personne qui peut appairer le pont (QR code affiché aux administrateurs tant qu'aucun assistant n'est associé) peut commander les équipements exposés.
 
 - **Broker MQTT intégré** (optionnel) : utilisateur non-root, sans aucune capacité Linux ; connexions anonymes refusées, comptes définis uniquement dans `.env` et stockés dans le conteneur sous forme d'empreintes. Le trafic MQTT n'est pas chiffré (comme avec la plupart des modules domotiques) : ne publiez le port `1883` que sur le réseau local.
@@ -660,6 +680,8 @@ Développement sans Rust installé, voir [docs/developpement.md](docs/developpem
 | HTTPS : `/ca.crt` ne se télécharge pas sur le téléphone | Utiliser l'adresse HTTP `http://<IP>:<HTTP_PORT>/ca.crt` (pas d'avertissement). Sur Android, « Impossible d'installer les certificats CA » est normal à l'ouverture : installer le fichier téléchargé depuis les Paramètres (voir [HTTPS avec Caddy](#https-avec-caddy-optionnel)). |
 | HTTPS : « Votre connexion n'est pas privée » | L'autorité locale n'est pas approuvée sur cet appareil (voir [HTTPS avec Caddy](#https-avec-caddy-optionnel)) ou l'adresse utilisée ne figure pas dans `HTTPS_HOST` / `HTTPS_ALIASES`. |
 | Kiosque : l'écran se met en veille | Le maintien de l'écran allumé exige le HTTPS : ouvrir le kiosque par son adresse `https://`. |
+| Tailscale : l'adresse `https://<nom>.<tailnet>.ts.net` ne répond pas | Application Tailscale active sur l'appareil, connectée au même compte ; `docker compose ps tailscale` (`unhealthy` : machine non connectée, lien de connexion dans `docker compose logs tailscale`) ; **HTTPS Certificates** activé dans la console (page DNS). |
+| Tailscale : la machine s'appelle `maison-1` | Une ancienne inscription porte encore le nom (volume `tailscale-state` supprimé, par exemple) : supprimer l'ancienne machine dans la console, puis renommer la nouvelle (menu › Edit machine name). |
 | Aucune animation (valeurs, météo, ciel du kiosque) | Le système demande moins d'animations : sous Windows, « Afficher les animations dans Windows » décoché (Paramètres › Options d'ergonomie › Affichage sous Windows 10, « Effets d'animation » dans Accessibilité › Effets visuels sous Windows 11), que Chrome et Edge appliquent aux pages ; sur téléphone, « Réduire les animations ». Choisir Configuration › Thème › Animations › « Toujours » sur l'appareil concerné. |
 | Kiosque lent sur une tablette ancienne | Configuration › Thème › Animations › « Réduites », ou couper « Ciel animé en fond » dans les réglages du kiosque. |
 | Connexion impossible, « aucun compte » | Définir `ADMIN_INITIAL_PASSWORD` (12 caractères min.) puis redémarrer le backend. |
@@ -688,7 +710,7 @@ Développement sans Rust installé, voir [docs/developpement.md](docs/developpem
 - **Audio** : le G.711 de la caméra est transmis en WebRTC sans transcodage. En HLS, il n'est disponible qu'avec le transcodage (Opus).
 - **Protection DNS rebinding** : les noms d'hôte sont résolus et vérifiés lors de l'enregistrement et des tests ; préférez des adresses IP pour les caméras.
 - **Commande vocale** : le pont n'est pas certifié Matter (identifiants de test) : avertissement à l'ajout dans Apple Maison, déclaration préalable dans la console développeur pour Google Home. Les assistants ne gèrent pas tous chaque type d'appareil de la même façon (capteur d'humidité, volet sans position) : vérifier dans l'application après l'appairage. Pas de scénarios déclenchés directement à la voix : passer par un mode de la maison. Non vérifié avec une enceinte réelle à ce stade.
-- **Interface en HTTP** sur le réseau local par défaut : HTTPS par le service Caddy optionnel (autorité de certification locale à approuver sur chaque appareil).
+- **Interface en HTTP** sur le réseau local par défaut : HTTPS par le service Caddy optionnel (autorité de certification locale à approuver sur chaque appareil), ou par l'accès à distance Tailscale (appareils du tailnet seulement, vidéo en HLS).
 
 ---
 
@@ -709,11 +731,12 @@ android/            Application Android « Localisation Maison » (Kotlin, Compo
 e2e/                Tests de bout en bout (Playwright) contre la stack Docker
 deploy/
   caddy/            Terminaison HTTPS optionnelle (autorité de certification locale)
+  tailscale/        Accès à distance optionnel (relais HTTPS de Tailscale vers nginx)
   mediamtx/         Configuration de la passerelle vidéo
   mosquitto/        Broker MQTT intégré (configuration, supervision pilotée par le backend)
   backup/           Sauvegarde automatique (service backup)
   scripts/          Sauvegarde, restauration, mise à jour
 docs/               Référence de l'API, guide de développement
-compose.yaml        Services frontend, backend, postgres, backup, mediamtx, mosquitto (+ caddy, profil https ; matter-bridge, profil matter)
+compose.yaml        Services frontend, backend, postgres, backup, mediamtx, mosquitto (+ caddy, profil https ; tailscale, profil tailscale ; matter-bridge, profil matter)
 .env.example        Modèle de configuration (valeurs fictives)
 ```

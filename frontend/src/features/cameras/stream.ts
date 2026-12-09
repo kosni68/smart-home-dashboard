@@ -60,9 +60,22 @@ export function hlsSupports(codec: string | null): boolean {
   return codecMimes(codec).some((m) => ms.isTypeSupported(m));
 }
 
-/** Ordre des protocoles à essayer selon la préférence et les capacités du navigateur. */
-export function protocolPlan(preference: 'auto' | 'webrtc' | 'hls', codec: string | null): StreamProtocol[] {
-  const order: StreamProtocol[] = preference === 'hls' ? ['hls', 'webrtc'] : ['webrtc', 'hls'];
+/**
+ * Page ouverte par l'accès à distance Tailscale (nom en `.ts.net`) : le média
+ * WebRTC, en UDP vers l'IP locale de la machine Docker, n'y passe pas.
+ */
+export function remoteAccess(hostname: string = typeof window !== 'undefined' ? window.location.hostname : ''): boolean {
+  return /\.ts\.net\.?$/i.test(hostname);
+}
+
+/**
+ * Ordre des protocoles à essayer selon la préférence et les capacités du
+ * navigateur. À distance, « auto » commence par HLS : sinon chaque flux
+ * attendrait l'échec du WebRTC (jusqu'à 15 s) avant de basculer.
+ */
+export function protocolPlan(preference: 'auto' | 'webrtc' | 'hls', codec: string | null, remote: boolean = remoteAccess()): StreamProtocol[] {
+  const hlsFirst = preference === 'hls' || (preference === 'auto' && remote);
+  const order: StreamProtocol[] = hlsFirst ? ['hls', 'webrtc'] : ['webrtc', 'hls'];
   const supported = order.filter((p) => (p === 'webrtc' ? webrtcSupports(codec) : hlsSupports(codec)));
   if (preference !== 'auto' && supported.includes(preference)) {
     return [preference, ...supported.filter((p) => p !== preference)];
