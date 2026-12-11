@@ -263,6 +263,10 @@ services:
       # d'authentification à usage unique ou expirée n'empêche pas le
       # redémarrage.
       TS_AUTH_ONCE: "true"
+      # Démarrage et connexion : le lien de connexion affiché reste valable
+      # 10 min (1 min par défaut, après quoi le conteneur redémarre et affiche
+      # un nouveau lien).
+      TS_BOOT_TIMEOUT: 10m
       TS_STATE_DIR: /var/lib/tailscale
       # Réseau en espace utilisateur : ni /dev/net/tun ni capacité Linux
       # (Docker Desktop compris).
