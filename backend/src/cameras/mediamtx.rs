@@ -3,7 +3,9 @@
 //! Chaque caméra correspond à un chemin `cam-xxxxxxxxxxxx` (flux principal)
 //! et éventuellement `cam-xxxxxxxxxxxx-sub` (flux secondaire pour la grille).
 //! En mode transcodage, la source est publiée sur `…-src` et FFmpeg (à la
-//! demande uniquement) republie un flux H.264 sur le chemin consulté.
+//! demande uniquement) republie un flux H.264 sur le chemin consulté. Un son
+//! que le WebRTC ne transporte pas (AAC) est converti en Opus de la même
+//! façon, l'image étant alors copiée sans réencodage.
 //!
 //! Enregistrement sur événement : le chemin `…-rec` lit le flux principal via
 //! le serveur RTSP interne et l'enregistre. Il reste en veille (« à la
@@ -336,11 +338,24 @@ pub fn is_video_codec(codec: &str) -> bool {
     )
 }
 
+/// Son que MediaMTX ne sait pas transmettre en WebRTC (AAC, MPEG-1/2, AC-3) :
+/// la piste serait écartée et le lecteur resterait muet. Noms SDP ramenés par
+/// `normalize_codec`, ou noms de l'API MediaMTX.
+pub fn is_webrtc_incompatible_audio(codec: &str) -> bool {
+    matches!(
+        codec.to_ascii_uppercase().as_str(),
+        "MPEG4AUDIO" | "MPEG-4 AUDIO" | "MPA" | "MPEG-1/2 AUDIO" | "AC3" | "AC-3"
+    )
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Transcode {
     None,
     H264p720,
     H264p1080,
+    /// Son converti en Opus, image copiée telle quelle. Appliqué d'office,
+    /// jamais choisi dans la configuration de la caméra.
+    Audio,
 }
 
 impl Transcode {
@@ -382,6 +397,16 @@ fn ffmpeg_command(source_path: &str, height: Option<u32>, bitrate_k: u32) -> Str
     )
 }
 
+/// Commande FFmpeg convertissant le seul son en Opus, l'image étant copiée
+/// sans réencodage (coût négligeable).
+fn ffmpeg_audio_command(source_path: &str) -> String {
+    format!(
+        "ffmpeg -hide_banner -loglevel error -rtsp_transport tcp -i rtsp://127.0.0.1:$RTSP_PORT/{source_path} \
+         -map 0:v:0? -map 0:a:0? -c:v copy \
+         -c:a libopus -b:a 32k -ar 48000 -ac 1 -f rtsp -rtsp_transport tcp rtsp://127.0.0.1:$RTSP_PORT/$MTX_PATH"
+    )
+}
+
 /// Flux HTTP(S) (MJPEG d'ESP32-CAM, etc.) : MediaMTX ne sait pas l'ingérer,
 /// FFmpeg le lit et le publie en H.264.
 pub fn is_http_source(url: &str) -> bool {
@@ -417,7 +442,7 @@ fn http_stream_spec(path: &str, url: &str, transcode: Transcode, always_on: bool
         (_, true) => (None, 800),
         (Transcode::H264p1080, false) => (Some(1080), 4500),
         (Transcode::H264p720, false) => (Some(720), 2500),
-        (Transcode::None, false) => (None, 2500),
+        (Transcode::None | Transcode::Audio, false) => (None, 2500),
     };
     let command = ffmpeg_http_command(url, height, bitrate);
     let conf = if always_on {
@@ -452,10 +477,11 @@ fn stream_specs(path: &str, url: &str, transcode: Transcode, always_on: bool, is
         }],
         t => {
             let src = format!("{path}-src");
-            let (height, bitrate) = match (t, is_sub) {
-                (_, true) => (None, 800),
-                (Transcode::H264p1080, false) => (Some(1080), 4500),
-                _ => (Some(720), 2500),
+            let command = match (t, is_sub) {
+                (Transcode::Audio, _) => ffmpeg_audio_command(&src),
+                (_, true) => ffmpeg_command(&src, None, 800),
+                (Transcode::H264p1080, false) => ffmpeg_command(&src, Some(1080), 4500),
+                _ => ffmpeg_command(&src, Some(720), 2500),
             };
             vec![
                 PathSpec {
@@ -466,7 +492,7 @@ fn stream_specs(path: &str, url: &str, transcode: Transcode, always_on: bool, is
                     name: path.to_string(),
                     conf: json!({
                         "source": "publisher",
-                        "runOnDemand": ffmpeg_command(&src, height, bitrate),
+                        "runOnDemand": command,
                         "runOnDemandRestart": true,
                         "runOnDemandStartTimeout": "20s",
                         "runOnDemandCloseAfter": "20s",
@@ -678,6 +704,40 @@ mod tests {
         assert!(cmd.contains("libx264"));
         assert!(cmd.contains("scale=-2:720"));
         assert!(cmd.ends_with("$MTX_PATH"));
+    }
+
+    #[test]
+    fn audio_transcoding_copies_the_image_and_converts_the_sound_to_opus() {
+        let specs = build_path_specs(
+            "cam-abc",
+            "rtsp://h/stream1",
+            Some("rtsp://h/stream2"),
+            Transcode::Audio,
+            false,
+            None,
+        );
+        let names: Vec<&str> = specs.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["cam-abc-src", "cam-abc", "cam-abc-sub-src", "cam-abc-sub"]);
+        assert_eq!(specs[0].conf["source"], "rtsp://h/stream1");
+        for (view, src) in [(&specs[1], "cam-abc-src"), (&specs[3], "cam-abc-sub-src")] {
+            assert_eq!(view.conf["source"], "publisher");
+            let cmd = view.conf["runOnDemand"].as_str().unwrap();
+            assert!(cmd.contains(&format!("-i rtsp://127.0.0.1:$RTSP_PORT/{src} ")));
+            assert!(cmd.contains("-c:v copy"), "image non réencodée : {cmd}");
+            assert!(!cmd.contains("libx264") && !cmd.contains("scale"));
+            assert!(cmd.contains("-c:a libopus"));
+            assert!(cmd.ends_with("rtsp://127.0.0.1:$RTSP_PORT/$MTX_PATH"));
+        }
+    }
+
+    #[test]
+    fn aac_and_other_non_webrtc_sounds_are_detected() {
+        for codec in ["MPEG4Audio", "MPEG-4 Audio", "MPA", "AC3"] {
+            assert!(is_webrtc_incompatible_audio(codec), "{codec}");
+        }
+        for codec in ["Opus", "G711", "G722", "LPCM", "H264", "VND.ONVIF.METADATA"] {
+            assert!(!is_webrtc_incompatible_audio(codec), "{codec}");
+        }
     }
 
     #[test]
