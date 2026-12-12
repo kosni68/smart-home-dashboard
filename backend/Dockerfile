@@ -21,10 +21,12 @@ COPY migrations ./migrations
 # touch : les horodatages des sources copiées peuvent précéder ceux du stub.
 RUN touch src/lib.rs src/main.rs && cargo build --release --locked && strip target/release/smart-home-backend
 
-# --- FFmpeg minimal (détection de mouvement) ---------------------------------
+# --- FFmpeg minimal (détection de mouvement et écoute du babyphone) ----------
 # Binaire statique (musl) limité au nécessaire : lecture RTSP du flux relayé
-# par MediaMTX, décodage H.264 / H.265 / MJPEG, mise à l'échelle et sortie
-# d'images PPM. Quelques Mo au lieu d'une distribution FFmpeg complète.
+# par MediaMTX ; image H.264 / H.265 / MJPEG mise à l'échelle et sortie en
+# PPM ; son Opus (flux relayés), AAC, G.711, G.722 ou LPCM (flux d'origine)
+# rééchantillonné et sorti en PCM 16 bits. Quelques Mo au lieu d'une
+# distribution FFmpeg complète.
 FROM alpine:3.22 AS ffmpeg
 ARG FFMPEG_VERSION=9.0.2
 # Somme de contrôle de l'archive officielle (signature GPG vérifiée à l'ajout).
@@ -40,12 +42,20 @@ RUN ./configure --prefix=/opt/ffmpeg \
         --disable-ffplay --disable-ffprobe --disable-avdevice \
         --enable-protocol=file,pipe,tcp,udp,rtp \
         --enable-demuxer=rtsp,rtp,sdp \
-        --enable-parser=h264,hevc,mjpeg \
-        --enable-decoder=h264,hevc,mjpeg \
-        --enable-filter=fps,scale,format,null \
-        --enable-encoder=ppm \
-        --enable-muxer=image2pipe \
+        --enable-parser=h264,hevc,mjpeg,aac,opus \
+        --enable-decoder=h264,hevc,mjpeg,opus,aac,pcm_alaw,pcm_mulaw,adpcm_g722,pcm_s16be \
+        --enable-filter=fps,scale,format,null,aresample \
+        --enable-encoder=ppm,pcm_s16le \
+        --enable-muxer=image2pipe,pcm_s16le \
     && make -j"$(nproc)" && make install && strip /opt/ffmpeg/bin/ffmpeg
+# Garde-fou : un composant oublié ne se voit qu'à l'exécution (« Error opening
+# output files »), le vérifier ici fait échouer la construction à la place.
+# Noms tels que FFmpeg les affiche (adpcm_g722 → g722, muxer pcm_s16le → s16le).
+RUN set -e; f=/opt/ffmpeg/bin/ffmpeg; \
+    check() { "$f" -hide_banner "-$1" | grep -q " $2 " || { echo "FFmpeg : $1 $2 absent" >&2; exit 1; }; }; \
+    for c in h264 hevc mjpeg opus aac pcm_alaw pcm_mulaw g722 pcm_s16be; do check decoders "$c"; done; \
+    check encoders ppm; check encoders pcm_s16le; check muxers image2pipe; check muxers s16le; \
+    check filters scale; check filters aresample
 
 # --- Exécution ---------------------------------------------------------------
 # Distroless : glibc + certificats, sans shell ni gestionnaire de paquets,
