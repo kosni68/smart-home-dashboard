@@ -53,10 +53,13 @@ const BROWSER_VIDEO_CODECS: [&str; 4] = ["H264", "VP8", "VP9", "AV1"];
 
 /// Transcodage à appliquer automatiquement selon les codecs sondés sur la
 /// caméra : H.264 1080p si le flux vidéo utilise un codec non décodable par
-/// les navigateurs, sinon aucun.
+/// les navigateurs (le son est alors converti aussi) ; sinon conversion du
+/// seul son s'il n'est pas transmissible en WebRTC (AAC : lecteur muet) ;
+/// sinon aucun.
 fn auto_transcode_for(probed: &[String]) -> Transcode {
     match probed.iter().find(|c| mediamtx::is_video_codec(c)) {
         Some(c) if !BROWSER_VIDEO_CODECS.contains(&c.to_ascii_uppercase().as_str()) => Transcode::H264p1080,
+        _ if probed.iter().any(|c| mediamtx::is_webrtc_incompatible_audio(c)) => Transcode::Audio,
         _ => Transcode::None,
     }
 }
@@ -680,7 +683,8 @@ impl CameraService {
     /// Transcodage effectif d'une caméra : celui demandé, sauf si la caméra
     /// publie un codec vidéo que les navigateurs ne savent pas décoder (ex.
     /// H.265) — un transcodage H.264 est alors appliqué automatiquement, pour
-    /// que le flux soit lisible quel que soit le navigateur.
+    /// que le flux soit lisible quel que soit le navigateur — ou un son que le
+    /// WebRTC ne transporte pas (AAC), alors converti seul en Opus.
     pub(crate) async fn effective_transcode(&self, app: &AppState, cam: &CameraRow) -> Transcode {
         let configured = Transcode::parse(&cam.transcode).unwrap_or(Transcode::None);
         // Un flux HTTP est toujours transcodé en H.264 (résolution d'origine
@@ -697,7 +701,13 @@ impl CameraService {
         };
         let mut decisions = self.auto_transcode.write().expect("verrou transcodage");
         if decisions.get(&cam.id) != Some(&decision) {
-            if decision != Transcode::None {
+            if decision == Transcode::Audio {
+                // Rien à corriger côté utilisateur : simple trace.
+                tracing::info!(
+                    camera = %cam.name,
+                    "son non transmissible en WebRTC (AAC) : converti en Opus, image copiée sans réencodage"
+                );
+            } else if decision != Transcode::None {
                 tracing::warn!(
                     camera = %cam.name,
                     "codec du flux non décodable par les navigateurs : transcodage H.264 1080p appliqué automatiquement"
@@ -1002,15 +1012,35 @@ mod tests {
     #[test]
     fn auto_transcode_leaves_browser_codecs_alone() {
         for probed in [
-            codecs(&["H264", "MPEG4Audio"]),
+            codecs(&["H264", "G711"]),
             codecs(&["VP8"]),
             codecs(&["VP9", "Opus"]),
             codecs(&["AV1"]),
-            codecs(&["MPEG4Audio"]),
+            codecs(&["H264", "VND.ONVIF.METADATA"]),
             Vec::new(),
         ] {
             assert_eq!(auto_transcode_for(&probed), Transcode::None, "codecs : {probed:?}");
         }
+    }
+
+    #[test]
+    fn auto_transcode_converts_sound_the_webrtc_drops() {
+        // Caméra du babyphone (Shelly) : H.264 + AAC, lecteur WebRTC muet sans conversion.
+        for probed in [
+            codecs(&["H264", "MPEG4Audio"]),
+            codecs(&["VP9", "MPA"]),
+            codecs(&["MPEG4Audio"]),
+        ] {
+            assert_eq!(auto_transcode_for(&probed), Transcode::Audio, "codecs : {probed:?}");
+        }
+        // Avec un codec vidéo à convertir, le transcodage H.264 convertit aussi le son.
+        assert_eq!(
+            auto_transcode_for(&codecs(&["H265", "MPEG4Audio"])),
+            Transcode::H264p1080
+        );
+        // Sonde réelle : `MPEG4-GENERIC` ramené à `MPEG4Audio`.
+        let probed: Vec<String> = ["H264", "MPEG4-GENERIC"].iter().map(|c| normalize_codec(c)).collect();
+        assert_eq!(auto_transcode_for(&probed), Transcode::Audio);
     }
 
     #[test]
