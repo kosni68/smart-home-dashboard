@@ -20,8 +20,10 @@ android {
         applicationId = "io.github.kosni68.localisation"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = 1
-        versionName = "0.1.0"
+        // Le workflow de publication (android-release.yml) passe la version de
+        // son étiquette localisation-vX.Y.Z ; à défaut, version de développement.
+        versionCode = providers.gradleProperty("localisation.versionCode").orNull?.toInt() ?: 1
+        versionName = providers.gradleProperty("localisation.versionName").orNull ?: "0.1.0"
     }
 
     signingConfigs {
