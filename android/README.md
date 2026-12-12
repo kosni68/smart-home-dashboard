@@ -21,6 +21,21 @@ la batterie et instant de chaque relevé. Les positions s'affichent sur la page
 
 Android 8.0 (API 26) ou plus récent, avec les services Google Play.
 
+## Téléchargement
+
+Sur le téléphone, télécharger
+[`localisation-maison.apk`](https://github.com/kosni68/smart-home-dashboard/releases/latest/download/localisation-maison.apk)
+(dernière version publiée ; toutes dans les
+[Releases](https://github.com/kosni68/smart-home-dashboard/releases)), puis
+l'ouvrir : Android demande d'abord d'autoriser l'installation depuis le
+navigateur. Chaque version publiée s'installe par-dessus la précédente, sans
+effacer la configuration.
+
+Un APK compilé soi-même (débogage, artefact de la CI) est signé par une autre
+clé : pour passer de l'un à l'autre, désinstaller d'abord l'application, ce qui
+efface sa configuration (la relier à nouveau avec **Nouveau jeton** dans le
+tableau de bord).
+
 ## Compilation
 
 JDK 17 ou plus récent et SDK Android (plateforme 37.2), par exemple ceux
@@ -43,12 +58,15 @@ installée : un APK compilé sur un autre ordinateur (ou par la CI) demande de
 désinstaller l'application d'abord, ce qui efface sa configuration. Pour des
 versions publiées, `assembleRelease` signe avec la clé désignée par les
 variables `SIGNING_KEYSTORE`, `SIGNING_STORE_PASSWORD`, `SIGNING_KEY_ALIAS` et
-`SIGNING_KEY_PASSWORD` (jamais dans le dépôt).
+`SIGNING_KEY_PASSWORD` (jamais dans le dépôt), et prend sa version des
+propriétés `-Plocalisation.versionCode=…` et `-Plocalisation.versionName=…` :
+c'est ce que fait la [publication](#publier-une-version).
 
 ## Installation et configuration
 
-1. Copier l'APK sur le téléphone et l'ouvrir (autoriser l'installation
-   d'applications de cette source), ou `adb install app-debug.apk`.
+1. Télécharger l'APK publié sur le téléphone (voir
+   [Téléchargement](#téléchargement)) et l'ouvrir, ou y copier un APK compilé,
+   ou `adb install app-debug.apk`.
 2. Dans le tableau de bord, **Configuration › Localisation** : ajouter le
    téléphone. Le QR code de configuration n'est affiché qu'une fois.
 3. Dans l'application : **Scanner le QR code**, vérifier l'adresse affichée,
@@ -63,6 +81,47 @@ navigateur qui l'a affiché. Hors du domicile, passer par un VPN (WireGuard,
 Tailscale) plutôt que d'ouvrir un port. En HTTPS avec l'autorité locale de
 Caddy, installer d'abord son certificat (`/ca.crt` du tableau de bord) dans
 les paramètres d'Android.
+
+## Publier une version
+
+Le workflow [`android-release.yml`](../.github/workflows/android-release.yml)
+lance les tests, construit l'APK signé et vérifie son certificat (empreinte
+inscrite dans le workflow), sa version et qu'il n'est pas débogable, puis le
+publie dans les Releases du dépôt sous le nom `localisation-maison.apk`.
+
+**Une seule fois : confier la clé à GitHub.** La clé de signature (fichier
+PKCS12, alias `localisation`) et ses mots de passe sont gardés hors du dépôt ;
+en garder une copie ailleurs que sur l'ordinateur : la perdre empêche toute mise
+à jour en place des téléphones. Avec [GitHub CLI](https://cli.github.com), dans
+PowerShell, depuis le dossier du dépôt :
+
+```powershell
+[Convert]::ToBase64String([IO.File]::ReadAllBytes("chemin\vers\release.jks")) | gh secret set LOCALISATION_KEYSTORE_BASE64
+gh secret set LOCALISATION_STORE_PASSWORD   # mot de passe du fichier
+gh secret set LOCALISATION_KEY_ALIAS        # localisation
+gh secret set LOCALISATION_KEY_PASSWORD     # mot de passe de la clé
+```
+
+Chaque `gh secret set` sans valeur demande de la coller, sans l'afficher. Ou sur
+github.com : *Settings › Secrets and variables › Actions › New repository
+secret*.
+
+**Publier** : étiqueter le commit voulu et pousser l'étiquette.
+
+```bash
+git fetch origin
+git tag localisation-v0.2.0 origin/dev-Nico
+git push origin localisation-v0.2.0
+```
+
+Ou onglet *Actions › Android – publication › Run workflow*, avec la version
+(bouton présent une fois le workflow sur la branche par défaut du dépôt).
+L'APK apparaît dans les Releases quelques minutes plus tard.
+
+**Numéros de version** : `X.Y.Z` (Y et Z de 0 à 99), soit le code de version
+Android `X × 10000 + Y × 100 + Z`. Chaque version doit être plus récente que la
+dernière publiée, sinon Android refuse la mise à jour : le workflow le vérifie
+avant de construire.
 
 ## Organisation
 
