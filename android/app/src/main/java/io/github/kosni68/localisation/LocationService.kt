@@ -24,12 +24,14 @@ import com.google.android.gms.location.LocationRequest
 import com.google.android.gms.location.LocationResult
 import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
+import io.github.kosni68.localisation.core.Cadence
 import io.github.kosni68.localisation.core.Fix
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -37,15 +39,29 @@ import java.time.format.DateTimeFormatter
 /**
  * Service de suivi au premier plan (notification permanente) : relevés de la
  * position fusionnée des services Google Play à la fréquence choisie, mis en
- * file d'attente puis envoyés au tableau de bord.
+ * file d'attente puis envoyés au tableau de bord. En mode automatique, le
+ * rythme est revu après chaque relevé et chaque envoi (zones des scénarios
+ * renvoyées par le tableau de bord).
  */
 class LocationService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private lateinit var client: FusedLocationProviderClient
+
+    /** Dernier relevé de ce suivi : base du rythme du mode automatique. */
+    private var lastFix: Fix? = null
+
+    /** Rythme demandé aux services de localisation (`null` : à redemander). */
+    private var requested: Cadence? = null
+
     private val callback = object : LocationCallback() {
         override fun onLocationResult(result: LocationResult) {
             result.locations.forEach(::record)
-            scope.launch { app.uploader.flush() }
+            updateCadence()
+            scope.launch {
+                app.uploader.flush()
+                // La réponse a pu changer les zones des scénarios.
+                withContext(Dispatchers.Main) { updateCadence() }
+            }
         }
     }
 
@@ -66,7 +82,9 @@ class LocationService : Service() {
             stop()
             return START_NOT_STICKY
         }
-        requestUpdates()
+        // Démarrage ou autre mode choisi : relevés redemandés.
+        requested = null
+        updateCadence()
         TrackerState.update { it.copy(running = true, pending = app.queue.count()) }
         return START_STICKY
     }
@@ -74,7 +92,7 @@ class LocationService : Service() {
     override fun onDestroy() {
         client.removeLocationUpdates(callback)
         scope.cancel()
-        TrackerState.update { it.copy(running = false) }
+        TrackerState.update { it.copy(running = false, plan = null) }
         super.onDestroy()
     }
 
@@ -96,20 +114,25 @@ class LocationService : Service() {
         false
     }
 
-    private fun requestUpdates() {
+    /** Demande les relevés au rythme du mode choisi, s'il a changé (thread principal). */
+    private fun updateCadence() {
+        val plan = app.settings.mode.plan(lastFix, app.settings.zones)
+        TrackerState.update { it.copy(plan = plan) }
+        val cadence = plan.cadence
+        if (cadence == requested) return
         val fine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
         val coarse = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
         if (!fine && !coarse) {
             stop()
             return
         }
-        val mode = app.settings.mode
-        val priority = if (mode.highAccuracy) Priority.PRIORITY_HIGH_ACCURACY else Priority.PRIORITY_BALANCED_POWER_ACCURACY
-        val request = LocationRequest.Builder(priority, mode.intervalMillis)
-            .setMinUpdateIntervalMillis(mode.intervalMillis / 2)
+        val priority = if (cadence.highAccuracy) Priority.PRIORITY_HIGH_ACCURACY else Priority.PRIORITY_BALANCED_POWER_ACCURACY
+        val request = LocationRequest.Builder(priority, cadence.intervalMillis)
+            .setMinUpdateIntervalMillis(cadence.intervalMillis / 2)
             .build()
-        client.removeLocationUpdates(callback)
+        // Remplace la demande précédente faite avec le même rappel.
         client.requestLocationUpdates(request, callback, Looper.getMainLooper())
+        requested = cadence
     }
 
     private fun record(location: Location) {
@@ -124,6 +147,7 @@ class LocationService : Service() {
             battery = batteryLevel(),
         )
         app.queue.add(fix)
+        lastFix = fix
         TrackerState.update { it.copy(lastFix = fix, pending = app.queue.count()) }
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED ||
             Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU

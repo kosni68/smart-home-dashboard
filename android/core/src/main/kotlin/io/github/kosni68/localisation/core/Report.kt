@@ -1,11 +1,13 @@
 package io.github.kosni68.localisation.core
 
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.double
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
@@ -79,6 +81,44 @@ object ReportJson {
             trackerName = runCatching { obj["tracker"]?.jsonObject?.get("name")?.jsonPrimitive?.contentOrNull }.getOrNull(),
         )
     }
+
+    /**
+     * Zones à surveiller (`zones`) renvoyées par `POST /api/location/report` et
+     * `GET /api/location/me` ; `null` si le champ est absent (tableau de bord
+     * plus ancien, scénarios illisibles) : garder alors les zones connues.
+     */
+    fun parseZones(body: String): List<WatchZone>? {
+        val zones = parseObject(body)?.get("zones") as? JsonArray ?: return null
+        return zones.mapNotNull { element ->
+            runCatching {
+                val zone = element.jsonObject
+                WatchZone(
+                    latitude = zone["latitude"]!!.jsonPrimitive.double,
+                    longitude = zone["longitude"]!!.jsonPrimitive.double,
+                    radiusMeters = zone["radius_meters"]!!.jsonPrimitive.double,
+                )
+            }.getOrNull()?.takeIf { it.isValid }
+        }
+    }
+
+    /** Zones au format de la réponse, pour les garder sur le téléphone ([parseZones]). */
+    fun encodeZones(zones: List<WatchZone>): String =
+        buildJsonObject {
+            put(
+                "zones",
+                buildJsonArray {
+                    for (z in zones) {
+                        add(
+                            buildJsonObject {
+                                put("latitude", z.latitude)
+                                put("longitude", z.longitude)
+                                put("radius_meters", z.radiusMeters)
+                            },
+                        )
+                    }
+                },
+            )
+        }.toString()
 
     /** Nom du téléphone renvoyé par `GET /api/location/me`. */
     fun parseTrackerName(body: String): String? =

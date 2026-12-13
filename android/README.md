@@ -6,8 +6,18 @@ la batterie et instant de chaque relevé. Les positions s'affichent sur la page
 **Localisation** du tableau de bord.
 
 - Service de suivi au premier plan (notification permanente), position fusionnée
-  des services Google Play à la fréquence choisie : **Précis** (GPS, 10 s),
-  **Normal** (GPS, 1 min) ou **Économe** (Wi-Fi et réseau mobile, 5 min).
+  des services Google Play à la fréquence choisie : **Automatique** (par
+  défaut, voir ci-dessous), **Précis** (GPS, 10 s), **Normal** (GPS, 1 min) ou
+  **Économe** (Wi-Fi et réseau mobile, 5 min).
+- Mode **Automatique** : le tableau de bord renvoie, à chaque envoi, les zones
+  des scénarios de position qui concernent ce téléphone (arrivée, départ,
+  présence). Loin de toute zone, un relevé toutes les 5 min par le Wi-Fi et le
+  réseau mobile ; à l'approche, l'intervalle est le temps qu'il faudrait pour
+  atteindre la limite la plus proche (à 108 km/h au moins, ou à la vitesse
+  mesurée, incertitude du relevé déduite), arrondi à 2 min, 1 min, 30 s, 20 s
+  ou 10 s, au GPS en dessous d'une minute ; dans une zone, chaque minute pour
+  voir le départ. Sans scénario de position : toutes les 5 min. L'écran
+  affiche le rythme du moment et sa raison.
 - Relevés gardés sur le téléphone (base SQLite, 50 000 au plus) tant qu'ils
   n'ont pas été acceptés : rien n'est perdu hors réseau, l'envoi reprend seul,
   avec des essais espacés de 15 s à 15 min.
@@ -128,7 +138,7 @@ avant de construire.
 ```
 core/   Kotlin pur, testé sur la JVM : lien de configuration, format JSON des
         envois et des réponses, suite donnée à chaque statut HTTP, reprises,
-        modes de suivi
+        modes de suivi et rythme du mode automatique (Cadence.kt)
 app/    Application : service de suivi (LocationService), file d'attente
         (PointQueue), envoi (Uploader), redémarrage (BootReceiver), écran
         Compose (ui/MainScreen)

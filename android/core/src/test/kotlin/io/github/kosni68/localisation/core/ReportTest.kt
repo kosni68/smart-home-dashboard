@@ -59,6 +59,6 @@ class ReportTest {
         assertEquals(15_000L, UploadPolicy.retryDelayMillis(1))
         assertEquals(60_000L, UploadPolicy.retryDelayMillis(3))
         assertEquals(15 * 60_000L, UploadPolicy.retryDelayMillis(40))
-        assertEquals(TrackingMode.NORMAL, TrackingMode.fromName("inconnu"))
+        assertEquals(TrackingMode.AUTO, TrackingMode.fromName("inconnu"))
     }
 }

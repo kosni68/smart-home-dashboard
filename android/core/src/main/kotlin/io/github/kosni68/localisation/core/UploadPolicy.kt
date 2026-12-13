@@ -49,17 +49,25 @@ object UploadPolicy {
 
 /** Fréquence des relevés, au choix de l'utilisateur. */
 enum class TrackingMode(
-    /** Intervalle souhaité entre deux relevés. */
-    val intervalMillis: Long,
-    /** GPS (précis) ou réseau Wi-Fi et mobile (économe, ~100 m). */
-    val highAccuracy: Boolean,
+    /**
+     * Rythme fixe : intervalle souhaité entre deux relevés, GPS (précis) ou
+     * réseau Wi-Fi et mobile (économe, ~100 m) ; `null` pour le mode automatique.
+     */
+    private val fixed: Cadence?,
 ) {
-    PRECISE(10_000, true),
-    NORMAL(60_000, true),
-    SAVER(300_000, false),
+    /** Selon la distance aux zones des scénarios ([AutoCadence]). */
+    AUTO(null),
+    PRECISE(Cadence(10_000, true)),
+    NORMAL(Cadence(60_000, true)),
+    SAVER(Cadence(300_000, false)),
     ;
 
+    /** Rythme à appliquer après le relevé `fix`, d'après les zones connues. */
+    fun plan(fix: Fix?, zones: List<WatchZone>?): CadencePlan =
+        fixed?.let { CadencePlan(it, CadenceReason.Fixed) } ?: AutoCadence.plan(fix, zones)
+
     companion object {
-        fun fromName(name: String?): TrackingMode = entries.firstOrNull { it.name == name } ?: NORMAL
+        /** Mode enregistré ; automatique par défaut. */
+        fun fromName(name: String?): TrackingMode = entries.firstOrNull { it.name == name } ?: AUTO
     }
 }
