@@ -3,7 +3,8 @@
 use super::*;
 
 /// Contexte de validation des scénarios : équipements et caméras après
-/// import (la position de la maison est renseignée d'après les paramètres).
+/// import, téléphones actuels (la position de la maison est renseignée
+/// d'après les paramètres).
 pub(super) fn context(
     current: &Current,
     plan: &Plan,
@@ -32,6 +33,7 @@ pub(super) fn context(
             .map(|(id, (kind, caps))| (id, (kind, serde_json::from_value(caps).unwrap_or_default())))
             .collect(),
         cameras: cams.into_iter().filter(|(id, _)| final_cameras.contains(id)).collect(),
+        trackers: current.trackers.clone(),
     }
 }
 

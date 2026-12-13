@@ -25,6 +25,12 @@ pub enum Signal {
         mode: HouseMode,
         previous: HouseMode,
     },
+    /// Nouvelle position d'un téléphone suivi (son relevé le plus récent).
+    Location {
+        tracker_id: Uuid,
+        tracker_name: String,
+        point: Point,
+    },
 }
 
 #[derive(Clone)]
@@ -59,6 +65,14 @@ impl AutomationHandle {
 
     pub fn notify_house_mode(&self, mode: HouseMode, previous: HouseMode) {
         let _ = self.tx.try_send(Signal::HouseMode { mode, previous });
+    }
+
+    pub fn notify_location(&self, tracker_id: Uuid, tracker_name: &str, point: Point) {
+        let _ = self.tx.try_send(Signal::Location {
+            tracker_id,
+            tracker_name: tracker_name.to_string(),
+            point,
+        });
     }
 
     /// Les alertes issues d'une automatisation ne déclenchent pas d'autre règle.
@@ -134,6 +148,49 @@ fn local_now(app: &AppState) -> chrono::NaiveDateTime {
     Utc::now().with_timezone(&timezone(app)).naive_local()
 }
 
+/// Position de la maison (Configuration › Météo).
+fn home(app: &AppState) -> Option<GeoPoint> {
+    sun::Location::from_settings(&app.settings.get().weather).map(GeoPoint::from)
+}
+
+/// État de chaque téléphone vis-à-vis des zones des scénarios, d'après sa
+/// dernière position connue : une arrivée peut ainsi déclencher dès le premier
+/// relevé reçu après un redémarrage ou une modification des scénarios.
+async fn seed_zones(app: &AppState, rules: &[LoadedRule]) -> HashMap<(Uuid, Uuid), ZoneState> {
+    let mut states = HashMap::new();
+    if !rules.iter().any(|r| matches!(r.def.trigger, Trigger::Zone { .. })) {
+        return states;
+    }
+    let trackers = match location::list(&app.db).await {
+        Ok(t) => t,
+        Err(e) => {
+            tracing::warn!(erreur = %crate::storage::describe_db_error(&e), "positions des téléphones illisibles");
+            return states;
+        }
+    };
+    let home = home(app);
+    let now = Utc::now();
+    for rule in rules {
+        let Trigger::Zone {
+            tracker_id,
+            center,
+            radius_meters,
+            ..
+        } = &rule.def.trigger
+        else {
+            continue;
+        };
+        let Some(center) = center.or(home) else { continue };
+        for t in trackers.iter().filter(|t| tracker_id.is_none_or(|id| id == t.id)) {
+            let Some(point) = &t.last_point else { continue };
+            if let (Some(state), _) = zone_step(None, point, center, f64::from(*radius_meters), now) {
+                states.insert((rule.row.id, t.id), state);
+            }
+        }
+    }
+    states
+}
+
 /// Événement solaire dont l'heure de déclenchement vient d'être atteinte
 /// (fenêtre de 90 s, comme les horaires) : sa date locale et son instant. Le
 /// décalage peut faire tomber le déclenchement la veille ou le lendemain.
@@ -154,6 +211,7 @@ pub fn sun_trigger_due(
 
 pub async fn run_engine(app: AppState, mut rx: mpsc::Receiver<Signal>, shutdown: CancellationToken) {
     let mut rules = load_rules(&app.db).await;
+    let mut zones = seed_zones(&app, &rules).await;
     let mut edges: HashMap<Uuid, bool> = HashMap::new();
     let mut schedule_fired: HashMap<Uuid, String> = HashMap::new();
     let mut last_fire: HashMap<Uuid, DateTime<Utc>> = rules
@@ -174,10 +232,13 @@ pub async fn run_engine(app: AppState, mut rx: mpsc::Receiver<Signal>, shutdown:
                 rules = load_rules(&app.db).await;
                 let ids: HashSet<Uuid> = rules.iter().map(|r| r.row.id).collect();
                 edges.retain(|id, _| ids.contains(id));
+                // Zone éventuellement modifiée : états recalculés.
+                zones = seed_zones(&app, &rules).await;
                 continue;
             }
             maybe = rx.recv() => {
                 let Some(signal) = maybe else { return };
+                let home = matches!(signal, Signal::Location { .. }).then(|| home(&app)).flatten();
                 for (i, rule) in rules.iter().enumerate() {
                     match (&rule.def.trigger, &signal) {
                         (Trigger::Measurement { device_id, kind, op, value }, Signal::Measurement(m))
@@ -206,6 +267,25 @@ pub async fn run_engine(app: AppState, mut rx: mpsc::Receiver<Signal>, shutdown:
                             if mode.is_none_or(|x| x == *m) =>
                         {
                             to_fire.push((i, json!({"type": "house_mode", "mode": m, "previous": previous})));
+                        }
+                        (
+                            Trigger::Zone { tracker_id, event, center, radius_meters },
+                            Signal::Location { tracker_id: id, tracker_name, point },
+                        ) if tracker_id.is_none_or(|t| t == *id) => {
+                            let Some(center) = center.or(home) else { continue };
+                            let key = (rule.row.id, *id);
+                            let (state, crossed) =
+                                zone_step(zones.get(&key).copied(), point, center, f64::from(*radius_meters), Utc::now());
+                            if let Some(state) = state {
+                                zones.insert(key, state);
+                            }
+                            // Ni coordonnées ni distance dans le journal, lisible par l'invité du kiosque.
+                            if crossed == Some(*event) {
+                                to_fire.push((
+                                    i,
+                                    json!({"type": "zone", "event": event, "tracker_id": id, "tracker_name": tracker_name}),
+                                ));
+                            }
                         }
                         _ => {}
                     }
@@ -345,12 +425,17 @@ async fn record_run(
     );
 }
 
-/// Remplace `{camera}` par le nom de la caméra à l'origine du déclenchement.
+/// Remplace `{camera}` par le nom de la caméra à l'origine du déclenchement,
+/// `{phone}` par celui du téléphone.
 pub fn render_message(message: &str, trigger_info: &Value) -> String {
-    match trigger_info.get("camera_name").and_then(Value::as_str) {
-        Some(camera) => message.replace("{camera}", camera),
-        None => message.to_string(),
-    }
+    [("{camera}", "camera_name"), ("{phone}", "tracker_name")]
+        .into_iter()
+        .fold(message.to_string(), |text, (placeholder, key)| {
+            match trigger_info.get(key).and_then(Value::as_str) {
+                Some(name) => text.replace(placeholder, name),
+                None => text,
+            }
+        })
 }
 
 pub(super) fn photo_camera(from: PhotoSource, trigger_info: &Value) -> Option<Uuid> {
@@ -364,8 +449,19 @@ pub(super) fn photo_camera(from: PhotoSource, trigger_info: &Value) -> Option<Uu
 }
 
 /// Évalue des conditions dans l'ordre, jusqu'à la première non remplie, avec
-/// l'heure, les mesures et le mode de la maison du moment.
-fn check_conditions(app: &AppState, conditions: &[Condition]) -> (Vec<Value>, Result<bool, String>) {
+/// l'heure, les mesures, le mode de la maison et les positions du moment.
+async fn check_conditions(app: &AppState, conditions: &[Condition]) -> (Vec<Value>, Result<bool, String>) {
+    // Positions lues en base seulement si une condition de zone en a besoin.
+    let trackers = if conditions.iter().any(|c| matches!(c, Condition::Zone { .. })) {
+        location::list(&app.db)
+            .await
+            .inspect_err(|e| {
+                tracing::warn!(erreur = %crate::storage::describe_db_error(e), "positions des téléphones illisibles")
+            })
+            .ok()
+    } else {
+        Some(Vec::new())
+    };
     let now = Utc::now();
     let local_date_time = local_now(app);
     let daylight = sun::Location::from_settings(&app.settings.get().weather)
@@ -391,6 +487,8 @@ fn check_conditions(app: &AppState, conditions: &[Condition]) -> (Vec<Value>, Re
         camera: &camera,
         house_mode: app.house.mode(),
         daylight,
+        home: home(app),
+        trackers: trackers.as_deref(),
     };
 
     let mut results = Vec::new();
@@ -413,7 +511,7 @@ fn check_conditions(app: &AppState, conditions: &[Condition]) -> (Vec<Value>, Re
 /// Exécute une règle : conditions puis actions, avec journal détaillé.
 pub async fn execute(app: &AppState, rule_id: Uuid, name: &str, def: &Definition, trigger_info: Value) {
     let started = Utc::now();
-    let (condition_results, outcome) = check_conditions(app, &def.conditions);
+    let (condition_results, outcome) = check_conditions(app, &def.conditions).await;
     if outcome != Ok(true) {
         record_run(
             app,
@@ -673,7 +771,7 @@ fn run_actions<'a>(run: &'a mut Run<'_>, actions: &'a [Action]) -> ActionsFuture
                     then,
                     otherwise,
                 } => {
-                    let (checks, outcome) = check_conditions(app, conditions);
+                    let (checks, outcome) = check_conditions(app, conditions).await;
                     match outcome {
                         Ok(met) => {
                             let branch = run_actions(run, if met { then } else { otherwise }).await;

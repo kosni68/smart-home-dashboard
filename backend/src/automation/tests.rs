@@ -9,6 +9,7 @@ fn ctx_with(devices: &[(Uuid, &str, ShutterCapabilities)]) -> ValidationContext 
             .map(|(id, k, c)| (*id, (k.to_string(), c.clone())))
             .collect(),
         cameras: HashMap::new(),
+        trackers: HashSet::new(),
     }
 }
 
@@ -160,6 +161,8 @@ fn camera_activity_condition_and_message_template() {
         camera: &lookup,
         house_mode: HouseMode::Home,
         daylight: None,
+        home: None,
+        trackers: None,
     };
     let cond = |camera_id, within_minutes, detected| Condition::CameraActivity {
         camera_id,
@@ -175,6 +178,11 @@ fn camera_activity_condition_and_message_template() {
     let info = json!({"type": "camera", "camera_id": camera, "camera_name": "Entrée", "event": "motion"});
     assert_eq!(render_message("Mouvement : {camera}", &info), "Mouvement : Entrée");
     assert_eq!(render_message("{camera}", &json!({"type": "interval"})), "{camera}");
+    let zone = json!({"type": "zone", "event": "enter", "tracker_name": "Téléphone de Léa"});
+    assert_eq!(
+        render_message("{phone} arrive ({camera})", &zone),
+        "Téléphone de Léa arrive ({camera})"
+    );
     assert_eq!(photo_camera(PhotoSource::Trigger, &info), Some(camera));
 }
 
@@ -457,6 +465,8 @@ fn condition_evaluation() {
         camera: &no_camera,
         house_mode: HouseMode::Home,
         daylight: None,
+        home: None,
+        trackers: None,
     };
     let c = Condition::Measurement {
         device_id: dev,
@@ -529,6 +539,8 @@ fn house_mode_trigger_condition_and_action() {
         camera: &no_camera,
         house_mode: HouseMode::Vacation,
         daylight: None,
+        home: None,
+        trackers: None,
     };
     assert_eq!(eval_condition(&def.conditions[0], &ctx), Ok(true));
     ctx.house_mode = HouseMode::Home;
@@ -549,6 +561,8 @@ fn stale_measurements_are_not_used() {
         camera: &no_camera,
         house_mode: HouseMode::Home,
         daylight: None,
+        home: None,
+        trackers: None,
     };
     let c = Condition::Measurement {
         device_id: dev,
@@ -700,10 +714,151 @@ fn daylight_condition() {
         camera: &no_camera,
         house_mode: HouseMode::Home,
         daylight: Some(false),
+        home: None,
+        trackers: None,
     };
     let night = Condition::Daylight { daylight: false };
     assert_eq!(eval_condition(&night, &ctx), Ok(true));
     assert_eq!(eval_condition(&Condition::Daylight { daylight: true }, &ctx), Ok(false));
     ctx.daylight = None;
     assert!(eval_condition(&night, &ctx).is_err());
+}
+
+fn zone_rule(trigger: Value, conditions: Value) -> Definition {
+    serde_json::from_value(json!({
+        "trigger": trigger,
+        "conditions": conditions,
+        "actions": [{"type": "notify", "message": "{phone} arrive"}]
+    }))
+    .unwrap()
+}
+
+#[test]
+fn zone_trigger_and_condition_parse_with_defaults() {
+    let phone = Uuid::new_v4();
+    let def = zone_rule(
+        json!({"type": "zone", "tracker_id": phone, "event": "enter", "radius_meters": 300}),
+        json!([{"type": "zone", "center": {"latitude": 47.7, "longitude": 7.3}, "radius_meters": 1000}]),
+    );
+    assert_eq!(
+        def.trigger,
+        Trigger::Zone {
+            tracker_id: Some(phone),
+            event: ZoneEvent::Enter,
+            center: None,
+            radius_meters: 300
+        }
+    );
+    assert_eq!(
+        def.conditions[0],
+        Condition::Zone {
+            tracker_id: None,
+            center: Some(GeoPoint {
+                latitude: 47.7,
+                longitude: 7.3
+            }),
+            radius_meters: 1000,
+            inside: true
+        }
+    );
+    // Zone autour de la maison : pas de centre enregistré.
+    let saved = serde_json::to_value(&def).unwrap();
+    assert!(saved["trigger"].get("center").is_none(), "{saved}");
+    assert_eq!(serde_json::from_value::<Definition>(saved).unwrap(), def);
+}
+
+#[test]
+fn zone_scenarios_need_a_phone_a_center_and_a_radius() {
+    let phone = Uuid::new_v4();
+    let def = zone_rule(
+        json!({"type": "zone", "tracker_id": phone, "event": "enter", "radius_meters": 300}),
+        json!([{"type": "zone", "radius_meters": 200, "inside": false}]),
+    );
+    let fields = |def: &Definition, ctx: &ValidationContext| -> Vec<String> {
+        validate_definition(def, ctx).into_iter().map(|e| e.field).collect()
+    };
+    assert_eq!(
+        fields(&def, &ValidationContext::default()),
+        [
+            "definition.trigger.tracker_id",
+            "definition.trigger.center",
+            "definition.conditions.0.tracker_id",
+            "definition.conditions.0.center"
+        ]
+    );
+    let ctx = ValidationContext {
+        location: Some(PARIS),
+        trackers: HashSet::from([phone]),
+        ..ValidationContext::default()
+    };
+    assert!(fields(&def, &ctx).is_empty());
+
+    let bad = zone_rule(
+        json!({"type": "zone", "tracker_id": Uuid::new_v4(), "event": "leave", "radius_meters": 20,
+               "center": {"latitude": 95.0, "longitude": 7.3}}),
+        json!([{"type": "zone", "radius_meters": 200_000}]),
+    );
+    assert_eq!(
+        fields(&bad, &ctx),
+        [
+            "definition.trigger.tracker_id",
+            "definition.trigger.center",
+            "definition.trigger.radius_meters",
+            "definition.conditions.0.radius_meters"
+        ]
+    );
+}
+
+#[test]
+fn zone_condition_uses_the_house_location_and_known_positions() {
+    let measurement = |_: Uuid, _: &str| None;
+    let weather = |_: &str| None;
+    let no_camera = |_: Uuid| None;
+    let now = Utc::now();
+    let phone = Tracker {
+        id: Uuid::new_v4(),
+        name: "Léa".into(),
+        enabled: true,
+        created_at: now,
+        last_seen_at: Some(now),
+        app_version: None,
+        last_point: Some(Point {
+            recorded_at: now - chrono::Duration::minutes(2),
+            latitude: PARIS.latitude + 0.0005,
+            longitude: PARIS.longitude,
+            altitude: None,
+            speed: None,
+            bearing: None,
+            accuracy: Some(12.0),
+            battery: Some(60),
+        }),
+    };
+    let trackers = [phone.clone()];
+    let mut ctx = EvalContext {
+        now,
+        local_time: NaiveTime::from_hms_opt(18, 0, 0).unwrap(),
+        measurement: &measurement,
+        weather: &weather,
+        camera: &no_camera,
+        house_mode: HouseMode::Home,
+        daylight: None,
+        home: Some(PARIS.into()),
+        trackers: Some(&trackers),
+    };
+    let at_home = |tracker_id, inside| Condition::Zone {
+        tracker_id,
+        center: None,
+        radius_meters: 200,
+        inside,
+    };
+    assert_eq!(eval_condition(&at_home(Some(phone.id), true), &ctx), Ok(true));
+    assert_eq!(eval_condition(&at_home(None, false), &ctx), Ok(false));
+    ctx.trackers = None;
+    assert!(eval_condition(&at_home(None, true), &ctx).is_err());
+    ctx.trackers = Some(&trackers);
+    ctx.home = None;
+    assert_eq!(
+        eval_condition(&at_home(None, true), &ctx),
+        Err(MISSING_LOCATION.to_string())
+    );
 }

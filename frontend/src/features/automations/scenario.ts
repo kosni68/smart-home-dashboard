@@ -3,9 +3,15 @@ import { cameraEventLabels, detectionLabels } from '@/features/cameras/Detection
 import { describeClimateSettings } from '@/features/climate/climate';
 import { commandLabels } from '@/features/devices/commands';
 import { houseModes } from '@/features/house/HouseMode';
+import { formatDistance } from '@/features/location/geo';
 import { formatDuration, kindLabel } from '@/lib/format';
 import { taxa } from '@/lib/pollen';
-import type { Action, CameraView, Condition, Device, PhotoSource, SunEvent, Trigger } from '@/types/api';
+import type { Action, CameraView, Condition, Device, GeoPoint, PhotoSource, SunEvent, Trigger } from '@/types/api';
+
+/** Élément désigné par son identifiant (téléphone suivi, par exemple). */
+type Named = { id: string; name: string };
+
+const named = (items: Named[], id: string, unknown: string) => `« ${items.find((i) => i.id === id)?.name ?? unknown} »`;
 
 const dayNames = ['lun', 'mar', 'mer', 'jeu', 'ven', 'sam', 'dim'];
 
@@ -36,9 +42,19 @@ export function shiftTime(hhmm: string, minutes: number): { time: string; dayShi
   return { time: `${pad(Math.floor(inDay / 60))}:${pad(inDay % 60)}`, dayShift: Math.floor(total / 1440) };
 }
 
-export function describeTrigger(t: Trigger, devices: Device[], cameras: CameraView[] = []): string {
+/** Rayon et centre d'une zone : « 300 m de la maison », « 2 km du lieu choisi ». */
+export function describeZoneArea(radiusMeters: number, center: GeoPoint | null | undefined): string {
+  return `${formatDistance(radiusMeters)} ${center ? 'du lieu choisi' : 'de la maison'}`;
+}
+
+export function describeTrigger(t: Trigger, devices: Device[], cameras: CameraView[] = [], trackers: Named[] = []): string {
   const name = (id: string) => devices.find((d) => d.id === id)?.name ?? 'équipement inconnu';
   switch (t.type) {
+    case 'zone': {
+      const who = t.tracker_id ? named(trackers, t.tracker_id, 'téléphone inconnu') : 'Un téléphone';
+      const area = describeZoneArea(t.radius_meters, t.center);
+      return t.event === 'enter' ? `${who} arrive à moins de ${area}` : `${who} s’éloigne à plus de ${area}`;
+    }
     case 'camera': {
       const camera = t.camera_id ? `« ${cameras.find((c) => c.id === t.camera_id)?.name ?? 'caméra inconnue'} »` : 'une caméra';
       return `${cameraEventLabels[t.event]} — ${camera}`;
@@ -79,10 +95,13 @@ export const weatherFieldLabels: Record<string, string> = {
   ...Object.fromEntries(taxa.map((t) => [`${t.id}_pollen`, `Pollens : ${t.label.toLowerCase()}`])),
 };
 
-const named = (items: { id: string; name: string }[], id: string, unknown: string) => `« ${items.find((i) => i.id === id)?.name ?? unknown} »`;
-
-export function describeCondition(c: Condition, devices: Device[], cameras: CameraView[] = []): string {
+export function describeCondition(c: Condition, devices: Device[], cameras: CameraView[] = [], trackers: Named[] = []): string {
   switch (c.type) {
+    case 'zone': {
+      const area = describeZoneArea(c.radius_meters, c.center);
+      if (!c.tracker_id) return `${c.inside ? 'Au moins un' : 'Aucun'} téléphone à moins de ${area}`;
+      return `${named(trackers, c.tracker_id, 'téléphone inconnu')} à ${c.inside ? 'moins' : 'plus'} de ${area}`;
+    }
     case 'measurement':
       return `${kindLabel(c.kind)} de ${named(devices, c.device_id, 'équipement inconnu')} ${c.op} ${c.value}`;
     case 'time_between':
@@ -104,7 +123,7 @@ export function describeCondition(c: Condition, devices: Device[], cameras: Came
 }
 
 /** Résumé d'une action, tel qu'affiché sur son nœud. */
-export function describeAction(a: Action, devices: Device[], cameras: CameraView[] = []): string {
+export function describeAction(a: Action, devices: Device[], cameras: CameraView[] = [], trackers: Named[] = []): string {
   switch (a.type) {
     case 'notify':
       return `${a.message.trim() || 'Message à saisir'}${a.photo ? ' · avec photo' : ''}`;
@@ -121,7 +140,7 @@ export function describeAction(a: Action, devices: Device[], cameras: CameraView
     case 'set_house_mode':
       return `Passer en mode « ${houseModes[a.mode].label} »`;
     case 'if':
-      return a.conditions.length ? a.conditions.map((c) => describeCondition(c, devices, cameras)).join(' et ') : 'Aucune condition';
+      return a.conditions.length ? a.conditions.map((c) => describeCondition(c, devices, cameras, trackers)).join(' et ') : 'Aucune condition';
   }
 }
 

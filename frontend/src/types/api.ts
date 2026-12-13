@@ -1095,7 +1095,17 @@ export type Trigger =
   /** `camera_id` absent : toutes les caméras. */
   | { type: 'camera'; camera_id?: Uuid | null; event: CameraEvent }
   /** `mode` absent : tout changement de mode. */
-  | { type: 'house_mode'; mode?: HouseMode | null };
+  | { type: 'house_mode'; mode?: HouseMode | null }
+  /** Arrivée d'un téléphone suivi dans la zone ou départ ; `tracker_id` absent : n'importe quel téléphone. */
+  | { type: 'zone'; tracker_id?: Uuid | null; event: ZoneEvent; center?: GeoPoint | null; radius_meters: number };
+
+export type ZoneEvent = 'enter' | 'leave';
+
+/** Centre d'une zone ; absent : position de la maison (Configuration › Météo). */
+export interface GeoPoint {
+  latitude: number;
+  longitude: number;
+}
 
 export type Condition =
   | { type: 'measurement'; device_id: Uuid; kind: string; op: CompareOp; value: number }
@@ -1106,7 +1116,9 @@ export type Condition =
   | { type: 'sensor_fresh'; device_id: Uuid }
   /** Activité dans les `within_minutes` dernières minutes (`detected`) ou absence d'activité. */
   | { type: 'camera_activity'; camera_id: Uuid; detection: Detection; within_minutes: number; detected: boolean }
-  | { type: 'house_mode'; modes: HouseMode[] };
+  | { type: 'house_mode'; modes: HouseMode[] }
+  /** Téléphone dans la zone (`inside`) ou dehors ; `tracker_id` absent : au moins un téléphone (ou aucun). */
+  | { type: 'zone'; tracker_id?: Uuid | null; center?: GeoPoint | null; radius_meters: number; inside: boolean };
 
 /** Photo jointe : caméra du déclencheur ou caméra désignée. */
 export type PhotoSource = { from: 'trigger' } | { from: 'camera'; camera_id: Uuid };

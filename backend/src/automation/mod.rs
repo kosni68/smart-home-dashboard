@@ -41,6 +41,7 @@ use crate::{
     error::{AppError, AppResult, FieldError, Validator},
     events::{Category, NewEvent, Severity},
     house::{self, HouseMode},
+    location::{self, Point, Tracker},
     pollen::POLLEN_VARIABLES,
     sensors::{Freshness, compute_freshness, kinds::validate_kind_name},
     settings::{MAX_RECORDING_SECONDS, WeatherSettings},
@@ -56,6 +57,8 @@ mod eval;
 pub use eval::*;
 mod engine;
 pub use engine::*;
+mod zone;
+pub use zone::*;
 #[cfg(test)]
 mod tests;
 
@@ -124,6 +127,17 @@ pub enum Trigger {
         #[serde(default)]
         mode: Option<HouseMode>,
     },
+    /// Arrivée d'un téléphone suivi dans une zone, ou départ (n'importe quel
+    /// téléphone si `tracker_id` est absent). Zone : cercle de `radius_meters`
+    /// autour de `center`, ou de la maison s'il est absent.
+    Zone {
+        #[serde(default)]
+        tracker_id: Option<Uuid>,
+        event: ZoneEvent,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        center: Option<GeoPoint>,
+        radius_meters: u32,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -164,6 +178,17 @@ pub enum Condition {
     /// Mode de la maison parmi `modes`.
     HouseMode {
         modes: Vec<HouseMode>,
+    },
+    /// Téléphone dans la zone (dehors si `inside` est faux) d'après sa
+    /// dernière position ; sans `tracker_id`, au moins un téléphone (ou aucun).
+    Zone {
+        #[serde(default)]
+        tracker_id: Option<Uuid>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        center: Option<GeoPoint>,
+        radius_meters: u32,
+        #[serde(default = "default_true")]
+        inside: bool,
     },
 }
 

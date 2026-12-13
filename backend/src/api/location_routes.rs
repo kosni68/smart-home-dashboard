@@ -127,6 +127,8 @@ pub async fn report(
         state
             .hub
             .publish("location", &json!({ "tracker_id": tracker.id, "point": point }));
+        // Arrivée dans une zone ou départ : scénarios de géolocalisation.
+        state.automation.notify_location(tracker.id, &tracker.name, point);
     }
     Ok(Json(ReportResponse { outcome, tracker }))
 }
