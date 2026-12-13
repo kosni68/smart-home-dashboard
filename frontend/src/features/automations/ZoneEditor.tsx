@@ -139,7 +139,7 @@ export function ZoneTriggerEditor({ value, trackers, onChange }: { value: ZoneTr
       </div>
       <ZoneArea center={value.center} radius={value.radius_meters} trackers={trackers} onChange={(area) => onChange({ ...value, ...area })} />
       <p className="text-xs text-ink-2">
-        Déclenché au premier relevé reçu après le passage : l’application envoie sa position toutes les 10 s (Précis), 1 min (Normal) ou 5 min (Économe), prévoyez donc un rayon de quelques centaines de mètres pour ouvrir un portail en arrivant. Sortie retenue
+        Déclenché au premier relevé reçu après le passage : en mode Automatique, l’application relève sa position toutes les 5 min loin des zones et de plus en plus souvent à leur approche (jusqu’à toutes les 10 s) ; en mode fixe, toutes les 10 s (Précis), 1 min (Normal) ou 5 min (Économe). Prévoyez un rayon de quelques centaines de mètres pour ouvrir un portail en arrivant. Sortie retenue
         au-delà d’une marge (20 % du rayon), relevés trop imprécis ignorés ; rien n’est déclenché par une position vieille de plus de 5 min ni après plus d’une heure sans position.
       </p>
       <p className="text-xs text-ink-2">

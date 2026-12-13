@@ -59,6 +59,7 @@ import io.github.kosni68.localisation.TrackerState
 import io.github.kosni68.localisation.TrackerStatus
 import io.github.kosni68.localisation.UploadProblem
 import io.github.kosni68.localisation.app
+import io.github.kosni68.localisation.core.CadenceText
 import io.github.kosni68.localisation.core.SetupConfig
 import io.github.kosni68.localisation.core.SetupLink
 import io.github.kosni68.localisation.core.TrackingMode
@@ -92,6 +93,7 @@ private data class PermissionState(
 
 private val TrackingMode.label
     get() = when (this) {
+        TrackingMode.AUTO -> "Automatique"
         TrackingMode.PRECISE -> "Précis"
         TrackingMode.NORMAL -> "Normal"
         TrackingMode.SAVER -> "Économe"
@@ -99,6 +101,9 @@ private val TrackingMode.label
 
 private val TrackingMode.description
     get() = when (this) {
+        TrackingMode.AUTO ->
+            "Selon les scénarios de position du tableau de bord : toutes les 5 min loin de leurs zones, " +
+                "de plus en plus souvent à l'approche (GPS, jusqu'à toutes les 10 s)."
         TrackingMode.PRECISE -> "GPS toutes les 10 s : trajets détaillés, batterie sollicitée."
         TrackingMode.NORMAL -> "GPS toutes les minutes."
         TrackingMode.SAVER -> "Toutes les 5 min, par le Wi-Fi et le réseau mobile (± 100 m)."
@@ -376,6 +381,7 @@ private fun StatusLines(status: TrackerStatus) {
         status.lastUploadAtMillis?.let {
             Text("Dernier envoi : ${formatTime(it)}" + (status.lastUploadSummary?.let { s -> " — $s" } ?: ""), style = small)
         }
+        if (status.running) status.plan?.let(CadenceText::describe)?.let { Text(it, style = small) }
         Text("En attente d'envoi : ${status.pending} relevé${if (status.pending > 1) "s" else ""}", style = small)
         when (val p = status.problem) {
             null -> Unit

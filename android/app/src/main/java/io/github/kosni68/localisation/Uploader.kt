@@ -37,7 +37,10 @@ class Uploader(private val settings: AppSettings, private val queue: PointQueue)
         runCatching {
             val response = request("GET", "${config.serverUrl}/api/location/me", config.token, null)
             when (UploadPolicy.decide(response.status)) {
-                UploadDecision.SENT -> ReportJson.parseTrackerName(response.body) ?: error("réponse inattendue du serveur")
+                UploadDecision.SENT -> {
+                    ReportJson.parseZones(response.body)?.let(settings::updateZones)
+                    ReportJson.parseTrackerName(response.body) ?: error("réponse inattendue du serveur")
+                }
                 UploadDecision.UNAUTHORIZED -> error("jeton refusé : générez un nouveau QR code dans le tableau de bord")
                 else -> error(ReportJson.parseErrorMessage(response.body) ?: "erreur HTTP ${response.status}")
             }
@@ -66,6 +69,8 @@ class Uploader(private val settings: AppSettings, private val queue: PointQueue)
                     queue.remove(batch.map { it.first })
                     val outcome = ReportJson.parseOutcome(response.body)
                     outcome?.trackerName?.let(settings::updateName)
+                    // Zones des scénarios : rythme du mode automatique.
+                    ReportJson.parseZones(response.body)?.let(settings::updateZones)
                     failures = 0
                     notBeforeMillis = 0
                     TrackerState.update {

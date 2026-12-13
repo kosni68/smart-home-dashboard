@@ -191,6 +191,64 @@ pub fn eval_zone(
     }
 }
 
+/// Zone que l'application d'un téléphone surveille : en mode automatique, elle
+/// relève sa position plus souvent à l'approche de la limite (voir `android/`).
+#[derive(Debug, Clone, Copy, Serialize, PartialEq)]
+pub struct WatchedZone {
+    pub latitude: f64,
+    pub longitude: f64,
+    pub radius_meters: u32,
+}
+
+/// Zones des scénarios qui concernent un téléphone : déclencheurs et conditions
+/// de zone qui le désignent ou valent pour tout téléphone, centre résolu (la
+/// maison par défaut), sans doublon. Une condition compte aussi : elle lit la
+/// dernière position, qui doit être fraîche à l'arrivée.
+pub fn watched_zones<'a>(
+    definitions: impl IntoIterator<Item = &'a Definition>,
+    tracker_id: Uuid,
+    home: Option<GeoPoint>,
+) -> Vec<WatchedZone> {
+    let mut zones: Vec<WatchedZone> = Vec::new();
+    for def in definitions {
+        let trigger = match &def.trigger {
+            Trigger::Zone {
+                tracker_id,
+                center,
+                radius_meters,
+                ..
+            } => Some((*tracker_id, *center, *radius_meters)),
+            _ => None,
+        };
+        let conditions = def.conditions.iter().filter_map(|c| match c {
+            Condition::Zone {
+                tracker_id,
+                center,
+                radius_meters,
+                ..
+            } => Some((*tracker_id, *center, *radius_meters)),
+            _ => None,
+        });
+        for (target, center, radius_meters) in trigger.into_iter().chain(conditions) {
+            if target.is_some_and(|id| id != tracker_id) {
+                continue;
+            }
+            let Some(c) = center.or(home).filter(|c| c.is_valid()) else {
+                continue;
+            };
+            let zone = WatchedZone {
+                latitude: c.latitude,
+                longitude: c.longitude,
+                radius_meters,
+            };
+            if !zones.contains(&zone) {
+                zones.push(zone);
+            }
+        }
+    }
+    zones
+}
+
 /// Erreurs d'une zone (déclencheur ou condition) : champ relatif et message.
 pub(super) fn zone_problems(
     ctx: &ValidationContext,
@@ -366,6 +424,52 @@ mod tests {
         assert_eq!(eval_zone(&nobody, None, HOME, 200.0, true, now), Ok(false));
         assert_eq!(eval_zone(&nobody, None, HOME, 200.0, false, now), Ok(true));
         assert_eq!(eval_zone(&[], None, HOME, 200.0, true, now), Err(NO_TRACKER.into()));
+    }
+
+    #[test]
+    fn phones_watch_the_zones_of_their_scenarios() {
+        let lea = Uuid::new_v4();
+        let tom = Uuid::new_v4();
+        let work = GeoPoint {
+            latitude: 47.8,
+            longitude: 7.3,
+        };
+        let def = |trigger: Value, conditions: Value| -> Definition {
+            serde_json::from_value(json!({ "trigger": trigger, "conditions": conditions, "actions": [] })).unwrap()
+        };
+        let defs = [
+            // Léa arrive à la maison (centre par défaut).
+            def(
+                json!({ "type": "zone", "tracker_id": lea, "event": "enter", "radius_meters": 300 }),
+                json!([]),
+            ),
+            // N'importe quel téléphone quitte le travail ; condition : Tom à la maison.
+            def(
+                json!({ "type": "zone", "event": "leave", "center": work, "radius_meters": 1000 }),
+                json!([{ "type": "zone", "tracker_id": tom, "radius_meters": 300 }]),
+            ),
+            // Personne à la maison (même zone que la première : pas de doublon).
+            def(
+                json!({ "type": "interval", "minutes": 30 }),
+                json!([{ "type": "zone", "radius_meters": 300, "inside": false }]),
+            ),
+        ];
+        let at_home = WatchedZone {
+            latitude: HOME.latitude,
+            longitude: HOME.longitude,
+            radius_meters: 300,
+        };
+        let at_work = WatchedZone {
+            latitude: work.latitude,
+            longitude: work.longitude,
+            radius_meters: 1000,
+        };
+        assert_eq!(watched_zones(&defs, lea, Some(HOME)), [at_home, at_work]);
+        assert_eq!(watched_zones(&defs, tom, Some(HOME)), [at_work, at_home]);
+        assert_eq!(watched_zones(&defs, Uuid::new_v4(), Some(HOME)), [at_work, at_home]);
+        // Maison non réglée : seules les zones au centre choisi restent.
+        assert_eq!(watched_zones(&defs, lea, None), [at_work]);
+        assert_eq!(watched_zones(&[], lea, Some(HOME)), []);
     }
 
     #[test]

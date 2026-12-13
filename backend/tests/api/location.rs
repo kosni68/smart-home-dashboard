@@ -84,6 +84,8 @@ async fn phone_reports_are_stored_and_readable(pool: PgPool) {
     let (s, me) = app.bridge(Method::GET, "/api/location/me", Some(&token), None).await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(me["name"], "Téléphone de Léa");
+    // Aucun scénario de zone : rien à surveiller de près.
+    assert_eq!(me["zones"], json!([]));
 
     // Lot mêlant relevés valides, position impossible et relevé mal formé.
     let (older, newer) = (minutes_ago(10), minutes_ago(5));
@@ -373,7 +375,7 @@ async fn arriving_home_runs_zone_scenarios(pool: PgPool) {
     tokio::time::sleep(Duration::from_millis(300)).await;
 
     // À 3 km : dehors, aucun déclenchement.
-    let (s, _) = app
+    let (s, outcome) = app
         .bridge(
             Method::POST,
             "/api/location/report",
@@ -382,6 +384,12 @@ async fn arriving_home_runs_zone_scenarios(pool: PgPool) {
         )
         .await;
     assert_eq!(s, StatusCode::OK);
+    // Zone renvoyée au téléphone (déclencheur et condition confondus) : il
+    // relève plus souvent à son approche.
+    assert_eq!(
+        outcome["zones"],
+        json!([{"latitude": 47.75, "longitude": 7.34, "radius_meters": 300}])
+    );
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(runs_of(&pool, &rule_id).await.is_empty());
 

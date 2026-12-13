@@ -2,8 +2,10 @@ package io.github.kosni68.localisation
 
 import android.content.Context
 import androidx.core.content.edit
+import io.github.kosni68.localisation.core.ReportJson
 import io.github.kosni68.localisation.core.SetupConfig
 import io.github.kosni68.localisation.core.TrackingMode
+import io.github.kosni68.localisation.core.WatchZone
 
 /**
  * Réglages de l'application, dans son stockage privé : le jeton n'est lisible que
@@ -23,7 +25,10 @@ class AppSettings(context: Context) {
                 remove(KEY_SERVER)
                 remove(KEY_TOKEN)
                 remove(KEY_NAME)
+                remove(KEY_ZONES)
             } else {
+                // Autre téléphone ou autre tableau de bord : zones à recevoir.
+                if (value.token != prefs.getString(KEY_TOKEN, null)) remove(KEY_ZONES)
                 putString(KEY_SERVER, value.serverUrl)
                 putString(KEY_TOKEN, value.token)
                 putString(KEY_NAME, value.name)
@@ -42,11 +47,27 @@ class AppSettings(context: Context) {
         get() = TrackingMode.fromName(prefs.getString(KEY_MODE, null))
         set(value) = prefs.edit { putString(KEY_MODE, value.name) }
 
+    /**
+     * Zones des scénarios renvoyées par le tableau de bord (mode automatique) ;
+     * `null` tant qu'aucune réponse ne les a données.
+     */
+    val zones: List<WatchZone>?
+        get() = prefs.getString(KEY_ZONES, null)?.let(ReportJson::parseZones)
+
+    /** Enregistre les zones reçues ; renvoie vrai si elles ont changé. */
+    fun updateZones(zones: List<WatchZone>): Boolean {
+        val encoded = ReportJson.encodeZones(zones)
+        if (encoded == prefs.getString(KEY_ZONES, null)) return false
+        prefs.edit { putString(KEY_ZONES, encoded) }
+        return true
+    }
+
     private companion object {
         const val KEY_SERVER = "server_url"
         const val KEY_TOKEN = "token"
         const val KEY_NAME = "tracker_name"
         const val KEY_TRACKING = "tracking_enabled"
         const val KEY_MODE = "mode"
+        const val KEY_ZONES = "zones"
     }
 }

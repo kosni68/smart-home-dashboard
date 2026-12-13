@@ -1,5 +1,6 @@
 package io.github.kosni68.localisation
 
+import io.github.kosni68.localisation.core.CadencePlan
 import io.github.kosni68.localisation.core.Fix
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -25,6 +26,8 @@ data class TrackerStatus(
     val lastUploadSummary: String? = null,
     val problem: UploadProblem? = null,
     val pending: Long = 0,
+    /** Rythme des relevés en cours (suivi actif). */
+    val plan: CadencePlan? = null,
 )
 
 object TrackerState {

@@ -11,6 +11,7 @@ use uuid::Uuid;
 
 use crate::{
     auth::{Admin, Authenticated},
+    automation::{self, WatchedZone},
     error::{ApiJson, ApiPath, ApiQuery, AppResult},
     events::Category,
     location::{
@@ -104,9 +105,19 @@ pub async fn delete(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[derive(Debug, Serialize)]
+pub struct MeResponse {
+    #[serde(flatten)]
+    pub tracker: TrackerAuth,
+    /// Zones des scénarios du téléphone, absentes si elles n'ont pas pu être lues.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub zones: Option<Vec<WatchedZone>>,
+}
+
 /// Vérification de la configuration depuis l'application.
-pub async fn me(tracker: TrackerAuth) -> Json<TrackerAuth> {
-    Json(tracker)
+pub async fn me(State(state): State<AppState>, tracker: TrackerAuth) -> Json<MeResponse> {
+    let zones = automation::tracker_zones(&state, tracker.id).await;
+    Json(MeResponse { tracker, zones })
 }
 
 #[derive(Debug, Serialize)]
@@ -114,6 +125,9 @@ pub struct ReportResponse {
     #[serde(flatten)]
     pub outcome: ReportOutcome,
     pub tracker: TrackerAuth,
+    /// Zones à surveiller : l'application relève plus souvent à leur approche.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub zones: Option<Vec<WatchedZone>>,
 }
 
 pub async fn report(
@@ -130,5 +144,10 @@ pub async fn report(
         // Arrivée dans une zone ou départ : scénarios de géolocalisation.
         state.automation.notify_location(tracker.id, &tracker.name, point);
     }
-    Ok(Json(ReportResponse { outcome, tracker }))
+    let zones = automation::tracker_zones(&state, tracker.id).await;
+    Ok(Json(ReportResponse {
+        outcome,
+        tracker,
+        zones,
+    }))
 }

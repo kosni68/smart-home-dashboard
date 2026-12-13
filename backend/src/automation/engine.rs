@@ -153,6 +153,33 @@ fn home(app: &AppState) -> Option<GeoPoint> {
     sun::Location::from_settings(&app.settings.get().weather).map(GeoPoint::from)
 }
 
+/// Zones des scénarios actifs à surveiller par l'application d'un téléphone
+/// (voir [`watched_zones`]) ; `None` si les scénarios sont illisibles : le
+/// téléphone garde alors les zones déjà connues.
+pub async fn tracker_zones(app: &AppState, tracker_id: Uuid) -> Option<Vec<WatchedZone>> {
+    let rows: Vec<(Value,)> = match sqlx::query_as(
+        r#"SELECT definition FROM automation_rules
+           WHERE enabled
+             AND (definition->'trigger'->>'type' = 'zone'
+                  OR definition->'conditions' @> '[{"type": "zone"}]')"#,
+    )
+    .fetch_all(&app.db)
+    .await
+    {
+        Ok(rows) => rows,
+        Err(e) => {
+            tracing::warn!(erreur = %crate::storage::describe_db_error(&e), "zones des scénarios illisibles");
+            return None;
+        }
+    };
+    // Scénario illisible : déjà signalé au chargement par le moteur.
+    let definitions: Vec<Definition> = rows
+        .into_iter()
+        .filter_map(|(v,)| serde_json::from_value(v).ok())
+        .collect();
+    Some(watched_zones(&definitions, tracker_id, home(app)))
+}
+
 /// État de chaque téléphone vis-à-vis des zones des scénarios, d'après sa
 /// dernière position connue : une arrivée peut ainsi déclencher dès le premier
 /// relevé reçu après un redémarrage ou une modification des scénarios.
