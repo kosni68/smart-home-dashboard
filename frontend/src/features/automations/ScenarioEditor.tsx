@@ -10,7 +10,7 @@ import { Dialog } from '@/components/ui/dialog';
 import { Field, Input } from '@/components/ui/form';
 import { Switch } from '@/components/ui/switch';
 import { cn } from '@/lib/cn';
-import type { Action, AutomationInput, AutomationRule, AutomationRun, CameraView, Device, FieldError } from '@/types/api';
+import type { Action, AutomationInput, AutomationRule, AutomationRun, CameraView, Device, FieldError, LocationTracker } from '@/types/api';
 import { ActionEditor, ConditionsEditor, TriggerEditor, climateDevices, commandableDevices, newAction } from './editors';
 import { FlowCanvas, actionMeta, nodeMeta, toneClasses } from './FlowCanvas';
 import {
@@ -72,7 +72,20 @@ function defaultRule(devices: Device[]): AutomationInput {
 type Selection = { node: string } | { insert: InsertPoint } | null;
 
 /** Éditeur visuel : graphe du scénario à gauche, réglages de l'étape choisie à droite. */
-export function ScenarioEditor({ rule, devices, cameras, onClose }: { rule: AutomationRule | null; devices: Device[]; cameras: CameraView[]; onClose: () => void }) {
+export function ScenarioEditor({
+  rule,
+  devices,
+  cameras,
+  trackers = [],
+  onClose,
+}: {
+  rule: AutomationRule | null;
+  devices: Device[];
+  cameras: CameraView[];
+  /** Téléphones suivis (déclencheur et condition de zone). */
+  trackers?: LocationTracker[];
+  onClose: () => void;
+}) {
   const qc = useQueryClient();
   const [form, setFormState] = useState<AutomationInput>(() =>
     rule
@@ -172,6 +185,7 @@ export function ScenarioEditor({ rule, devices, cameras, onClose }: { rule: Auto
             layout={layout}
             devices={devices}
             cameras={cameras}
+            trackers={trackers}
             selected={selectedNode?.id ?? null}
             insertAt={selection && 'insert' in selection ? selection.insert : null}
             errors={errorNodes}
@@ -228,6 +242,7 @@ export function ScenarioEditor({ rule, devices, cameras, onClose }: { rule: Auto
                 isNew={!rule}
                 devices={devices}
                 cameras={cameras}
+                trackers={trackers}
                 errors={errors.filter((e) => errorNode(e.field) === selectedNode.id).map((e) => e.message)}
                 onRemove={() => remove(selectedNode.id)}
                 onMove={move}
@@ -274,6 +289,7 @@ function NodePanel({
   isNew,
   devices,
   cameras,
+  trackers,
   errors,
   onRemove,
   onMove,
@@ -284,13 +300,14 @@ function NodePanel({
   isNew: boolean;
   devices: Device[];
   cameras: CameraView[];
+  trackers: LocationTracker[];
   errors: string[];
   onRemove: () => void;
   onMove: (path: ActionPath, delta: -1 | 1) => void;
 }) {
   const def = form.definition;
   const setDef = (patch: Partial<typeof def>) => setForm({ ...form, definition: { ...def, ...patch } });
-  const meta = nodeMeta(node, def, devices, cameras);
+  const meta = nodeMeta(node, def, devices, cameras, trackers);
   const issues = errors.length > 0 && (
     <ul className="rounded-lg border border-critical/40 bg-critical-soft p-2 text-sm text-ink">
       {errors.map((m, i) => (
@@ -308,9 +325,14 @@ function NodePanel({
           trigger={def.trigger}
           devices={devices}
           cameras={cameras}
+          trackers={trackers}
           onChange={(trigger, typeChanged) =>
-            // Mouvement : notifications espacées de 5 minutes par défaut.
-            setForm({ ...form, min_interval_seconds: typeChanged && trigger.type === 'camera' && isNew ? 300 : form.min_interval_seconds, definition: { ...def, trigger } })
+            // Mouvement, arrivée ou départ : relance possible au bout de 5 minutes par défaut.
+            setForm({
+              ...form,
+              min_interval_seconds: typeChanged && (trigger.type === 'camera' || trigger.type === 'zone') && isNew ? 300 : form.min_interval_seconds,
+              definition: { ...def, trigger },
+            })
           }
         />
         <Field label="Intervalle minimal entre deux exécutions (s)" hint="Le scénario ne se relance pas avant ce délai, même si le déclencheur se reproduit.">
@@ -330,7 +352,7 @@ function NodePanel({
         </PanelHeader>
         <p className="text-sm text-ink-2">Le scénario ne continue que si toutes ces conditions sont remplies au moment du déclenchement ; sinon l'exécution est notée « conditions non remplies ».</p>
         {issues}
-        <ConditionsEditor conditions={def.conditions} devices={devices} cameras={cameras} onChange={(conditions) => setDef({ conditions })} />
+        <ConditionsEditor conditions={def.conditions} devices={devices} cameras={cameras} trackers={trackers} onChange={(conditions) => setDef({ conditions })} />
       </>
     );
   }
@@ -362,7 +384,7 @@ function NodePanel({
             Conditions évaluées quand cette étape est atteinte (après les délais qui la précèdent) : toutes remplies, la branche « oui » est suivie ; sinon la branche « non ». Le scénario reprend ensuite à l’étape suivante.
             {countActions([action]) > 1 && ' Supprimer cette étape retire aussi ses branches.'}
           </p>
-          <ConditionsEditor conditions={action.conditions} devices={devices} cameras={cameras} onChange={(conditions) => update({ ...action, conditions })} />
+          <ConditionsEditor conditions={action.conditions} devices={devices} cameras={cameras} trackers={trackers} onChange={(conditions) => update({ ...action, conditions })} />
         </>
       ) : (
         <ActionEditor action={action} trigger={def.trigger} devices={devices} cameras={cameras} onChange={update} />

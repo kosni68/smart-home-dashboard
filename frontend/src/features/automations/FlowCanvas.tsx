@@ -2,7 +2,7 @@ import { AirVent, Ban, Bell, CircleCheck, CircleMinus, CircleX, Funnel, House, M
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/cn';
-import type { Action, AutomationDefinition, CameraView, Device } from '@/types/api';
+import type { Action, AutomationDefinition, CameraView, Device, LocationTracker } from '@/types/api';
 import { branchLabels, edgeTaken, layoutFlow, previewDims, samePoint, type Branch, type FlowLayout, type FlowNode, type InsertPoint, type NodeRunState, type RunTrace } from './flow';
 import { actionLabels, describeAction, describeCondition, describeTrigger } from './scenario';
 
@@ -49,19 +49,23 @@ export interface NodeMeta {
 }
 
 /** Icône, couleur, titre et résumé d'un nœud. */
-export function nodeMeta(node: FlowNode, def: AutomationDefinition, devices: Device[], cameras: CameraView[]): NodeMeta {
+export function nodeMeta(node: FlowNode, def: AutomationDefinition, devices: Device[], cameras: CameraView[], trackers: LocationTracker[] = []): NodeMeta {
   switch (node.kind) {
     case 'trigger':
-      return { icon: Zap, tone: 'trigger', title: 'Déclencheur', summary: describeTrigger(def.trigger, devices, cameras) };
+      return { icon: Zap, tone: 'trigger', title: 'Déclencheur', summary: describeTrigger(def.trigger, devices, cameras, trackers) };
     case 'conditions':
       return {
         icon: Funnel,
         tone: 'logic',
         title: 'Conditions',
-        summary: def.conditions.length ? def.conditions.map((c) => describeCondition(c, devices, cameras)).join(' et ') : 'Aucune condition',
+        summary: def.conditions.length ? def.conditions.map((c) => describeCondition(c, devices, cameras, trackers)).join(' et ') : 'Aucune condition',
       };
     case 'action':
-      return { ...actionMeta[node.action.type], title: nodeTitles[node.action.type] ?? actionLabels[node.action.type], summary: describeAction(node.action, devices, cameras) };
+      return {
+        ...actionMeta[node.action.type],
+        title: nodeTitles[node.action.type] ?? actionLabels[node.action.type],
+        summary: describeAction(node.action, devices, cameras, trackers),
+      };
     case 'add':
       return { icon: Plus, tone: 'wait', title: 'Ajouter', summary: '' };
   }
@@ -99,6 +103,7 @@ export function FlowCanvas({
   layout,
   devices,
   cameras,
+  trackers = [],
   selected,
   insertAt,
   errors,
@@ -112,6 +117,8 @@ export function FlowCanvas({
   layout: FlowLayout;
   devices: Device[];
   cameras: CameraView[];
+  /** Téléphones suivis (noms des zones). */
+  trackers?: LocationTracker[];
   selected: string | null;
   insertAt: InsertPoint | null;
   /** Nœuds en erreur de validation. */
@@ -278,7 +285,7 @@ export function FlowCanvas({
             <NodeCard
               key={node.id}
               node={node}
-              meta={nodeMeta(node, def, devices, cameras)}
+              meta={nodeMeta(node, def, devices, cameras, trackers)}
               selected={selected === node.id}
               error={errors.has(node.id)}
               run={trace?.states.get(node.id)}
@@ -405,9 +412,21 @@ function NodeCard({
 }
 
 /** Aperçu miniature non interactif (liste des scénarios), mis à l'échelle par le navigateur. */
-export function FlowPreview({ def, devices, cameras, className }: { def: AutomationDefinition; devices: Device[]; cameras: CameraView[]; className?: string }) {
+export function FlowPreview({
+  def,
+  devices,
+  cameras,
+  trackers = [],
+  className,
+}: {
+  def: AutomationDefinition;
+  devices: Device[];
+  cameras: CameraView[];
+  trackers?: LocationTracker[];
+  className?: string;
+}) {
   const layout = layoutFlow(def, previewDims);
-  const metas = layout.nodes.map((node) => ({ node, meta: nodeMeta(node, def, devices, cameras) }));
+  const metas = layout.nodes.map((node) => ({ node, meta: nodeMeta(node, def, devices, cameras, trackers) }));
   return (
     <svg
       viewBox={`0 0 ${layout.width} ${layout.height}`}

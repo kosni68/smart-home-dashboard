@@ -22,12 +22,14 @@ import type { AutomationRule } from '@/types/api';
 
 export function AutomationsPage() {
   const qc = useQueryClient();
-  const { isAdmin } = useAuth();
+  const { isAdmin, user } = useAuth();
   const { push } = useToast();
   const rules = useQuery({ queryKey: keys.automations, queryFn: api.automations });
   const runs = useQuery({ queryKey: keys.automationRuns, queryFn: () => api.automationRuns() });
   const devices = useQuery({ queryKey: keys.devices, queryFn: api.devices });
   const cameras = useQuery({ queryKey: keys.cameras, queryFn: api.cameras });
+  // Positions réservées aux comptes connectés : jamais demandées par l'invité du kiosque.
+  const trackers = useQuery({ queryKey: keys.locationTrackers, queryFn: api.locationTrackers, enabled: !!user });
   const emergency = useQuery({ queryKey: keys.emergency, queryFn: api.emergencyStop });
   const [editing, setEditing] = useState<AutomationRule | 'new' | null>(null);
   const [deleting, setDeleting] = useState<AutomationRule | null>(null);
@@ -114,10 +116,10 @@ export function AutomationsPage() {
             <CardBody className="flex flex-col gap-2 text-sm">
               <p className="text-ink">
                 <span className="text-ink-2">Quand : </span>
-                {describeTrigger(rule.definition.trigger, devices.data ?? [], cameras.data ?? [])}
+                {describeTrigger(rule.definition.trigger, devices.data ?? [], cameras.data ?? [], trackers.data ?? [])}
               </p>
               <div className="overflow-hidden rounded-lg border border-line bg-surface-2 p-2">
-                <FlowPreview def={rule.definition} devices={devices.data ?? []} cameras={cameras.data ?? []} />
+                <FlowPreview def={rule.definition} devices={devices.data ?? []} cameras={cameras.data ?? []} trackers={trackers.data ?? []} />
               </div>
               <p className="text-ink-2">
                 {rule.definition.conditions.length > 0 && `${rule.definition.conditions.length} condition(s) · `}
@@ -161,7 +163,9 @@ export function AutomationsPage() {
         </CardBody>
       </Card>
 
-      {editing && <ScenarioEditor rule={editing === 'new' ? null : editing} devices={devices.data ?? []} cameras={cameras.data ?? []} onClose={() => setEditing(null)} />}
+      {editing && (
+        <ScenarioEditor rule={editing === 'new' ? null : editing} devices={devices.data ?? []} cameras={cameras.data ?? []} trackers={trackers.data ?? []} onClose={() => setEditing(null)} />
+      )}
       <ConfirmDialog
         open={deleting !== null}
         onOpenChange={(o) => !o && setDeleting(null)}

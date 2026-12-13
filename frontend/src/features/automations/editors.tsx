@@ -10,8 +10,26 @@ import { climateModeLabels, climateModes, fanSpeedLabels, fanSpeeds } from '@/fe
 import { commandLabels, scenarioCommands, scenarioCommandsFor } from '@/features/devices/commands';
 import { houseModeOrder, houseModes } from '@/features/house/HouseMode';
 import { isoDay, taxa } from '@/lib/pollen';
-import type { Action, AlertKind, CameraEvent, CameraView, ClimateMode, ClimateSettings, CompareOp, Condition, Detection, Device, DeviceCommand, FanSpeed, HouseMode, SunEvent, Trigger } from '@/types/api';
+import type {
+  Action,
+  AlertKind,
+  CameraEvent,
+  CameraView,
+  ClimateMode,
+  ClimateSettings,
+  CompareOp,
+  Condition,
+  Detection,
+  Device,
+  DeviceCommand,
+  FanSpeed,
+  HouseMode,
+  LocationTracker,
+  SunEvent,
+  Trigger,
+} from '@/types/api';
 import { parsePhoto, photoValue, shiftTime, sunEventLabels } from './scenario';
+import { DEFAULT_ZONE_RADIUS, ZoneConditionEditor, ZoneTriggerEditor } from './ZoneEditor';
 
 const ops: CompareOp[] = ['<', '<=', '>', '>='];
 
@@ -38,9 +56,11 @@ function cameraOptions(cameras: CameraView[], event: CameraEvent | Detection) {
 }
 
 /** Déclencheur par défaut d'un type. */
-export function defaultTrigger(type: Trigger['type'], devices: Device[], cameras: CameraView[]): Trigger {
+export function defaultTrigger(type: Trigger['type'], devices: Device[], cameras: CameraView[], trackers: LocationTracker[] = []): Trigger {
   const detecting = cameras.filter((c) => cameraDetects(c, 'motion'));
   switch (type) {
+    case 'zone':
+      return { type, tracker_id: trackers[0]?.id ?? null, event: 'enter', center: null, radius_meters: DEFAULT_ZONE_RADIUS };
     case 'measurement':
       return { type, device_id: measuringDevices(devices)[0]?.id ?? '', kind: 'temperature', op: '<', value: 17 };
     case 'schedule':
@@ -62,11 +82,14 @@ export function TriggerEditor({
   trigger,
   devices,
   cameras,
+  trackers = [],
   onChange,
 }: {
   trigger: Trigger;
   devices: Device[];
   cameras: CameraView[];
+  /** Téléphones suivis (déclencheur de zone). */
+  trackers?: LocationTracker[];
   /** `typeChanged` : nouveau type choisi (réglages par défaut appliqués). */
   onChange: (trigger: Trigger, typeChanged: boolean) => void;
 }) {
@@ -75,7 +98,7 @@ export function TriggerEditor({
   const set = (t: Trigger) => onChange(t, false);
   return (
     <div className="flex flex-col gap-3">
-      <Select aria-label="Type de déclencheur" value={trigger.type} onChange={(e) => onChange(defaultTrigger(e.target.value as Trigger['type'], devices, cameras), true)}>
+      <Select aria-label="Type de déclencheur" value={trigger.type} onChange={(e) => onChange(defaultTrigger(e.target.value as Trigger['type'], devices, cameras, trackers), true)}>
         <option value="measurement">Mesure franchissant un seuil</option>
         <option value="schedule">Horaire</option>
         <option value="interval">Intervalle régulier</option>
@@ -85,7 +108,9 @@ export function TriggerEditor({
           Événement caméra (mouvement, personne, connexion)
         </option>
         <option value="house_mode">Changement de mode de la maison</option>
+        <option value="zone">Arrivée ou départ d’un téléphone (position GPS)</option>
       </Select>
+      {trigger.type === 'zone' && <ZoneTriggerEditor value={trigger} trackers={trackers} onChange={set} />}
       {trigger.type === 'house_mode' && (
         <div className="flex flex-col gap-2">
           <Select aria-label="Nouveau mode" value={trigger.mode ?? ''} onChange={(e) => set({ type: 'house_mode', mode: (e.target.value || null) as HouseMode | null })}>
@@ -153,11 +178,14 @@ export function ConditionsEditor({
   conditions,
   devices,
   cameras,
+  trackers = [],
   onChange,
 }: {
   conditions: Condition[];
   devices: Device[];
   cameras: CameraView[];
+  /** Téléphones suivis (condition de zone). */
+  trackers?: LocationTracker[];
   onChange: (conditions: Condition[]) => void;
 }) {
   const sensors = measuringDevices(devices);
@@ -206,6 +234,8 @@ export function ConditionsEditor({
                 </Select>
                 <Input aria-label="Valeur" type="number" value={c.value} onChange={(e) => replace(i, { ...c, value: Number(e.target.value) })} />
               </div>
+            ) : c.type === 'zone' ? (
+              <ZoneConditionEditor value={c} trackers={trackers} onChange={(v) => replace(i, v)} />
             ) : c.type === 'camera_activity' ? (
               <CameraActivityEditor value={c} options={cameraOptions(cameras, c.detection)} onChange={(v) => replace(i, v)} />
             ) : c.type === 'house_mode' ? (
@@ -255,6 +285,9 @@ export function ConditionsEditor({
         )}
         <Button size="sm" onClick={() => add({ type: 'house_mode', modes: ['away', 'vacation'] })}>
           + Mode de la maison
+        </Button>
+        <Button size="sm" onClick={() => add({ type: 'zone', tracker_id: null, center: null, radius_meters: DEFAULT_ZONE_RADIUS, inside: true })}>
+          + Position d’un téléphone
         </Button>
       </div>
     </div>
@@ -311,7 +344,7 @@ export function ActionEditor({
           <Input
             aria-label="Message"
             value={a.message}
-            placeholder={trigger.type === 'camera' ? 'Message — {camera} : nom de la caméra' : 'Message'}
+            placeholder={trigger.type === 'camera' ? 'Message — {camera} : nom de la caméra' : trigger.type === 'zone' ? 'Message — {phone} : nom du téléphone' : 'Message'}
             onChange={(e) => update({ message: e.target.value })}
           />
           {cameras.length > 0 && (
