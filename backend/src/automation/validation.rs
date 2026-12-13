@@ -2,14 +2,18 @@
 
 use super::*;
 
-/// Informations nécessaires à la validation (équipements et caméras existants).
+/// Informations nécessaires à la validation (équipements, caméras et
+/// téléphones existants).
 #[derive(Debug, Default)]
 pub struct ValidationContext {
-    /// Position de la maison, requise par le déclencheur et la condition soleil.
+    /// Position de la maison, requise par le soleil et les zones centrées sur
+    /// la maison.
     pub location: Option<sun::Location>,
     pub devices: HashMap<Uuid, (String, ShutterCapabilities)>,
     /// Caméras, avec leurs moyens de détection.
     pub cameras: HashMap<Uuid, CameraFeatures>,
+    /// Téléphones suivis (page Localisation).
+    pub trackers: HashSet<Uuid>,
 }
 
 /// Moyens de détection d'une caméra.
@@ -44,7 +48,11 @@ pub async fn load_context(db: &PgPool) -> Result<ValidationContext, sqlx::Error>
     let cameras: Vec<(Uuid, bool, bool)> = sqlx::query_as("SELECT id, onvif_enabled, motion_detection FROM cameras")
         .fetch_all(db)
         .await?;
+    let trackers: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM location_trackers")
+        .fetch_all(db)
+        .await?;
     Ok(ValidationContext {
+        trackers: trackers.into_iter().collect(),
         location,
         devices: rows
             .into_iter()
@@ -178,6 +186,16 @@ pub fn validate_definition(def: &Definition, ctx: &ValidationContext) -> Vec<Fie
             (None, None) => {}
         },
         Trigger::HouseMode { .. } => {}
+        Trigger::Zone {
+            tracker_id,
+            center,
+            radius_meters,
+            ..
+        } => {
+            for (field, msg) in zone_problems(ctx, *tracker_id, *center, *radius_meters) {
+                err(format!("definition.trigger.{field}"), &msg);
+            }
+        }
     }
 
     let mut checker = Checker {
@@ -277,6 +295,16 @@ impl Checker<'_> {
                 Condition::HouseMode { modes } => {
                     if modes.is_empty() {
                         self.err(format!("{p}.modes"), "au moins un mode attendu");
+                    }
+                }
+                Condition::Zone {
+                    tracker_id,
+                    center,
+                    radius_meters,
+                    ..
+                } => {
+                    for (field, msg) in zone_problems(ctx, *tracker_id, *center, *radius_meters) {
+                        self.err(format!("{p}.{field}"), &msg);
                     }
                 }
             }

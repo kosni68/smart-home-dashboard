@@ -16,6 +16,11 @@ pub struct EvalContext<'a> {
     pub house_mode: HouseMode,
     /// Il fait jour ; `None` sans position de la maison.
     pub daylight: Option<bool>,
+    /// Position de la maison (centre par défaut des zones).
+    pub home: Option<GeoPoint>,
+    /// Téléphones suivis et leur dernière position ; `None` si elles n'ont pas
+    /// pu être lues.
+    pub trackers: Option<&'a [Tracker]>,
 }
 
 pub fn time_between(now: NaiveTime, start: NaiveTime, end: NaiveTime) -> bool {
@@ -65,5 +70,22 @@ pub fn eval_condition(cond: &Condition, ctx: &EvalContext<'_>) -> Result<bool, S
             Ok(activity.recent(*detection, *within_minutes, ctx.now)? == *detected)
         }
         Condition::HouseMode { modes } => Ok(modes.contains(&ctx.house_mode)),
+        Condition::Zone {
+            tracker_id,
+            center,
+            radius_meters,
+            inside,
+        } => {
+            let center = center.or(ctx.home).ok_or(MISSING_LOCATION)?;
+            let trackers = ctx.trackers.ok_or("positions des téléphones indisponibles")?;
+            eval_zone(
+                trackers,
+                *tracker_id,
+                center,
+                f64::from(*radius_meters),
+                *inside,
+                ctx.now,
+            )
+        }
     }
 }

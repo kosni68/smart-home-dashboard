@@ -325,3 +325,92 @@ async fn old_positions_are_rejected_then_purged(pool: PgPool) {
         .unwrap();
     assert_eq!(left, vec![47.76]);
 }
+
+/// Exécutions d'un scénario : statut et informations du déclencheur.
+async fn runs_of(pool: &PgPool, rule_id: &str) -> Vec<(String, Value, Option<Value>)> {
+    sqlx::query_as("SELECT status, trigger_info, result FROM automation_runs WHERE rule_id = $1::uuid")
+        .bind(rule_id)
+        .fetch_all(pool)
+        .await
+        .unwrap()
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn arriving_home_runs_zone_scenarios(pool: PgPool) {
+    let mut app = setup(pool.clone()).await;
+    let mut receivers = app.receivers.take().unwrap();
+    let admin = app.admin().await;
+    let (s, _, _) = app
+        .call(
+            Method::PUT,
+            "/api/settings/weather",
+            Some(&admin),
+            Some(json!({"latitude": 47.75, "longitude": 7.34})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let (phone, token) = add_phone(&app, &admin, "Téléphone de Léa").await;
+
+    // Arrivée de ce téléphone à moins de 300 m de la maison, si quelqu'un y est.
+    let rule = json!({"name": "Portail à l'arrivée", "enabled": true, "definition": {
+        "trigger": {"type": "zone", "tracker_id": phone, "event": "enter", "radius_meters": 300},
+        "conditions": [{"type": "zone", "radius_meters": 300, "inside": true}],
+        "actions": [{"type": "log_event", "message": "{phone} arrive"}]
+    }});
+    let (s, created, _) = app
+        .call(Method::POST, "/api/automations", Some(&admin), Some(rule))
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{created}");
+    let rule_id = created["id"].as_str().unwrap().to_string();
+
+    let stop = CancellationToken::new();
+    let signals = std::mem::replace(&mut receivers.automation, tokio::sync::mpsc::channel(1).1);
+    tokio::spawn(smart_home::automation::run_engine(
+        app.state.clone(),
+        signals,
+        stop.clone(),
+    ));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    // À 3 km : dehors, aucun déclenchement.
+    let (s, _) = app
+        .bridge(
+            Method::POST,
+            "/api/location/report",
+            Some(&token),
+            Some(json!({"points": [point(47.777, 7.34, &minutes_ago(2))]})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(runs_of(&pool, &rule_id).await.is_empty());
+
+    // À 100 m : arrivée.
+    let (s, _) = app
+        .bridge(
+            Method::POST,
+            "/api/location/report",
+            Some(&token),
+            Some(json!({"points": [point(47.7509, 7.34, &minutes_ago(0))]})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let mut runs = Vec::new();
+    for _ in 0..50 {
+        runs = runs_of(&pool, &rule_id).await;
+        if !runs.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    stop.cancel();
+    let [(status, trigger, result)] = runs.as_slice() else {
+        panic!("une exécution attendue : {runs:?}");
+    };
+    assert_eq!(status, "success", "{result:?}");
+    assert_eq!(
+        trigger,
+        &json!({"type": "zone", "event": "enter", "tracker_id": phone, "tracker_name": "Téléphone de Léa"})
+    );
+    assert_eq!(result.as_ref().unwrap()["conditions"], json!([{"ok": true}]));
+}

@@ -77,6 +77,8 @@ pub(super) struct Current {
     pub(super) automations: HashMap<Uuid, String>,
     pub(super) floor_plans: HashMap<Uuid, String>,
     pub(super) discovery_ignored: HashSet<String>,
+    /// Téléphones suivis (hors export : liés à l'installation par leur jeton).
+    pub(super) trackers: HashSet<Uuid>,
 }
 
 pub(super) async fn load_current(db: &PgPool) -> Result<Current, sqlx::Error> {
@@ -95,7 +97,11 @@ pub(super) async fn load_current(db: &PgPool) -> Result<Current, sqlx::Error> {
     let ignored: Vec<String> = sqlx::query_scalar("SELECT key FROM discovery_ignored")
         .fetch_all(db)
         .await?;
+    let trackers: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM location_trackers")
+        .fetch_all(db)
+        .await?;
     Ok(Current {
+        trackers: trackers.into_iter().collect(),
         rooms: pairs("SELECT id, name FROM rooms").await?,
         devices: devices.iter().map(|(id, name, ..)| (*id, name.clone())).collect(),
         device_meta: devices
